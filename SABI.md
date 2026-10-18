@@ -10,14 +10,17 @@ silently.
 
 ## 1. libc and toolchain floor
 
-- **Still shipping today:** the `smechos-plasma-live` profile uses the build
-  container's own glibc (Ubuntu 24.04, glibc 2.39) as-is — copied into the
-  target image, not compiled by SmechOS. This is a deliberate, stated
-  decision (see `spk-compile.py`'s `_bootstrap_glibc_runtime` docstring),
-  not an oversight. **Third-party packages should keep building against
-  glibc 2.39 as the real floor until the item below actually lands in the
-  shipping pipeline** — don't jump the gun on the strength of the toolchain
-  work alone.
+- **Superseded by the 2026-10-16 update below — the real shipping floor is
+  now glibc 2.41, not 2.39.** The paragraph that used to be here described
+  the container's glibc 2.39 as the deliberate shipping runtime; musl
+  support has since been removed entirely and every compiling phase
+  (including `phase_bootstrap_userland_glibc`, the literal first userland
+  bits placed into the image) now cross-builds against the SmechOS
+  toolchain's own from-source glibc 2.41, which `_bootstrap_glibc_runtime`
+  now ships as the image's real `libc.so.6` too. Kept this paragraph's
+  history visible rather than deleting it outright, since the next bullets
+  below narrate exactly how that transition happened — but don't read it as
+  still being the current state.
 - **Toolchain bring-up is real and done, separately from the shipping
   pipeline:** a genuine from-source SmechOS glibc — **2.41**, built via
   crosstool-ng — exists for a new, SmechOS-owned target triplet,
@@ -67,22 +70,139 @@ silently.
   which breaks finding those legitimate cross-built libs instead.
   **Any new cross-converted phase should apply this same LDFLAGS pattern
   from the start**, not rediscover it the hard way.
-- **Open question, not yet resolved as of 2026-10-11: nothing currently
-  copies the cross-toolchain's *own* glibc 2.41 runtime shared libraries
-  into the target rootfs.** `_bootstrap_glibc_runtime` only ever copies
-  the container's older glibc (2.39). Binaries built by the now-converted
-  phases (kernel modules aside, which don't link libc the same way;
-  systemd/util-linux/Wayland/libinput do) are linked by the cross-compiler
-  against *its own* sysroot's glibc 2.41 ABI expectations — correct at
-  build time after the LDFLAGS fix above, but the shipped image's actual
-  `libc.so.6` is still the older 2.39 copy. Whether this is harmless
-  (none of the converted phases' binaries actually call a 2.41-only
-  symbol at runtime) or a real boot-breaking mismatch (the same symbol
-  class as `__nptl_change_stack_perm`, just surfacing at runtime instead
-  of link time) **has not been boot-tested**. Don't assume either answer
-  — this is exactly the kind of gap the end-of-checkpoint review should
-  chase down before treating systemd's cross-conversion as actually done,
-  not just "compiles."
+- **Update (2026-10-16): `SMECHOS_PLASMA_LIVE_PHASES` had systemd running
+  *before* its own cross-built dependencies and has now been fixed.** This
+  list ran `systemd` as its 3rd phase but `cross-deps` (which cross-builds
+  `libkmod`/PAM/`libxkbcommon`/`zstd`, all of which `phase_systemd` needs)
+  as its 8th — `cmake-bootstrap`+`cross-deps` have been moved to right
+  after `etc`, ahead of `systemd`, matching the order
+  `SMECHOS_RC4_MINIMAL_PHASES` already had (see its own comment, which
+  documented the identical zstd-needs-cross-deps discovery on 2026-10-11
+  but was never ported to this list). Confirmed via real compile failures
+  on RC4's first from-scratch latest-KDE cross-compile run: `fatal error:
+  libkmod.h`, `security/pam_appl.h`, `xkbcommon/xkbcommon.h`, and `zstd.h`
+  (in `compress.c.o`) — `ninja -k` built everything else anyway, then
+  `meson install` failed because `libsystemd-shared-262.so` never linked.
+  Any future profile's phase list should keep `cross-deps` ahead of
+  `systemd`, not just ahead of `mesa`/`wayland` as the comment above it
+  used to say — this is now the second phase list this bit, don't make it
+  a third.
+- **Update (2026-10-16, same validation pass as the phase-ordering fix
+  above): two more real bugs found and fixed in `phase_systemd`, both only
+  reproducing when this pipeline runs on a host whose own glibc is
+  *newer* than the Ubuntu 24.04/glibc 2.39 container this profile assumes
+  (confirmed on Fedora 44) — kept anyway since both are genuine violations
+  of this document's own declared policy, not just Fedora-specific
+  workarounds:**
+  - `build_env_glibc()` prepends `{target}/usr/bin` to `PATH`. By the time
+    `phase_systemd` runs, `phase_bootstrap_userland_glibc` has already
+    built coreutils+bash *into* the target with an absolute-only RUNPATH
+    (`{target}/usr/lib/{MULTIARCH_TRIPLET}`, no `$ORIGIN`-relative
+    fallback — a direct violation of §3 above). Every `sh`/`expr` call
+    autoconf/Makefiles make in this phase found the target's own broken
+    copies first via `PATH` and died on `__nptl_change_stack_perm`,
+    independent of any environment variable (confirmed with `env -i`
+    directly against the binary). Fixed by not letting `{target}/usr/bin`
+    shadow host tools for this phase's native/cross sub-builds — nothing
+    in `phase_systemd` legitimately needs it there.
+  - Separately, `env["LDFLAGS"]` (plain, not `cross_env`) still had the
+    multiarch `-L` the entry just above this one already removed from
+    `cross_env`. gperf's own native `./configure` link-sanity-check used
+    plain `env`, so `ld.bfd` picked up that directory's `libc.so`
+    GROUP/ld-script — a verbatim copy of the Ubuntu container's dev
+    package, hardcoding the Ubuntu-only absolute path
+    `/lib/x86_64-linux-gnu/libc.so.6` — which doesn't exist on a
+    non-Debian host at all, failing link with a plain "No such file or
+    directory" rather than a symbol mismatch. Fixed with the identical
+    scoped `-L{prefix}/lib`-only pattern already used for `cross_env`.
+- **Closed as of 2026-10-16 (was open since 2026-10-11): the runtime glibc
+  mismatch flagged below is fixed by construction, not just analyzed.**
+  `_bootstrap_glibc_runtime` now copies `CROSS_SYSROOT_LIB` (the
+  cross-toolchain's own glibc 2.41, plus matching `libgcc_s`/`libstdc++`)
+  into the target's multiarch dir *first*, ahead of the pre-existing
+  container-glibc fallback loop (which now only fills in names the
+  toolchain doesn't build at all — zlib, libdbus, etc). musl support has
+  been removed entirely (the only profile that used it, `smechvisor`,
+  never touched Qt6/Mesa/KDE, so this was a clean deletion, not an
+  entanglement) — every profile is glibc-only now, and every compiling
+  phase in `smechos-plasma-live`/`smechos-rc4-minimal` (kernel, cross-deps,
+  userland-glibc, systemd, Mesa, the full Wayland stack, Qt6, KDE,
+  Discover, Calamares, GRUB, the live-initramfs busybox) builds against
+  `CROSS_TRIPLET` now. The one deliberate holdout is `phase_systemd`'s
+  `gperf` sub-build — a pure build-time code generator never linked into
+  any target binary, so cross-compiling it adds risk for no benefit; this
+  is a stated exception, not a gap.
+  - **A second real bug surfaced while closing this out, specific to a
+    long-accumulating target rather than a fresh one:** the new
+    cross-sysroot copy loop above was originally written skip-if-present,
+    matching the pre-existing container-glibc loop's own "don't clobber
+    Mesa/Qt6/KDE's already-populated multiarch dir" caution. But nothing
+    else in this pipeline ever produces its own `libc.so.6`/`ld-linux`/
+    `libgcc_s`/`libstdc++` — there is no legitimate "something else already
+    put the right thing here" case to protect for this specific file list
+    — so skip-if-present just meant any target that already had the OLD
+    container-glibc 2.39 copy sitting there from before this fix existed
+    (confirmed for real on `/mnt/smechos_build_root`: `libc.so.6` dated
+    Sep 3, pre-dating this entire cross-compilation effort) kept shipping
+    it forever, silently, no matter how many times `_bootstrap_glibc_runtime`
+    re-ran. Fixed to unconditionally overwrite that specific, fixed file
+    list (`os.remove` the stale copy first if present) — safe precisely
+    because that file list is this project's own exclusive territory, no
+    one else's.
+  - **Boot-level verification, not just "compiles":** after the fix,
+    `/mnt/smechos_build_root/usr/lib/x86_64-linux-gnu/libc.so.6` is
+    byte-identical (`md5sum` match) to the cross-toolchain sysroot's own
+    copy, reports `GLIBC_2.41` via `readelf -V`, and — the real test —
+    `sudo chroot /mnt/smechos_build_root /bin/bash -c 'expr 6 + 7'`
+    actually executes cleanly post-chroot against this new runtime. The
+    exact symbol-mismatch failure mode this section worried about
+    (`__nptl_change_stack_perm@GLIBC_PRIVATE` and friends) did not
+    reproduce once the right glibc was actually in place.
+  - **A third, related bug, found immediately after by continuing the
+    "convert every phase" pass into `phase_libinput`:** the exact same
+    symbol crash reappeared, from an angle the runtime-copy fix above
+    doesn't touch at all — dev-time linking, not the shipped runtime.
+    Every cross phase's `LDFLAGS` passes
+    `-L{target}/usr/lib/{MULTIARCH_TRIPLET}` explicitly, but that
+    directory only ever got the *runtime* `libc.so.6` (the point of the
+    fix above), never the separate `libc.so` **dev link-script** `-lc`
+    actually resolves against. With that script missing from the
+    explicit `-L` dir and no `--sysroot=` flag anywhere in this pipeline
+    (confirmed — nothing sets one), `ld` fell through to its own default
+    search and picked up whichever `libc.so`/`libm.so` dev-script
+    happened to already be sitting in that directory from the target's
+    own pre-session population — a crosstool-ng or container dev-package
+    artifact, both of which are GNU ld `GROUP` scripts with **hardcoded
+    absolute paths** (`GROUP ( /lib64/libc.so.6 /usr/lib64/libc_nonshared.a
+    AS_NEEDED ( /lib64/ld-linux-x86-64.so.2 ) )` from the toolchain's own
+    sysroot; `/lib/x86_64-linux-gnu/...` from the container's apt
+    dev-package — confirmed both exist and both have this shape). Without
+    `--sysroot`, `ld` resolves those literally against the real
+    filesystem root, landing on the container's own glibc 2.39 — a real,
+    different glibc than the cross-toolchain's `crt1.o`/`crti.o` the same
+    link already pulled in, which is exactly what another
+    `__nptl_change_stack_perm@GLIBC_PRIVATE` surfaces. Like the bug above,
+    this was always latent (harmless when the fallback's target just
+    happened to be the same-version 2.39 as everything else) and only
+    became a real crash once the runtime fix made the distinction between
+    "the right glibc" and "the container's glibc" actually matter.
+    **Fixed with a sysroot-independent rewrite**, placed directly in the
+    one directory that's already first in every cross phase's `-L`
+    search order: `_bootstrap_glibc_runtime` now also writes a bare-name
+    `GROUP ( libc.so.6 libc_nonshared.a AS_NEEDED ( ld-linux-x86-64.so.2 ) )`
+    (and the equivalent for `libm.so`) into `{target}/usr/lib/{MULTIARCH_TRIPLET}`
+    itself, copies in `libc_nonshared.a`, and re-derives the rest of the
+    sysroot's dev-stub symlinks (`libanl.so`, `libnss_*.so`, etc.) as
+    same-directory bare-name links instead of literally copying their
+    original sysroot-relative targets (which assumed a `usr/lib` vs `lib`
+    directory split this project's single flat multiarch dir doesn't
+    have). Verified directly: `x86_64-smechos-linux-gnu-gcc` linking a
+    trivial `printf` program against `-L{target}/usr/lib/{MULTIARCH_TRIPLET}`
+    with no `--sysroot` at all now succeeds and the resulting binary
+    actually runs. Same unconditional-overwrite reasoning as the bug
+    above applies here too — this target's pre-existing `libc.so`/`libm.so`
+    were confirmed to be exactly the broken artifacts this fix replaces,
+    not something legitimately worth preserving.
 - **The toolchain itself is now a real, published artifact**, not just a
   local build: `Smech-Labs/smechos-toolchain` on GitHub ships the compiler
   (binutils/GCC/glibc, no sysroot — everything the sysroot would have held
@@ -102,6 +222,50 @@ silently.
 - Whichever glibc is in effect, its **symbol-version floor is the contract**
   — a package built against a newer glibc's symbol versions than the
   shipping image provides will fail to load, not just misbehave.
+- **Closed as of 2026-10-16: `phase_mesa` fully cross-compiles clean.**
+  Three more real bugs surfaced validating this phase for real against the
+  actual target, all variations on the same "container-native pkg-config/
+  header auto-detect" class already documented above (glvnd, zlib):
+  - **Bug #32 — `libunwind`.** An auto-detected meson `feature` option
+    (stack-trace debugging only, not required — confirmed via
+    `meson.build:1995-2000`). The container's `libunwind.pc` is unusual:
+    it installs headers straight into `/usr/include/x86_64-linux-gnu`
+    (not a subdirectory under plain `/usr/include` the way zlib/expat do),
+    so pkg-config's usual stripping of `/usr/include` as a "default dir"
+    never catches it, and that native multiarch `-I` lands on the cross
+    compiler's command line ahead of its own sysroot search order —
+    mixing container glibc 2.39 headers with cross glibc 2.41 headers in
+    one translation unit (`unknown type name '__time64_t'`). Fixed with
+    `-Dlibunwind=disabled`; SmechOS has no use for Mesa's own stack-trace
+    feature either.
+  - **Bug #33 — `libva`.** Same auto-detect pattern (`-Dgallium-va`,
+    default `auto`), but libva's own `.pc` file has *no* Cflags at all
+    (confirmed empty) because its header sits at the container's plain
+    `/usr/include/va/` — a default search dir for a native build, not for
+    the cross compiler. Unlike libunwind, SmechOS *does* care about VA-API
+    (phase_kde copies the runtime .so verbatim), and `dep_va` is confirmed
+    (grepped the whole `gallium/` tree) to be used only for `.version()`,
+    never passed to a linked target — so this is header-only, no ABI risk,
+    same reasoning as the zlib fix just above. First fix attempt (adding
+    `/usr/include` to `CFLAGS`/`CXXFLAGS`, as either `-I` or `-isystem`)
+    was tried and reverted: meson inserts env `CXXFLAGS` *before* the
+    per-target `-isystem` flags mesa's own `meson.build` adds for
+    `dep_llvm`/`dep_clang`'s real include dirs, so any `/usr/include` entry
+    there — regardless of `-I` vs `-isystem`, regardless of position within
+    the string — still outranks those later flags and silently redirects
+    `#include <llvm/Option/Option.h>` to the container's native LLVM 18
+    instead of the cross-built LLVM 20.1.2, a real macro-arity ABI break
+    (`LLVM_MAKE_OPT_ID passed 14 arguments, but takes just 13`). The actual
+    fix: copy just the `va/` header directory into `{target}/usr/include`
+    (already first in the search order, and containing nothing
+    LLVM-related to collide with) instead of touching compiler flags at
+    all.
+  - Verified clean end to end: full `ninja install` (80 files), and
+    `readelf -d`/`objdump -T` on the installed `libGL.so` confirm NEEDED
+    entries resolve to this project's own cross-built libs
+    (`libc.so.6`/`libm.so.6`/etc, no container-only library), with a max
+    referenced symbol version of `GLIBC_2.38` — under the cross
+    toolchain's 2.41 ceiling, as expected for genuinely cross-built output.
 
 ## 2. Multiarch library path is a declared contract, not an accident
 
@@ -147,14 +311,28 @@ silently.
   Plasma 6.6.x point releases). `.spk` packages must declare the SONAME they
   actually link against, not just a package version — a package built
   against `libPlasma.so.6` will not load against a `.so.7`-only image.
-- The pinned floor versions third-party packages should compile against
+- **Update (RC4, 2026-10-14): the LTS pin described below no longer
+  applies — don't cite it as current.** `_resolve_kde_versions()` had its
+  "Bullet-Proof KDE" minor-line filter dropped deliberately for RC4
+  ("Founder Name Day Edition"); it now always resolves whatever
+  Plasma/Frameworks release is genuinely newest on `download.kde.org` at
+  build time, with no floor version pinned in the script at all. As of
+  this build that resolved to **Plasma 6.8.0 / KF6 6.31.0**, but that
+  number will drift upward on the next build — third-party packages should
+  treat "whatever `_resolve_kde_versions()` resolved for the image you're
+  targeting" as the real floor, not a fixed triple written down here.
+  `systemd`'s version (§6) is resolved the same way, from GitHub's latest
+  release, not pinned either. The previous paragraph (Qt 6.10.3 / KF6
+  6.24.0 / Plasma 6.6.6, `smechos-plasma66-lts-pivot`) is kept below only
+  as historical record of what RC1–RC3 actually shipped:
+- ~~The pinned floor versions third-party packages should compile against
   (see `spk-compile.py`'s version constants): **Qt 6.10.3**, **KDE
   Frameworks (KF6) 6.24.0**, **Plasma 6.6.6**, tracking the "Bullet-Proof
   KDE" LTS line (independently confirmed as LTS by endoflife.date as of
   2026-09-09, critical bug fixes through 31 Aug 2029). SmechOS deliberately
   does not track latest Plasma releases — see project memory
   `smechos-plasma66-lts-pivot` for the full reasoning if this needs
-  re-justifying.
+  re-justifying.~~ (RC1–RC3 only, superseded above)
 
 ## 5. PAM stack convention: Debian, not Fedora/authselect
 
@@ -195,8 +373,13 @@ silently.
 For clarity on what this contract does *not* need to hedge about:
 
 - **Kernel** — compiled from source in-pipeline.
-- **systemd** (currently 261) — compiled from source from systemd's own
-  upstream tarball, not Debian's patched package.
+- **systemd** — compiled from source from systemd's own upstream tarball,
+  not Debian's patched package. Version is resolved dynamically from
+  GitHub's latest release (`_resolve_systemd_version()`), same
+  always-newest pattern as KDE above, not a fixed pin — **262** as of the
+  RC4 2026-10-14 build, falling back to a hardcoded 261.1 only if the
+  GitHub API call itself fails. Don't cite "261" as current; check what
+  the specific image you're looking at actually resolved.
 - **KDE Plasma / KF6 core** (kwin, plasma-workspace, frameworks) — compiled
   from source in-pipeline.
 - **spk** — SmechOS's own package manager; the shipped system does not run

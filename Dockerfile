@@ -153,6 +153,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libllvmspirvlib-18-dev llvm-spirv-18 && \
     rm -rf /var/lib/apt/lists/*
 
+# Mesa's Intel Vulkan driver (src/intel/vulkan/grl) generates its GRL
+# ray-tracing kernels via a Python lex/yacc step that hard-imports the
+# `ply` module -- meson's own configure dies outright with "Python (3.x)
+# ply module required to build GRL kernels" the moment -Dvulkan-drivers
+# includes intel, independent of any cross-compile flag -- this is a
+# host-side code generator, not something that runs on the target.
+RUN apt-get update && apt-get install -y --no-install-recommends python3-ply && \
+    rm -rf /var/lib/apt/lists/*
+
 # GRUB's genmoddep.awk uses the gawk-specific asorti() function, which
 # mawk (the only awk present on a bare Ubuntu image) does not implement.
 # autoconf's AC_PROG_AWK picks gawk over mawk when both are present, so

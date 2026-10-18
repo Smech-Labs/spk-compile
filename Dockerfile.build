@@ -187,6 +187,13 @@ ENV DEBIAN_FRONTEND=noninteractive
 #   runtime libhunspell either -- phase_kde copies it in the same way.
 # python3-lxml: breeze-icons' icon-generation script imports lxml to build
 #   breeze-icons.qrc from the SVG sources.
+# python3-ply: Mesa's Intel Vulkan driver (src/intel/vulkan/grl) generates
+#   its GRL ray-tracing kernels via a Python lex/yacc step that hard-imports
+#   the `ply` module -- confirmed real: meson's own configure dies outright
+#   with "Python (3.x) ply module required to build GRL kernels" the moment
+#   -Dvulkan-drivers includes intel (see phase_mesa), independent of any
+#   cross-compile flag -- this is a host-side code generator, not something
+#   that runs on the target.
 # libsecret-1-dev: kwallet hard-requires libsecret-1 via pkg-config. Like
 #   libical/libhunspell, the target rootfs has no runtime libsecret either
 #   -- phase_kde copies it in the same way.
@@ -386,6 +393,7 @@ RUN apt-get update -qq && \
         libxslt1-dev \
         libhunspell-dev \
         python3-lxml \
+        python3-ply \
         libsecret-1-dev \
         libnm-dev \
         libmm-glib-dev \

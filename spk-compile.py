@@ -7,7 +7,7 @@ All build phases are implemented inline -- no external scripts required.
 SmechDeploy (the old script collection) is retired; this file IS the build system.
 
 Usage:
-    python3 spk-compile.py smechos                         # full SmechOS build (musl/OpenRC)
+    python3 spk-compile.py smechos                         # full SmechOS build (glibc/OpenRC)
     python3 spk-compile.py smechvisor                      # full SmechVisor build
     python3 spk-compile.py smechos-plasma-live             # full SmechOS live build (glibc/systemd)
     python3 spk-compile.py smechos  --phase kde            # single phase
@@ -118,6 +118,15 @@ CROSS_TOOLCHAIN_PREFIX = os.environ.get(
     "SMECHOS_TOOLCHAIN_PREFIX",
     f"/home/smech/x-tools/{CROSS_TRIPLET}")
 CROSS_TOOLCHAIN_BIN = f"{CROSS_TOOLCHAIN_PREFIX}/bin"
+# The toolchain's own from-source glibc 2.41 + matching libgcc_s/libstdc++
+# runtime (verified real files, not symlinks-to-nowhere: libc.so.6,
+# ld-linux-x86-64.so.2, libm/libdl/librt/libnss_*/libresolv/libnsl/libutil,
+# libgcc_s.so.1, libstdc++.so.6.0.33, all present). _bootstrap_glibc_runtime
+# copies this directory into the target FIRST (ahead of the container's own
+# older glibc 2.39), closing the open question in SABI.md section 1: the
+# whole image's runtime libc is now the same one every cross-compiled phase
+# already links against, not a silently-older stand-in.
+CROSS_SYSROOT_LIB = f"{CROSS_TOOLCHAIN_PREFIX}/{CROSS_TRIPLET}/sysroot/lib"
 
 # Mesa's radeonsi driver has a hard build-time dependency on a target-machine
 # llvm-config (dependency('llvm', method:'config-tool'), required whenever
@@ -186,20 +195,26 @@ CROSS_CLANG_SRC_INCLUDE = f"{CROSS_LLVM_WORKDIR}/llvm-project-llvmorg-20.1.2/cla
 # Source versions
 LINUX_VER      = "6.12.16"
 GRUB_VER       = "2.12"
-MUSL_VER       = "1.2.5"
-QT6_VER        = "6.10.3"
-# SmechOS tracks the "bullet-proof KDE" LTS line (Kubuntu Focus +
-# Techpaladin Software + KDE e.V., announced August 2026 -- 3 years of
-# backported fixes across Plasma/Frameworks/Gear, through ~2029) instead
-# of chasing the newest Plasma release every cycle. See _resolve_kde_versions
-# for why: that function enforces this pin at build time, not just these
-# two defaults. PLASMA_VER/KF6_VER below are the last-known-good point
-# release within the pinned line, refreshed by that resolver; the LTS_MINOR
-# constants are the actual pin and only change on a deliberate LTS-line move.
-PLASMA_LTS_MINOR = "6.6"
-KF6_LTS_MINOR    = "6.24"
-PLASMA_VER     = "6.6.6"
-KF6_VER        = "6.24.0"
+# Bumped 6.10.3 -> 6.11.2 (RC4): plasma-activities-6.8.0's CMakeLists.txt
+# hard-requires Qt6 >= 6.11.0 (find_package(Qt6 6.11.0 ...)), confirmed via
+# the real cmake configure failure in rc4-plasma68-resume.log ("Could not
+# find a configuration file for package 'Qt6' that is compatible with
+# requested version '6.11.0' ... Qt6Config.cmake, version: 6.10.3"). 6.11.2
+# is the latest 6.11.x patch release (not 6.12.0, which is only a few weeks
+# old as of this change) -- satisfies the >=6.11.0 floor while staying on
+# the same minor line KF6 6.31.0/Plasma 6.8.0 were actually developed
+# against, rather than jumping to the newest available minor speculatively.
+QT6_VER        = "6.11.2"
+# SmechOS tracked the "bullet-proof KDE" LTS line (Kubuntu Focus +
+# Techpaladin Software + KDE e.V., Plasma 6.6/Frameworks 6.24) through RC3.
+# For RC4 "Founder Name Day Edition" the LTS pin was deliberately dropped --
+# _resolve_kde_versions() now always resolves genuinely-latest upstream
+# (Plasma 6.8.0 / Frameworks 6.31.0 as of this change), not the newest point
+# release within a fixed line. PLASMA_VER/KF6_VER below are just the
+# last-known-good values the resolver found; they're overwritten at build
+# time by cmd_build(), same as before.
+PLASMA_VER     = "6.8.0"
+KF6_VER        = "6.31.0"
 MESA_VER       = "24.3.4"
 OPENRC_VER     = "0.54"
 APPSTREAM_VER     = "1.0.4"
@@ -207,6 +222,8 @@ PACKAGEKIT_VER    = "1.3.0"
 PACKAGEKITQT_VER  = "1.1.4"
 SYSTEMD_VER    = "256.7"
 CALAMARES_VER  = "3.3.10"
+CALAMARES_GIT_URL = "https://github.com/Smech-Labs/calamares.git"
+CALAMARES_GIT_REF = "smechos-main"
 BUSYBOX_VER    = "1.36.1"
 # Pinned upstream release tag at git.kernel.org/.../linux-firmware.git --
 # NOT the Ubuntu-repackaged linux-firmware .deb. See phase_firmware().
@@ -351,7 +368,6 @@ VULKAN_SDK_TAG  = "vulkan-sdk-1.4.363.0"
 # Download URLs (KDE URLs are resolved dynamically at build time — see _resolve_kde_versions)
 LINUX_URL    = f"https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-{LINUX_VER}.tar.xz"
 GRUB_URL     = f"https://ftp.gnu.org/gnu/grub/grub-{GRUB_VER}.tar.xz"
-MUSL_URL     = f"https://musl.libc.org/releases/musl-{MUSL_VER}.tar.gz"
 QT6_MINOR    = ".".join(QT6_VER.split(".")[:2])
 # download.qt.io is IPv4-only with no reachable NAT64 path from the build
 # host; ftp.fau.de mirrors the same tree over genuine dual-stack IPv6.
@@ -411,7 +427,7 @@ VULKAN_HEADERS_URL = f"https://github.com/KhronosGroup/Vulkan-Headers/archive/re
 VULKAN_LOADER_URL  = f"https://github.com/KhronosGroup/Vulkan-Loader/archive/refs/tags/{VULKAN_SDK_TAG}.tar.gz"
 # Plasma + KF6 URLs are set by _resolve_kde_versions() before each build
 PLASMA_URL   = f"https://download.kde.org/stable/plasma/{PLASMA_VER}"
-KF6_URL      = f"https://download.kde.org/stable/frameworks/{KF6_LTS_MINOR}"
+KF6_URL      = f"https://download.kde.org/stable/frameworks/6.31"
 # KDE Gear (Konsole, Dolphin, ...) has its own release-service version series,
 # independent of Plasma/KF6 -- do not conflate with PLASMA_VER.
 GEAR_VER     = "25.08.3"
@@ -471,21 +487,13 @@ def _detect_gcc():
 def _resolve_kde_versions():
     """Query download.kde.org and return (plasma_ver, kf6_minor, kf6_ver).
 
-    SmechOS tracks the "bullet-proof KDE" LTS line (Kubuntu Focus +
-    Techpaladin Software + KDE e.V., announced August 2026: 3 years of
-    backported fixes for Plasma 6.6 / Frameworks 6.24 / Gear 25.12,
-    through ~2029) rather than whatever Plasma/Frameworks shipped most
-    recently. The whole point of anchoring to an LTS line instead of
-    chasing latest is stability for users, and Techpaladin's own CI-backed
-    hardware validation -- so this resolves the newest *point release
-    within that line* (e.g. 6.6.6 -> 6.6.7 as Techpaladin backports land),
-    never jumping to 6.7+/6.8+. Bump PLASMA_LTS_MINOR deliberately if
-    SmechOS ever moves to a newer LTS line; don't let this silently track
-    latest again, which is what it did before and is exactly what an LTS
-    pin exists to avoid.
+    Through RC3, SmechOS pinned to the "bullet-proof KDE" LTS line (Plasma
+    6.6 / Frameworks 6.24). For RC4 "Founder Name Day Edition" that pin was
+    dropped deliberately -- this now always resolves whatever Plasma/
+    Frameworks release is genuinely newest upstream, no minor-line filter.
     """
     import re
-    log(f"Resolving latest {PLASMA_LTS_MINOR}.x LTS point release from download.kde.org...", )
+    log("Resolving latest stable KDE Plasma + Frameworks from download.kde.org...")
 
     def _fetch(url):
         try:
@@ -494,27 +502,26 @@ def _resolve_kde_versions():
         except Exception as e:
             err(f"Could not reach {url}: {e}")
 
-    # Plasma: directory listing gives x.y.z/ entries -- keep only the
-    # pinned LTS minor line, then take the highest patch within it.
+    # Plasma: directory listing gives x.y.z/ entries -- take the highest.
     all_plasma_vers = re.findall(r'href="([0-9]+\.[0-9]+\.[0-9]+)/"',
                                   _fetch("https://download.kde.org/stable/plasma/"))
-    plasma_vers = [v for v in all_plasma_vers if v.startswith(f"{PLASMA_LTS_MINOR}.")]
-    if not plasma_vers:
-        err(f"No {PLASMA_LTS_MINOR}.x release found under download.kde.org/stable/plasma/ "
-            f"-- has the LTS line reached end-of-life?")
-    plasma_ver = sorted(plasma_vers, key=lambda v: [int(x) for x in v.split(".")])[-1]
+    if not all_plasma_vers:
+        err("Could not detect latest Plasma version from download.kde.org/stable/plasma/")
+    plasma_ver = sorted(all_plasma_vers, key=lambda v: [int(x) for x in v.split(".")])[-1]
 
     # KF6 doesn't point-release the way Plasma does -- one tarball set per
-    # X.Y -- so the minor is just the pinned LTS value directly, not
-    # resolved from a directory listing.
-    kf6_minor = KF6_LTS_MINOR
+    # X.Y -- so find the highest X.Y directory, then its full version.
+    all_kf6_minors = re.findall(r'href="([0-9]+\.[0-9]+)/"',
+                                 _fetch("https://download.kde.org/stable/frameworks/"))
+    if not all_kf6_minors:
+        err("Could not detect latest KF6 version from download.kde.org/stable/frameworks/")
+    kf6_minor = sorted(all_kf6_minors, key=lambda v: [int(x) for x in v.split(".")])[-1]
 
-    # KF6 full version: parse from a known filename inside the minor directory
     kf6_listing = _fetch(f"https://download.kde.org/stable/frameworks/{kf6_minor}/")
     full = re.findall(rf'extra-cmake-modules-([0-9]+\.[0-9]+\.[0-9]+)\.tar', kf6_listing)
     kf6_ver = full[0] if full else f"{kf6_minor}.0"
 
-    log(f"KDE Plasma {plasma_ver} (LTS {PLASMA_LTS_MINOR}.x)  |  KDE Frameworks {kf6_ver}", color=GREEN)
+    log(f"KDE Plasma {plasma_ver}  |  KDE Frameworks {kf6_ver}", color=GREEN)
     return plasma_ver, kf6_minor, kf6_ver
 
 def _in_matching_build_image():
@@ -661,33 +668,7 @@ def _mark_done(profile, name):
         import datetime
         f.write(datetime.datetime.now(datetime.timezone.utc).isoformat())
 
-def build_env(target):
-    e = dict(os.environ)
-    e["SMECH_TARGET"] = target
-    e.pop("TARGET", None)
-    prefix = f"{target}/usr"
-    e["PATH"] = f"{prefix}/bin:{e.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
-    e["PKG_CONFIG_PATH"] = (
-        f"{prefix}/lib/x86_64-linux-musl/pkgconfig:"
-        f"{prefix}/lib/pkgconfig:"
-        f"{prefix}/share/pkgconfig:"
-        f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig:/usr/share/pkgconfig:/usr/lib/pkgconfig"
-    )
-    e["CFLAGS"]          = f"-I{prefix}/include"
-    e["CXXFLAGS"]        = f"-I{prefix}/include"
-    e["LDFLAGS"]         = f"-L{prefix}/lib/x86_64-linux-musl -L{prefix}/lib"
-    e["LD_LIBRARY_PATH"] = f"{prefix}/lib:{prefix}/lib/x86_64-linux-musl"
-    e["CC"]  = "musl-gcc"
-    e["CXX"] = "musl-g++"
-    e["FORCE_UNSAFE_CONFIGURE"] = "1"
-    # GCC's own internal temp files (.s, PCH) follow $TMPDIR, independent of
-    # BUILD_TMP -- route them off the tiny tmpfs /tmp too. See BUILD_TMP.
-    ensure(BUILD_TMP)
-    e["TMPDIR"] = BUILD_TMP
-    return e
-
 def build_env_glibc(target):
-    """Like build_env() but uses system glibc/gcc instead of musl-gcc."""
     e = dict(os.environ)
     e["SMECH_TARGET"] = target
     e.pop("TARGET", None)
@@ -733,12 +714,14 @@ def build_env_glibc(target):
     e["TMPDIR"] = BUILD_TMP
     return e
 
-# Set to True by cmd_build when the active profile uses glibc instead of musl.
-_USE_GLIBC = False
-
 def active_env(target):
-    """Return the right build environment for the currently running profile."""
-    return build_env_glibc(target) if _USE_GLIBC else build_env(target)
+    """Return the build environment for the currently running profile.
+
+    Every profile builds against glibc now (musl support was removed --
+    smechvisor, the only profile that used it, never touched Qt6/Mesa/KDE
+    anyway, so there was nothing worth keeping a second libc track for).
+    """
+    return build_env_glibc(target)
 
 def _meson_cross_file():
     """Generate (once per process) a Meson cross-file pointing at the
@@ -834,6 +817,16 @@ def _qt6_cross_env(target):
     e["CFLAGS"]   = f"-I{prefix}/include"
     e["CXXFLAGS"] = f"-I{prefix}/include"
     e["LDFLAGS"]  = f"-L{prefix}/lib -Wl,-rpath-link,{prefix}/lib"
+    # Several KDE packages (kdoctools' meinproc6, kpackage's man-page gen)
+    # build a target-arch tool mid-build and run it un-chrooted, right here
+    # in the container, to generate docs from DocBook XML. That tool's
+    # QStandardPaths lookups are driven entirely by XDG_DATA_DIRS, which
+    # left unset defaults to the container's own (empty) /usr/share, never
+    # {target}/usr/share where kdoctools' catalog files actually live --
+    # see build_env_glibc()'s identical fix/comment for the first package
+    # that hit this (kpackage itself, via _qt6_cross_env since that's the
+    # env _kde_pkg() actually uses, not build_env_glibc).
+    e["XDG_DATA_DIRS"] = f"{prefix}/share:" + e.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
     ensure(BUILD_TMP)
     e["TMPDIR"] = BUILD_TMP
     return e
@@ -952,7 +945,83 @@ def _record_per_binary_manifests(target, root, before_snapshot, pkg_prefix, pkg_
         color=CYAN)
     return total_pkgs
 
-def cmake_install(src_dir, prefix, extra_args=None, env=None, build_dir=None, pkg_name=None, pkg_version="0.0.0"):
+# Toolchain-runtime SONAMEs that must NEVER be resolved via the LD_LIBRARY_PATH
+# cmake_install() hands to ninja: these are exactly the libraries the HOST
+# `cmake`/`ninja` binaries themselves are dynamically linked against. The
+# target rootfs's own copies of them (real files in usr/lib/{MULTIARCH_TRIPLET},
+# and -- since _symlink_arch_libs() -- also plain-named symlinks directly in
+# usr/lib) are a *different*, cross-built glibc (2.41) than the container's
+# native one. If a directory containing any of these same-named libs ends up
+# on ninja's own LD_LIBRARY_PATH, ninja's loader resolves them there instead
+# of the container's real copies -- same SONAME, incompatible ABI -- and
+# ninja itself breaks (confirmed: "ninja: fatal: gettimeofday: Inappropriate
+# ioctl for device", a vDSO/glibc-version mismatch symptom, not a real device
+# error). Target build-time tools (katehighlightingindexer etc.) that
+# genuinely need the cross glibc get it from their own build-tree RPATH / the
+# cross compiler's sysroot, never from this list.
+_KDE_BUILDTOOL_LD_BLOCKLIST = (
+    "libc.so", "libm.so", "libpthread.so", "libdl.so", "librt.so",
+    "libresolv.so", "libutil.so", "libnsl.so", "libcrypt.so",
+    "libstdc++.so", "libgcc_s.so", "ld-linux-x86-64.so",
+    "libssl.so", "libcrypto.so",
+)
+
+def _kde_buildtool_libdir(arch_dir):
+    """A filtered copy of the target's usr/lib/{MULTIARCH_TRIPLET} (arch_dir)
+    AND its parent usr/lib's symlinks, for cmake_install()'s ninja
+    LD_LIBRARY_PATH -- every KF6/Qt6 .so EXCEPT the toolchain-runtime libs in
+    _KDE_BUILDTOOL_LD_BLOCKLIST (see its docstring for why those must stay
+    out). Both dirs, not just arch_dir: KDE's ECM/GNUInstallDirs doesn't
+    reliably detect this is a multiarch target under the cross toolchain
+    file (no CMAKE_LIBRARY_ARCHITECTURE set there), so most KF6 packages'
+    own .so lands in the plain top-level usr/lib instead of the multiarch
+    dir confirmed by directly checking where karchive installed
+    libKF6Archive.so* -- only usr/lib, nothing under usr/lib/{MULTIARCH_TRIPLET}
+    at all. A build-time tool needing an EARLIER KF6 package (e.g. kdoctools'
+    meinproc6 needing libKF6Archive.so.6) would silently fail to find it
+    without also scanning here. Regenerated on every call -- cheap (symlinks
+    only) and keeps up with newly-installed packages as phase_kde
+    progresses, same rationale as the qca container-mirror step being
+    deliberately unstamped.
+    """
+    out_dir = os.path.join(BUILD_TMP, "kde-buildtool-libs")
+    ensure(out_dir)
+    # Plain top-level dir scanned FIRST, multiarch dir as fallback: a stale
+    # libxml2.so.2.9.14 sitting in the multiarch dir (an early cross-deps
+    # leftover) was winning over a correct, newer libxml2.so.2.13.5 freshly
+    # cross-built at the top level -- same SONAME (libxml2.so.2), so
+    # whichever dir got scanned first silently decided which one every
+    # build-time tool actually loads. meinproc6 was compiled against the
+    # 2.13 headers but was loading the 2.9 runtime, producing a hard
+    # version-mismatch ("compiled against libxml 213 using older 209") that
+    # made its own internal xmllint validation step fail. The top-level dir
+    # consistently had the more current library for every case checked.
+    for src_dir in (os.path.dirname(arch_dir), arch_dir):
+        if not os.path.isdir(src_dir):
+            continue
+        for fname in os.listdir(src_dir):
+            if ".so" not in fname or not fname.startswith("lib"):
+                continue
+            if any(fname.startswith(b) for b in _KDE_BUILDTOOL_LD_BLOCKLIST):
+                continue
+            dest = os.path.join(out_dir, fname)
+            if not os.path.lexists(dest):
+                symlink(os.path.join(src_dir, fname), dest)
+    return out_dir
+
+def cmake_install(src_dir, prefix, extra_args=None, env=None, build_dir=None, pkg_name=None, pkg_version="0.0.0", cross=False):
+    """cross=True: build against CROSS_TRIPLET via _cmake_cross_toolchain_file()
+    + QT_HOST_PATH pointing at the same host_install phase_qt_deps already
+    built (BUILD_TMP/qt6-host-install -- not rebuilt here, just reused).
+    Opt-in per call, same incremental pattern as meson_install()'s
+    cross_file= -- callers must still pass a cross-appropriate `env`
+    (e.g. _qt6_cross_env(target)) for PATH/PKG_CONFIG/CFLAGS/LDFLAGS; this
+    flag only adds the two -D's the toolchain file alone can't express.
+    A dedicated kwarg instead of hand-adding these two args at each of
+    phase_kde's ~140 call sites specifically to avoid the kind of silent
+    miss that let qtbase link against the container's own harfbuzz earlier
+    this session.
+    """
     bd = build_dir or os.path.join(src_dir, "build")
     ensure(bd)
     # Always resolve cmake/ninja from the host system PATH, never from the
@@ -963,13 +1032,37 @@ def cmake_install(src_dir, prefix, extra_args=None, env=None, build_dir=None, pk
     # Ensure build-time tools (generated executables like katehighlightingindexer,
     # kcmdesktopfilegenerator, etc.) find our Qt/KF6 libs at build time.
     # These tools have no RUNPATH so LD_LIBRARY_PATH must be set in the env.
-    build_env = dict(env) if env else dict(os.environ)
-    prefix_lib = f"{prefix}/lib"
+    # host_env: what the `cmake` binary itself runs under (configure + --install
+    # steps below). Deliberately WITHOUT the target-rootfs LD_LIBRARY_PATH
+    # injection -- _symlink_arch_libs() (called at the top of phase_kde) plants
+    # plain-named top-level symlinks (usr/lib/libc.so.6, libstdc++.so.6,
+    # libm.so.6, libgcc_s.so.1, libssl.so.3, libcrypto.so.3, ...) pointing at
+    # this cross-built glibc 2.41 rootfs's real multiarch libs, for the TARGET
+    # linker's benefit. If that same directory is on LD_LIBRARY_PATH when the
+    # HOST's own `cmake` process starts, the host's dynamic loader resolves
+    # cmake's own libc.so.6/libstdc++.so.6/etc SONAMEs there instead of the
+    # container's real ones -- same SONAME, incompatible glibc ABI -- and
+    # cmake segfaults before it even reaches qca's CMakeLists.txt (confirmed:
+    # reproduced standalone, `LD_LIBRARY_PATH=<target>/usr/lib cmake --version`
+    # segfaults the same way, LD_DEBUG=libs shows it `calling init` on the
+    # target's libc.so.6 symlink). Same bug class as the RUNPATH-poisoned
+    # target-coreutils issue phase_systemd hit earlier.
+    host_env = dict(env) if env else dict(os.environ)
+    # build_env: what `ninja` (and the build-time-generated KDE tools, e.g.
+    # katehighlightingindexer, it invokes as children with no RUNPATH of
+    # their own) runs under -- these DO need to find the target's just-built
+    # KF6/Qt6 libs at build time, so they keep the LD_LIBRARY_PATH injection.
+    build_env = dict(host_env)
     prefix_arch_lib = f"{prefix}/lib/{MULTIARCH_TRIPLET}"
-    # LD_LIBRARY_PATH: runtime loader path for build-time tools (no RUNPATH)
+    # LD_LIBRARY_PATH: runtime loader path for build-time tools (no RUNPATH).
+    # Deliberately NOT prefix_lib/prefix_arch_lib directly -- see
+    # _kde_buildtool_libdir()'s and _KDE_BUILDTOOL_LD_BLOCKLIST's docstrings:
+    # those dirs' bare libc.so.6/libstdc++.so.6/etc would poison ninja's own
+    # process the same way they poisoned cmake above.
+    buildtool_libdir = _kde_buildtool_libdir(prefix_arch_lib)
     existing_ldp = build_env.get("LD_LIBRARY_PATH", "")
-    if prefix_lib not in existing_ldp:
-        build_env["LD_LIBRARY_PATH"] = f"{prefix_lib}:{existing_ldp}" if existing_ldp else prefix_lib
+    if buildtool_libdir not in existing_ldp:
+        build_env["LD_LIBRARY_PATH"] = f"{buildtool_libdir}:{existing_ldp}" if existing_ldp else buildtool_libdir
     # LIBRARY_PATH: linker search path so arch-specific libs (libsystemd etc.) are found
     existing_lp = build_env.get("LIBRARY_PATH", "")
     if prefix_arch_lib not in existing_lp:
@@ -1009,9 +1102,11 @@ def cmake_install(src_dir, prefix, extra_args=None, env=None, build_dir=None, pk
          # files somewhere Qt's own module lookup never checks, so every
          # later find_package(Foo-QMLModule) for it fails outright.
          "-DKDE_INSTALL_QMLDIR=/usr/qml",
-         ] + (extra_args or []), cwd=bd, env=build_env)
+         ] + ([f"-DCMAKE_TOOLCHAIN_FILE={_cmake_cross_toolchain_file()}",
+               f"-DQT_HOST_PATH={os.path.join(BUILD_TMP, 'qt6-host-install')}"]
+              if cross else []) + (extra_args or []), cwd=bd, env=host_env)
     run([ninja_bin, "-j", nproc(), "-k", "0"], cwd=bd, env=build_env, check=False)
-    install_env = dict(build_env)
+    install_env = dict(host_env)
     install_env["DESTDIR"] = target_root
     _before = _snapshot_tree(target_root) if pkg_name else None
     run([cmake_bin, "--install", bd], env=install_env, sudo=(os.geteuid() != 0))
@@ -1224,76 +1319,6 @@ def _fix_target_pc_prefix(target):
 
 # ── Phase implementations ─────────────────────────────────────────────────────
 
-def phase_bootstrap_musl(target):
-    log_phase("musl", "Bootstrap musl libc + musl-gcc wrapper")
-    src = sources(target)
-    tarball = os.path.join(src, f"musl-{MUSL_VER}.tar.gz")
-    download(MUSL_URL, tarball)
-    bd = os.path.join(BUILD_TMP, "musl")
-    shutil.rmtree(bd, ignore_errors=True)
-    extract(tarball, bd)
-    prefix = f"{target}/usr"
-    env = dict(os.environ)
-    env.pop("CC", None)
-    env.pop("CXX", None)
-    run(["./configure",
-         f"--prefix={prefix}",
-         "--syslibdir=/lib",
-         "--enable-optimize=speed"],
-        cwd=bd, env=env)
-    run(["make", "-j", nproc()], cwd=bd, env=env)
-    run(["make", "install"], cwd=bd, env=env, sudo=(os.geteuid() != 0))
-
-    # musl-gcc wrapper script
-    specs   = os.path.join(prefix, "lib", "musl-gcc.specs")
-    wrapper = os.path.join(prefix, "bin", "musl-gcc")
-    ensure(os.path.dirname(wrapper))
-    with open(wrapper, "w") as f:
-        f.write(f"#!/bin/sh\nexec gcc \"$@\" -specs {specs}\n")
-    os.chmod(wrapper, 0o755)
-    log("musl installed.", color=GREEN)
-
-def phase_bootstrap_userland(target):
-    log_phase("userland", "Bootstrap GNU userland against musl")
-    src  = sources(target)
-    env  = build_env(target)
-    pfix = f"{target}/usr"
-
-    pkgs = [
-        ("bash",      "5.2.37",
-         "https://ftp.gnu.org/gnu/bash/bash-5.2.37.tar.gz",
-         ["--without-bash-malloc", "--disable-nls"]),
-        ("coreutils", "9.5",
-         "https://ftp.gnu.org/gnu/coreutils/coreutils-9.5.tar.xz",
-         ["--disable-nls"]),
-        ("grep",      "3.11",
-         "https://ftp.gnu.org/gnu/grep/grep-3.11.tar.xz", []),
-        ("sed",       "4.9",
-         "https://ftp.gnu.org/gnu/sed/sed-4.9.tar.xz", []),
-        ("gawk",      "5.3.1",
-         "https://ftp.gnu.org/gnu/gawk/gawk-5.3.1.tar.xz", []),
-        ("findutils", "4.10.0",
-         "https://ftp.gnu.org/gnu/findutils/findutils-4.10.0.tar.xz", []),
-        ("tar",       "1.35",
-         "https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz", []),
-        ("gzip",      "1.13",
-         "https://ftp.gnu.org/gnu/gzip/gzip-1.13.tar.xz", []),
-        ("xz",        "5.6.3",
-         "https://github.com/tukaani-project/xz/releases/download/v5.6.3/xz-5.6.3.tar.xz",
-         ["--disable-xzdec", "--disable-lzmadec"]),
-    ]
-    for name, ver, url, flags in pkgs:
-        tarball = os.path.join(src, os.path.basename(url))
-        download(url, tarball)
-        bd = os.path.join(BUILD_TMP, name)
-        shutil.rmtree(bd, ignore_errors=True)
-        extract(tarball, bd)
-        run(["./configure", f"--prefix={pfix}",
-             "--host=x86_64-linux-musl"] + flags,
-            cwd=bd, env=env)
-        run(["make", "-j", nproc()], cwd=bd, env=env)
-        run(["make", "install"], cwd=bd, env=env, sudo=(os.geteuid() != 0))
-        log(f"{name} {ver} installed.", color=GREEN)
 
 def phase_write_etc(target):
     log_phase("etc", "Write /etc skeleton")
@@ -1703,15 +1728,24 @@ def phase_firmware(target):
         color=GREEN)
 
 def phase_grub(target):
-    log_phase("grub", f"Compile GRUB {GRUB_VER} EFI + BIOS")
+    """Compile GRUB (cross: CROSS_TRIPLET).
+
+    GRUB's own `--target` flag is unrelated to autoconf's host/build split --
+    it picks the boot CPU GRUB targets (x86_64 EFI vs i386 BIOS), both of
+    which are still x86_64 machine code either way. The real autoconf
+    `--host={CROSS_TRIPLET}` is what makes this phase actually cross-build
+    against the project's own toolchain/glibc instead of the container's.
+    grub-mkfont is then self-exec'd below, straight off this same build
+    host, same-arch as every other cross-built build-time tool this session
+    (katehighlightingindexer and friends) -- expected to just work.
+    """
+    log_phase("grub", f"Compile GRUB {GRUB_VER} EFI + BIOS (cross: {CROSS_TRIPLET})")
     before_snapshot = _snapshot_tree(target)
     src     = sources(target)
     tarball = os.path.join(src, f"grub-{GRUB_VER}.tar.xz")
     download(GRUB_URL, tarball)
     prefix = f"{target}/usr"
-    env = dict(os.environ)
-    env.pop("CC", None)
-    env.pop("CXX", None)
+    env = _cross_deps_env(target)
 
     for platform, tgt_arch in [("efi", "x86_64"), ("pc", "i386")]:
         bd = os.path.join(BUILD_TMP, f"grub-{platform}")
@@ -1722,6 +1756,7 @@ def phase_grub(target):
         open(os.path.join(bd, "grub-core", "extra_deps.lst"), "w").close()
         run(["./configure",
              f"--prefix={prefix}",
+             f"--host={CROSS_TRIPLET}",
              f"--with-platform={platform}",
              f"--target={tgt_arch}",
              "--disable-werror",
@@ -1796,6 +1831,47 @@ def phase_qt_deps(target):
     for d in glob.glob(f"{prefix}/include/Qt*"):
         shutil.rmtree(d, ignore_errors=True)
 
+    # libSM.so/libICE.so are already in {target}/usr/lib (copied in by an
+    # earlier phase) but their headers never were -- same "header carries no
+    # ABI" gap as kidletime's libXss/kcalendarcore's libical fixes elsewhere
+    # in this pipeline. Without them, CMake's FindX11 module still resolves
+    # X11_SM_FOUND/X11_ICE_FOUND=TRUE (it finds the container's own
+    # /usr/include/X11/SM/SMlib.h via a plain filesystem find_path(), not
+    # through the cross compiler's restricted sysroot), silently enabling
+    # QT_FEATURE_xcb_sm -- then qxcbsessionmanager.cpp's real #include
+    # <X11/SM/SMlib.h> fails since that header was never actually reachable
+    # via {prefix}/include. Copying the real header dirs in (not disabling
+    # the feature) keeps real XCB session-management support working.
+    _sm_ice_hdr_stamp = "qtdeps-sm-ice-headers"
+    if not _phase_done("smechos-plasma-live", _sm_ice_hdr_stamp):
+        for _subdir in ("SM", "ICE"):
+            _src_dir = f"/usr/include/X11/{_subdir}"
+            _dst_dir = f"{prefix}/include/X11/{_subdir}"
+            if os.path.isdir(_src_dir) and not os.path.isdir(_dst_dir):
+                shutil.copytree(_src_dir, _dst_dir)
+        _mark_done("smechos-plasma-live", _sm_ice_hdr_stamp)
+        log("Copied X11/SM + X11/ICE headers into target rootfs", color=GREEN)
+
+    # Same gap, same fix, for CUPS: libcups.so/libcupsimage.so are already in
+    # {target}/usr/lib (copied in for print-manager, much later in the KDE
+    # package list), but the headers never were. CMake's FindCUPS still
+    # resolves CUPS_FOUND=TRUE off the container's own /usr/include/cups
+    # (the same filesystem-level find_path() escape as SM/ICE above), so
+    # qtbase's PrintSupport module tries to build CUPS support and fails on
+    # the missing header rather than silently skipping it. A prior decision
+    # here (_patch_xdg_desktop_portal_kde's comment) deliberately dropped
+    # CUPS/print support rather than pay for *another* full Qt6 rebuild --
+    # but this phase is already being rebuilt for the SSL fix above, so
+    # fixing this now is free, not a second rebuild.
+    _cups_hdr_stamp = "qtdeps-cups-headers"
+    if not _phase_done("smechos-plasma-live", _cups_hdr_stamp):
+        _cups_src = "/usr/include/cups"
+        _cups_dst = f"{prefix}/include/cups"
+        if os.path.isdir(_cups_src) and not os.path.isdir(_cups_dst):
+            shutil.copytree(_cups_src, _cups_dst)
+        _mark_done("smechos-plasma-live", _cups_hdr_stamp)
+        log("Copied cups headers into target rootfs", color=GREEN)
+
     modules = [
         # FEATURE_xcb must be forced ON: it silently auto-disables unless every
         # XCB extension dev package is present at configure time (no hard build
@@ -1841,9 +1917,30 @@ def phase_qt_deps(target):
         # building BundledLibjpeg successfully for the jpeg handler a few
         # hundred steps earlier in this same log). Force the bundled copy
         # instead of the (absent) system one.
+        # FEATURE_openssl_linked forced ON: qtbase was originally cross-built
+        # before phase_kde had copied libssl/libcrypto + headers into
+        # {target}/usr (those only land there via phase_kde's runtime-.so
+        # copy loop, which runs on karchive, long after qt-deps). With no
+        # OpenSSL visible to configure at the time, Qt's auto-detect quietly
+        # left FEATURE_ssl/QT_NO_SSL set (no build failure -- same
+        # silent-auto-disable pattern as FEATURE_xcb above), which only
+        # surfaced far downstream when kio's QSslError-using DBus glue
+        # failed to compile ("QSslError::SslError has not been declared").
+        # OpenSSL is now genuinely present in {target}/usr (confirmed via
+        # find), so forcing this here makes qtbase actually use it instead
+        # of silently building without TLS support.
+        # Same container-escape pattern as FEATURE_system_png below, now
+        # hitting libjpeg: qtbase's "system-jpeg" feature auto-enables off
+        # the container's own JPEG_FOUND (plain find_path/find_library, not
+        # cross-sysroot-restricted), then qjpeghandler.cpp's real #include
+        # <jpeglib.h> fails since libjpeg was never cross-built into
+        # {target}. INPUT_libjpeg=qt forces Qt's own bundled 3rdparty copy,
+        # same fix shape as INPUT_libpng/FEATURE_system_png already used.
         ("qtbase",        ["-DFEATURE_testlib=ON", "-DFEATURE_fontconfig=ON",
                             "-DFEATURE_xcb=ON", "-DFEATURE_glib=OFF",
-                            "-DFEATURE_icu=OFF", "-DFEATURE_system_png=OFF"]),
+                            "-DFEATURE_icu=OFF", "-DFEATURE_system_png=OFF",
+                            "-DINPUT_libjpeg=qt",
+                            "-DFEATURE_ssl=ON", "-DFEATURE_openssl_linked=ON"]),
         ("qtshadertools", []),
         ("qtdeclarative", []),
         ("qtsvg",         []),
@@ -2560,6 +2657,34 @@ def phase_mesa(target):
     mesa_env["CXXFLAGS"] = (f"-I{target}/usr/include "
                              f"-isystem{CROSS_CLANG_SRC_INCLUDE} "
                              f"-isystem{CROSS_LLVM_BUILD}/tools/clang/include")
+    # Bug #33: src/gallium/frontends/va/*.c failed with "va/va.h: No such
+    # file or directory". Same header-only bug class as #27 (zlib) above,
+    # different cause: libva-dev's own .pc file genuinely has no Cflags
+    # either (confirmed: `pkg-config --cflags libva` -> empty), because its
+    # header lives at the container's plain /usr/include/va/ -- itself a
+    # default compiler search dir for a NATIVE build, but not for this
+    # cross compiler. Checked src/gallium/frontends/va/meson.build and
+    # targets/va/meson.build first: dep_va is used only for `.version()`
+    # (a string the generated driver-name macro embeds) -- grepped the
+    # whole gallium/ tree and it's never passed to a `dependencies:` kwarg
+    # on any shared_library/executable, so nothing here ever links against
+    # libva.so. "A header carries no ABI" holds here too, same as zlib --
+    # but adding a bare CFLAGS/CXXFLAGS -I or -isystem for plain
+    # /usr/include was tried and reverted: meson inserts env CXXFLAGS
+    # BEFORE the per-target -isystem flags mesa's own meson.build adds for
+    # dep_llvm/dep_clang's real include dirs, so ANY /usr/include entry in
+    # CFLAGS/CXXFLAGS -- -I or -isystem, regardless of position within the
+    # string -- still wins the search over those later flags and redirects
+    # #include <llvm/Option/Option.h> to the container's native LLVM 18
+    # headers instead of the cross-built LLVM 20.1.2 ones, a real
+    # macro-arity ABI break ("LLVM_MAKE_OPT_ID passed 14 arguments, but
+    # takes just 13"). Copying just the va/ header directory into
+    # {target}/usr/include -- already first in the search order, and
+    # containing nothing LLVM-related to collide with -- gets the same
+    # header-only fix with no risk of shadowing anything else.
+    _target_va_include = os.path.join(target, "usr", "include", "va")
+    if not os.path.isdir(_target_va_include):
+        shutil.copytree("/usr/include/va", _target_va_include)
     # Bug #30: once clc_helpers.cpp's headers all resolved (bugs #28/#29),
     # linking intel_clc failed outright on -lz/-lzstd/-lSPIRV-Tools* --
     # real files, confirmed sitting in plain {target}/usr/lib (NOT the old
@@ -2607,6 +2732,27 @@ def phase_mesa(target):
             # -Dplatforms above for XWayland's sake; only the glvnd
             # dispatch shim on top of it is what's unneeded here.
             "-Dglvnd=disabled", "-Db_lto=false",
+            # Bug #32: src/util/format/u_format_table.c (and others) failed
+            # with "unknown type name '__time64_t'" deep in sys/types.h.
+            # Root cause: libunwind (an auto-detected "feature" option, only
+            # used for optional stack-trace debugging -- meson.build:1995-2000
+            # confirms it's not required) was never cross-built, and meson's
+            # PKG_CONFIG_PATH here still falls back to the container's native
+            # pkgconfig dirs (see active_env()'s own PKG_CONFIG_PATH revert
+            # comment). The container's libunwind.pc is unusual among this
+            # image's packages: it installs its headers straight into
+            # /usr/include/x86_64-linux-gnu (confirmed via `pkg-config --cflags
+            # libunwind` -> exactly that path), not a subdirectory under plain
+            # /usr/include the way zlib/expat/libelf do -- so pkg-config's
+            # usual stripping of /usr/include as a "default dir" doesn't catch
+            # it, and that native multiarch -I lands on the CROSS compiler's
+            # command line ahead of its own sysroot search order. The result
+            # mixes container glibc 2.39 headers with cross glibc 2.41 headers
+            # in one translation unit. Same "container-auto-detect" bug class
+            # as -Dglvnd=disabled just above; SmechOS has no use for Mesa's
+            # libunwind stack traces either, so disable the feature outright
+            # rather than cross-building a dependency nothing needs.
+            "-Dlibunwind=disabled",
             # Our cross-built LLVM is static-only (LLVM_BUILD_LLVM_DYLIB=OFF)
             # -- without this, Meson also probes for a shared libLLVM-20.so
             # that doesn't exist, and that probe's hard error (not a graceful
@@ -3316,6 +3462,40 @@ def _patch_spectacle_opencv(bd):
         with open(cmake, "w") as f:
             f.write(txt.replace(old, new))
 
+def _patch_prison_zxing(bd):
+    """prison's own CMakeLists.txt probes ZXing with
+    foreach(ver 3.0 2.0 1.4.0): find_package(ZXing ${ver} CONFIG QUIET) --
+    written assuming a normal search-based environment where each loop
+    iteration can freshly re-discover the package. Our target's real
+    installed ZXing is 2.2.1, so the FIRST iteration (3.0, major-version
+    mismatch) genuinely fails -- but CMake's find_package Config mode
+    resets the user-supplied ZXing_DIR cache variable (set via prison's own
+    pkg_extra, -DZXing_DIR=.../cmake/ZXing, since this cross build has no
+    CMAKE_LIBRARY_ARCHITECTURE and so never searches that multiarch-nested
+    path on its own) to ZXing_DIR-NOTFOUND on that first failed version
+    check. The cache reset persists for the REST of the same configure run,
+    so the second iteration (2.0, which 2.2.1 genuinely satisfies) never
+    gets to reuse that _DIR value and fails too, for an unrelated reason
+    (confirmed directly: CMakeCache.txt shows ZXing_DIR-NOTFOUND after a
+    standalone repro). Replacing the loop with a single direct call for the
+    version we actually have sidesteps the whole interaction.
+    """
+    cmake = os.path.join(bd, "CMakeLists.txt")
+    if not os.path.exists(cmake):
+        return
+    with open(cmake) as f:
+        txt = f.read()
+    old = ("foreach(ver 3.0 2.0 1.4.0)\n"
+           "        find_package(ZXing ${ver} CONFIG QUIET)\n"
+           "        if (TARGET ZXing::ZXing)\n"
+           "            break()\n"
+           "        endif()\n"
+           "    endforeach()")
+    new = "find_package(ZXing 2.0 CONFIG QUIET)"
+    if old in txt:
+        with open(cmake, "w") as f:
+            f.write(txt.replace(old, new))
+
 def _kde_pkg(name, version, base_url, target, env, profile="smechos-plasma-live"):
     stamp = f"kde-pkg-{name}"
     if _phase_done(profile, stamp):
@@ -3331,16 +3511,20 @@ def _kde_pkg(name, version, base_url, target, env, profile="smechos-plasma-live"
     shutil.rmtree(bd_build, ignore_errors=True)
     extract(tarball, bd)
     # GCC 14 + Vulkan-HPP NO_EXCEPTIONS patches: std::expected structured bindings not supported
+    _native_kateindexer_bin = None
     if name == "kwin":
         _patch_kwin_vulkan(bd)
     if name == "plasma-workspace":
         _patch_plasma_workspace(bd)
     if name == "syntax-highlighting":
         _patch_syntax_highlighting(bd)
+        _native_kateindexer_bin = _build_native_katehighlightingindexer(bd, target)
     if name == "xdg-desktop-portal-kde":
         _patch_xdg_desktop_portal_kde(bd)
     if name == "spectacle":
         _patch_spectacle_opencv(bd)
+    if name == "prison":
+        _patch_prison_zxing(bd)
     # Per-package extra cmake args for packages with optional/missing system deps
     pkg_extra = {
         # WITH_ZXING flipped ON: spectacle's main binary unconditionally
@@ -3349,7 +3533,8 @@ def _kde_pkg(name, version, base_url, target, env, profile="smechos-plasma-live"
         # libzxing-dev (Ubuntu universe, real ZXingConfig.cmake) makes
         # find_package(ZXing CONFIG) succeed; target rootfs gets the real
         # runtime .so copied in the same way as libical/libhunspell/etc.
-        "prison":            ["-DWITH_ZXING=ON"],
+        "prison":            ["-DWITH_ZXING=ON",
+                              f"-DZXing_DIR={target}/usr/lib/{MULTIARCH_TRIPLET}/cmake/ZXing"],
         "plasma-workspace":  ["-DWITH_X11=OFF"],
         "breeze":            ["-DBUILD_QT5=OFF"],
         "plasma-integration":["-DBUILD_QT5=OFF"],      # Qt5 not installed; Qt6-only build
@@ -3368,6 +3553,44 @@ def _kde_pkg(name, version, base_url, target, env, profile="smechos-plasma-live"
                               "-DBUILD_KCM_MOUSE_X11=OFF",
                               "-DBUILD_KCM_TOUCHPAD_X11=OFF",
                               "-DBUILD_KCM_KEYBOARD_X11=OFF"],
+        # libical/icalss.h unconditionally #includes Berkeley DB's db.h
+        # (icalbdbset.h, no WITH_BDB-style guard); db.h itself does
+        # `#if DB_DBM_HSEARCH != 0` without ever defining that macro.
+        # Harmless on a normal system because headers reached via -isystem
+        # suppress warnings by default -- but db.h gets here via the
+        # catch-all -I{target}/usr/include (not -isystem, since it's not a
+        # dedicated per-dependency entry), and kcalendarcore's own
+        # CMakeLists enables -Werror=undef project-wide, turning that into a
+        # hard "evaluates to 0" build failure. Nothing in kcalendarcore
+        # calls any BDB function -- defining the macro is the standard way
+        # db.h itself expects a caller that isn't building BDB's own
+        # hsearch compat shim to spell this, same effect a real -isystem
+        # placement would have had for free.
+        "kcalendarcore":     ["-DCMAKE_CXX_FLAGS=-DDB_DBM_HSEARCH=0"],
+        # kpty's own FindUTEMPTER.cmake refuses to guess under cross-
+        # compiling and explicitly tells you to set this (its error message
+        # names the exact variable) -- UTEMPTER_FOUND is an optional
+        # feature gate (utmp registration for pty sessions, used by
+        # who/w), not a hard requirement, so disabling it outright is the
+        # upstream-sanctioned path rather than cross-building libutempter.
+        "kpty":              ["-DCMAKE_DISABLE_FIND_PACKAGE_UTEMPTER=ON"],
+        # Skip syntax-highlighting's own ExternalProject_Add native-tool
+        # sub-build entirely (see _build_native_katehighlightingindexer):
+        # that nested cmake/ninja invocation runs AS A SUBPROCESS of this
+        # package's own outer `ninja -C cross_bd` call, inheriting
+        # build_env's filtered LD_LIBRARY_PATH farm -- which exists so
+        # TARGET binaries invoked mid-build (meinproc6 etc) can find their
+        # own cross-built Qt, but here poisons a genuinely NATIVE host tool
+        # (qtpaths, called via ECMQueryQt.cmake) with the target's
+        # incompatible-ABI libQt6Core.so, which isn't blocklisted since
+        # other packages' build-time tools DO legitimately need target Qt.
+        # Pre-building the native tool once, outside that poisoned ninja
+        # env, and pointing KATEHIGHLIGHTINGINDEXER_EXECUTABLE straight at
+        # it takes the already-upstream-supported "prebuilt tool" branch
+        # in src/indexer/CMakeLists.txt, skipping the nested build (and its
+        # poisoned env) entirely.
+        "syntax-highlighting": ([f"-DKATEHIGHLIGHTINGINDEXER_EXECUTABLE={_native_kateindexer_bin}"]
+                                 if _native_kateindexer_bin else []),
     }
     cmake_install(bd, f"{target}/usr",
         extra_args=[f"-DCMAKE_PREFIX_PATH={target}/usr",
@@ -3375,7 +3598,7 @@ def _kde_pkg(name, version, base_url, target, env, profile="smechos-plasma-live"
                     "-DBUILD_PYTHON_BINDINGS=OFF"] + pkg_extra.get(name, []),
         env=env,
         build_dir=bd_build,
-        pkg_name=name, pkg_version=version)
+        pkg_name=name, pkg_version=version, cross=True)
     _mark_done(profile, stamp)
     log(f"{name} {version} done.", color=GREEN)
 
@@ -3480,6 +3703,19 @@ def phase_wayland_protocols(target):
     srcdir = inner if os.path.isdir(inner) else bd
     builddir = os.path.join(bd, "build")
     env = active_env(target)
+    # Real crash, not hypothetical: active_env()'s own LD_LIBRARY_PATH
+    # points at {target}/usr/lib/{MULTIARCH_TRIPLET}, which is exactly
+    # where _bootstrap_glibc_runtime now puts the cross-toolchain's real
+    # glibc 2.41 (see SABI.md section 1's 2026-10-16 update). meson itself
+    # runs NATIVELY here (it's the host's own python3, not a cross-built
+    # binary) -- inheriting that path crashes meson's own process with a
+    # segfault inside ld-linux-x86-64.so.2 (confirmed via dmesg) the moment
+    # its dynamic loader resolves a 2.41 libc.so.6 for a process built
+    # against the container's 2.39. meson_install() already strips this
+    # exact variable for exactly this reason (see its own comment); this
+    # phase hand-rolls its own meson/ninja run() calls instead of going
+    # through that helper, so it needs the same fix applied directly.
+    env.pop("LD_LIBRARY_PATH", None)
     env["PATH"] = f"{CROSS_TOOLCHAIN_BIN}:{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
     extra = f"{target}/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig:{target}/usr/lib/pkgconfig:{target}/usr/share/pkgconfig"
     env["PKG_CONFIG_PATH"] = extra + ":" + env.get("PKG_CONFIG_PATH", "")
@@ -3521,6 +3757,11 @@ def phase_libinput(target):
     srcdir = inner if os.path.isdir(inner) else bd
     builddir = os.path.join(bd, "build")
     env = active_env(target)
+    # Same native-meson-process-crash fix as phase_wayland_protocols --
+    # see its own comment for the full explanation (confirmed via dmesg:
+    # meson segfaults inside ld-linux-x86-64.so.2 when active_env()'s
+    # LD_LIBRARY_PATH hands its own native process the target's glibc 2.41).
+    env.pop("LD_LIBRARY_PATH", None)
     env["PATH"] = f"{CROSS_TOOLCHAIN_BIN}:{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
     # active_env()'s own PKG_CONFIG_PATH already puts {target}/usr's
     # pkgconfig dirs first, but without SYSROOT_DIR any .pc file found
@@ -3542,7 +3783,7 @@ def phase_libinput(target):
     log(f"libinput {LIBINPUT_VER} installed", color=GREEN)
 
 def phase_libeis(target):
-    log_phase("libeis", f"Build libeis {LIBEIS_VER} (remote input emulation for kwin)")
+    log_phase("libeis", f"Build libeis {LIBEIS_VER} (remote input emulation for kwin) (cross: {CROSS_TRIPLET})")
     before_snapshot = _snapshot_tree(target)
     src     = sources(target)
     tarball = os.path.join(src, f"libeis-{LIBEIS_VER}.tar.xz")
@@ -3554,8 +3795,14 @@ def phase_libeis(target):
     srcdir = inner if os.path.isdir(inner) else bd
     builddir = os.path.join(bd, "build")
     env = active_env(target)
+    # Same native-meson-process-crash fix as phase_wayland_protocols/
+    # phase_libinput -- see phase_wayland_protocols's comment.
+    env.pop("LD_LIBRARY_PATH", None)
+    env["PATH"] = f"{CROSS_TOOLCHAIN_BIN}:{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
+    env["PKG_CONFIG_SYSROOT_DIR"] = target
     run(["meson", "setup", builddir, srcdir,
          f"--prefix={target}/usr",
+         f"--cross-file={_meson_cross_file()}",
          "--buildtype=release",
          "-Dtests=disabled",
          "-Ddocumentation=disabled"], env=env)
@@ -3600,14 +3847,77 @@ def _build_xkbregistry(target, profile="smechos-plasma-live"):
         "-Denable-xkbregistry=true",
         "-Denable-x11=true",
         "-Denable-wayland=true",
-    ], pkg_name="xkbcommon", pkg_version=ver)
+    ], env=_qt6_cross_env(target), pkg_name="xkbcommon", pkg_version=ver,
+       cross_file=_meson_cross_file())
     _mark_done(profile, stamp)
     log(f"xkbcommon {ver} (with xkbregistry) done.", color=GREEN)
+
+def _build_native_katehighlightingindexer(bd, target):
+    """syntax-highlighting's src/indexer/CMakeLists.txt cross-builds its own
+    katehighlightingindexer tool via a nested ExternalProject_Add when
+    CMAKE_CROSSCOMPILING is set -- that nested cmake+ninja invocation is a
+    genuinely NATIVE host sub-build (CMAKE_PREFIX_PATH points at
+    qt6-host-install, no toolchain file), but it runs as a direct subprocess
+    of THIS package's own outer `ninja -C cross_bd`, inheriting
+    cmake_install()'s build_env -- whose filtered LD_LIBRARY_PATH farm
+    (_kde_buildtool_libdir) exists specifically so already-built TARGET
+    binaries invoked mid-build (meinproc6 etc) can find their own
+    cross-built Qt. That same farm poisons this native qtpaths call with
+    the target's incompatible-ABI libQt6Core.so (not blocklisted, since
+    other packages' build-time tools genuinely need target Qt there),
+    causing "Qt6 qtpaths call failed: 101" during the nested configure.
+
+    The same CMakeLists.txt also supports an explicit escape hatch:
+    `if (CMAKE_CROSSCOMPILING AND KATEHIGHLIGHTINGINDEXER_EXECUTABLE)` just
+    imports a prebuilt binary directly, skipping the nested build (and its
+    poisoned env) entirely. Building that one native target here, with a
+    clean host env controlled directly by this script, is simpler than
+    trying to scrub env for a command nested inside someone else's ninja
+    invocation.
+    """
+    host_install = os.path.join(BUILD_TMP, "qt6-host-install")
+    native_bd = os.path.join(BUILD_TMP, "kate-indexer-native-build")
+    shutil.rmtree(native_bd, ignore_errors=True)
+    _host_bin = "/usr/local/bin:/usr/bin:/bin"
+    cmake_bin = shutil.which("cmake", path=_host_bin) or "cmake"
+    ninja_bin = shutil.which("ninja", path=_host_bin) or "ninja"
+    clean_env = dict(os.environ)
+    clean_env.pop("LD_LIBRARY_PATH", None)
+    run([cmake_bin, "-S", bd, "-B", native_bd, "-G", "Ninja",
+         "-DKSYNTAXHIGHLIGHTING_USE_GUI=OFF",
+         f"-DECM_DIR={target}/usr/share/ECM/cmake",
+         f"-DCMAKE_PREFIX_PATH={host_install}",
+         f"-DCMAKE_INSTALL_PREFIX={native_bd}",
+         "-DQT_MAJOR_VERSION=6"], env=clean_env)
+    run([ninja_bin, "-C", native_bd, "katehighlightingindexer", f"-j{nproc()}"], env=clean_env)
+    binpath = os.path.join(native_bd, "bin", "katehighlightingindexer")
+    if not os.path.isfile(binpath):
+        err(f"native katehighlightingindexer build did not produce {binpath}")
+    log(f"Built native katehighlightingindexer at {binpath}", color=GREEN)
+    return binpath
 
 def phase_kde(target):
     log_phase("kde", f"Compile KDE Frameworks {KF6_VER} + Plasma {PLASMA_VER}")
     _symlink_arch_libs(target)
     _build_xkbregistry(target)
+    # ECM's ecm_find_qmlmodule() (used by kdeclarative and many later
+    # Plasma/KF6 packages to REQUIRE one another's QML modules at configure
+    # time) resolves KDE_INSTALL_FULL_QMLDIR's absolute path ("/usr/qml",
+    # from -DKDE_INSTALL_QMLDIR=/usr/qml below) via a plain CMake
+    # find_file() -- this toolchain sets no CMAKE_SYSROOT/
+    # CMAKE_FIND_ROOT_PATH, so that absolute path is checked against the
+    # CONTAINER's own literal "/usr/qml" (which never exists -- this
+    # profile's own QML modules only ever get installed into
+    # {target}/usr/qml via DESTDIR), not the target rootfs, even though the
+    # real qmldir file is confirmed sitting at {target}/usr/qml/... the
+    # whole time. A symlink fixes every ecm_find_qmlmodule() call at once
+    # instead of patching each consuming package -- same shape as
+    # phase_cmake_bootstrap's own container-root install, and just as
+    # unconditional/non-stamped since --rm means the container's own
+    # filesystem (unlike {target}) never persists between runs.
+    if os.path.isdir(f"{target}/usr/qml") and not os.path.exists("/usr/qml"):
+        run(["ln", "-s", f"{target}/usr/qml", "/usr/qml"], sudo=(os.geteuid() != 0))
+        log(f"Symlinked /usr/qml -> {target}/usr/qml (container-root fix for ecm_find_qmlmodule)", color=GREEN)
     _profile = "smechos-plasma-live"
     # Some -dev packages this session needed (see Dockerfile.build) back a
     # library the target rootfs never shipped at all, unlike the far more
@@ -3634,7 +3944,15 @@ def phase_kde(target):
                                ("libwinpr", "libwinpr*.so*"),
                                ("libopencv_core", "libopencv_core.so*"),
                                ("libopencv_imgproc", "libopencv_imgproc.so*"),
-                               ("libZXing", "libZXing.so*"))):
+                               ("libZXing", "libZXing.so*"),
+                               # karchive hard-needs both for its 7z (AES,
+                               # OpenSSL) and .bz2 filters -- same "never
+                               # cross-built, genuinely absent" gap as the
+                               # others above, confirmed via the same fatal
+                               # "No such file or directory" compile errors.
+                               ("libssl", "libssl.so*"),
+                               ("libcrypto", "libcrypto.so*"),
+                               ("libbz2", "libbz2.so*"))):
         stamp = f"kde-{libname}-runtime"
         if _phase_done(_profile, stamp):
             continue
@@ -3656,6 +3974,341 @@ def phase_kde(target):
                 "-dev package installed? (see Dockerfile.build)")
         log(f"Copied {copied} {libname} runtime file(s) into target rootfs", color=GREEN)
         _mark_done(_profile, stamp)
+    # Re-run: the libssl/libcrypto/libbz2 (and earlier libva etc.) files just
+    # copied into arch_libdir need their own plain top-level usr/lib symlinks
+    # too (same reason _symlink_arch_libs() was already called once at the
+    # very top of phase_kde, before any of these existed yet).
+    _symlink_arch_libs(target)
+
+    # karchive's bzip2/openssl support (same packages as the libssl/
+    # libcrypto/libbz2 runtime copies just above) needs their headers too --
+    # genuinely never cross-built, header-only, nothing here links against a
+    # *different* ABI than the .so just copied in, so this is safe the same
+    # way the mesa libva header-copy fix was (see SABI.md Bug #33).
+    _kde_hdr_stamp = "kde-bzip2-openssl-headers"
+    if not _phase_done(_profile, _kde_hdr_stamp):
+        _target_openssl_include = os.path.join(target, "usr", "include", "openssl")
+        if not os.path.isdir(_target_openssl_include):
+            shutil.copytree("/usr/include/openssl", _target_openssl_include)
+        # Debian/Ubuntu multiarch-splits the two genuinely per-arch generated
+        # headers (opensslconf.h, and the configuration.h it #includes) into
+        # usr/include/<triplet>/openssl/ rather than the plain
+        # usr/include/openssl/ copied above -- evp.h -> macros.h ->
+        # opensslconf.h -> configuration.h chain fails one file at a time
+        # without both ("No such file or directory", confirmed hitting each
+        # in turn). Same x86_64/x86_64 arch on both sides, so the
+        # container's copies are the right ones to use.
+        for _fname in ("opensslconf.h", "configuration.h"):
+            _dst = os.path.join(_target_openssl_include, _fname)
+            if not os.path.isfile(_dst):
+                shutil.copy2(f"/usr/include/{MULTIARCH_TRIPLET}/openssl/{_fname}", _dst)
+        _target_bzlib_h = os.path.join(target, "usr", "include", "bzlib.h")
+        if not os.path.isfile(_target_bzlib_h):
+            shutil.copy2("/usr/include/bzlib.h", _target_bzlib_h)
+        _mark_done(_profile, _kde_hdr_stamp)
+        log("Copied openssl/ + bzlib.h headers into target rootfs", color=GREEN)
+
+    # kidletime's xscreensaver poller (src/plugins/xscreensaver) needs the
+    # X11 screensaver extension header -- libXss.so is already cross-built
+    # and present in the target (confirmed: usr/lib/{MULTIARCH_TRIPLET}/
+    # libXss.so* + the usr/lib top-level symlink both already exist, from an
+    # earlier X11-related phase), only its header never was. Pure C
+    # extension-protocol header, no ABI surface beyond function
+    # declarations -- same "header carries no ABI" reasoning as the mesa
+    # libva fix (SABI.md Bug #33).
+    _xss_hdr_stamp = "kde-xss-header"
+    if not _phase_done(_profile, _xss_hdr_stamp):
+        _target_scrnsaver_dir = os.path.join(target, "usr", "include", "X11", "extensions")
+        ensure(_target_scrnsaver_dir)
+        _target_scrnsaver_h = os.path.join(_target_scrnsaver_dir, "scrnsaver.h")
+        if not os.path.isfile(_target_scrnsaver_h):
+            shutil.copy2("/usr/include/X11/extensions/scrnsaver.h", _target_scrnsaver_h)
+        _mark_done(_profile, _xss_hdr_stamp)
+        log("Copied X11/extensions/scrnsaver.h header into target rootfs", color=GREEN)
+
+    # kcalendarcore's cmake/FindLibIcal.cmake resolves its include dir via
+    # `pkg_check_modules(PC_LibIcal ... libical)` -- like zlib/expat/libelf/
+    # libva before it, pkg-config strips libical's Cflags entirely since its
+    # real path (container-native /usr/include/libical) is a default system
+    # dir (confirmed: `pkg-config --cflags libical` -> empty,
+    # `--variable=includedir` -> /usr/include). FindLibIcal.cmake's own
+    # `find_path(... NAMES libical/ical.h)` then resolves straight to
+    # /usr/include/libical itself (not its parent /usr/include) by some
+    # cmake implicit-system-dir collapsing -- so `#include <libical/ical.h>`
+    # ends up searched as .../libical/libical/ical.h, which doesn't exist.
+    # Same fix as kidletime's libXss header above: libical's runtime .so is
+    # already copied into the target (top of phase_kde); copying the real
+    # header dir there too (reachable via the -I{target}/usr/include that's
+    # already on every compile line) sidesteps whatever container-only path
+    # cmake insists on, without touching FindLibIcal.cmake itself.
+    _libical_hdr_stamp = "kde-libical-header"
+    if not _phase_done(_profile, _libical_hdr_stamp):
+        _target_libical_include = os.path.join(target, "usr", "include", "libical")
+        if not os.path.isdir(_target_libical_include):
+            shutil.copytree("/usr/include/libical", _target_libical_include)
+        # libical/icalss.h unconditionally #include <db.h> (Berkeley DB) for
+        # its icalbdbset.h sub-header, no #ifdef guard -- needed purely to
+        # satisfy the preprocessor, not for linking (nothing in kcalendarcore
+        # calls any BDB function; confirmed no -lbdb/-ldb on this target's
+        # link line). Header-only, same reasoning as the rest of this block.
+        _target_db_h = os.path.join(target, "usr", "include", "db.h")
+        if not os.path.isfile(_target_db_h):
+            shutil.copy2("/usr/include/db.h", _target_db_h)
+        _mark_done(_profile, _libical_hdr_stamp)
+        log("Copied libical/ + db.h headers into target rootfs", color=GREEN)
+
+    # kdoctools' meinproc6/KF6DocTools need libxslt/transform.h +
+    # libexslt/exslt.h -- same pattern as libXss/libical above: both real
+    # .so's are already cross-built and present in the target (confirmed:
+    # usr/lib/{MULTIARCH_TRIPLET}/libxslt.so*, libexslt.so* + top-level
+    # symlinks all already exist), only the headers were never copied.
+    # pkg-config confirms the same default-dir stripping (`pkg-config
+    # --cflags libxslt`/`libexslt` only return -I/usr/include/libxml2, the
+    # one genuinely non-default dir -- libxslt's and libexslt's own
+    # directories never show up since they're plain /usr/include subdirs).
+    _xslt_hdr_stamp = "kde-libxslt-header"
+    if not _phase_done(_profile, _xslt_hdr_stamp):
+        for _d in ("libxslt", "libexslt"):
+            _target_d = os.path.join(target, "usr", "include", _d)
+            if not os.path.isdir(_target_d):
+                shutil.copytree(f"/usr/include/{_d}", _target_d)
+        # Same multiarch-split as openssl's opensslconf.h/configuration.h
+        # above: libxslt's generated per-arch config header lives under
+        # usr/include/<triplet>/libxslt/, not the plain usr/include/libxslt/
+        # copied above.
+        _xsltconfig_dst = os.path.join(target, "usr", "include", "libxslt", "xsltconfig.h")
+        if not os.path.isfile(_xsltconfig_dst):
+            shutil.copy2(f"/usr/include/{MULTIARCH_TRIPLET}/libxslt/xsltconfig.h", _xsltconfig_dst)
+        _mark_done(_profile, _xslt_hdr_stamp)
+        log("Copied libxslt/ + libexslt/ headers into target rootfs", color=GREEN)
+
+    # knotifications' notifybyaudio.cpp needs canberra.h -- same pattern
+    # again: libcanberra.so is already cross-built and present in the
+    # target (both multiarch and top-level), only the header was never
+    # copied. Single flat header, no multiarch-split sub-file this time.
+    _canberra_hdr_stamp = "kde-canberra-header"
+    if not _phase_done(_profile, _canberra_hdr_stamp):
+        _target_canberra_h = os.path.join(target, "usr", "include", "canberra.h")
+        if not os.path.isfile(_target_canberra_h):
+            shutil.copy2("/usr/include/canberra.h", _target_canberra_h)
+        _mark_done(_profile, _canberra_hdr_stamp)
+        log("Copied canberra.h header into target rootfs", color=GREEN)
+
+    # baloo's engine/positiondb.h needs lmdb.h -- same pattern again:
+    # liblmdb.so is already cross-built and present in the target (both
+    # multiarch and top-level), only the header was never copied. Single
+    # flat header, no multiarch-split sub-file.
+    # prison's WITH_ZXING=ON (pkg_extra below) assumed find_package(ZXing
+    # CONFIG) would resolve the same way it did in the native build this
+    # was first written for -- but that relied on the container's own
+    # CMAKE_PREFIX_PATH fallback, which a cross build's restricted
+    # -DCMAKE_PREFIX_PATH={target}/usr never has. libZXing.so is already
+    # copied into target (same runtime-copy loop as libical/libhunspell
+    # above); only ZXingConfig.cmake's whole directory + the header + the
+    # .pc file were never copied. Deliberately copied to the MULTIARCH
+    # cmake subdir (matching the container's own layout exactly), not the
+    # plain one: ZXingTargets.cmake's generated relocation logic always
+    # strips exactly 4 path components off CMAKE_CURRENT_LIST_FILE to
+    # recover its install prefix (calibrated for Debian's real
+    # lib/<triplet>/cmake/<pkg> depth) -- placing it at the plain 3-deep
+    # lib/cmake/ZXing would make that math land one directory too high.
+    # Since this toolchain file never sets CMAKE_LIBRARY_ARCHITECTURE,
+    # find_package's own search never tries the multiarch suffix pattern on
+    # its own, so prison's pkg_extra also pins -DZXing_DIR= directly at
+    # this exact path rather than relying on search heuristics.
+    _zxing_stamp = "kde-zxing-cmake"
+    if not _phase_done(_profile, _zxing_stamp):
+        _dst_zxing_cmake = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET, "cmake", "ZXing")
+        if not os.path.isdir(_dst_zxing_cmake):
+            shutil.copytree(f"/usr/lib/{MULTIARCH_TRIPLET}/cmake/ZXing", _dst_zxing_cmake)
+        _dst_zxing_hdr = os.path.join(target, "usr", "include", "ZXing")
+        if not os.path.isdir(_dst_zxing_hdr):
+            shutil.copytree("/usr/include/ZXing", _dst_zxing_hdr)
+        _dst_zxing_pc = os.path.join(target, "usr", "lib", "pkgconfig", "zxing.pc")
+        if not os.path.isfile(_dst_zxing_pc):
+            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/zxing.pc", _dst_zxing_pc)
+        _mark_done(_profile, _zxing_stamp)
+        log("Copied ZXing cmake config + header + .pc into target rootfs", color=GREEN)
+
+    # prison's own KF6Prison lib (not just its optional ZXing scanner path)
+    # unconditionally includes qrencode.h/dmtx.h once QRencode/Dmtx are
+    # found -- both .so's already cross-built and present in target, only
+    # the headers were never copied. Same flat-header pattern as canberra.h
+    # above.
+    _qrencode_dmtx_hdr_stamp = "kde-qrencode-dmtx-headers"
+    if not _phase_done(_profile, _qrencode_dmtx_hdr_stamp):
+        for _h in ("qrencode.h", "dmtx.h"):
+            _dst_h = os.path.join(target, "usr", "include", _h)
+            if not os.path.isfile(_dst_h):
+                shutil.copy2(f"/usr/include/{_h}", _dst_h)
+        _mark_done(_profile, _qrencode_dmtx_hdr_stamp)
+        log("Copied qrencode.h + dmtx.h headers into target rootfs", color=GREEN)
+
+    _libnm_pc_stamp = "kde-libnm-pc"
+    if not _phase_done(_profile, _libnm_pc_stamp):
+        # networkmanager-qt's own CMakeLists.txt makes two independent
+        # pkg_search_module(... REQUIRED ...) calls: libnm>=1.4.0 and
+        # gio-2.0. gio-2.0's .pc was already covered by the libsecret-pc
+        # fix above, but libnm-dev was never installed in this image at
+        # all -- unlike every other fix in this phase, even the
+        # container's own /usr has no libnm.pc or libnm/ headers until
+        # this apt-get runs (the runtime libnm.so is already present in
+        # target from an earlier phase; only the dev headers/.pc are
+        # missing).
+        if not _in_matching_build_image():
+            err("kde-libnm-pc fix requires running inside the Ubuntu-24.04 "
+                "build image (see _in_matching_build_image) to apt-get "
+                "install libnm-dev.")
+        run(["apt-get", "update", "-qq"])
+        run(["apt-get", "install", "-y", "-qq", "libnm-dev"])
+        _libnm_hdr_dst = os.path.join(target, "usr", "include", "libnm")
+        if not os.path.isdir(_libnm_hdr_dst):
+            shutil.copytree("/usr/include/libnm", _libnm_hdr_dst)
+        _libnm_pc_dst = os.path.join(target, "usr", "lib", "pkgconfig", "libnm.pc")
+        shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/libnm.pc", _libnm_pc_dst)
+        _mark_done(_profile, _libnm_pc_stamp)
+        log("Installed libnm-dev; copied libnm headers/.pc into target rootfs", color=GREEN)
+
+    _modemmanager_pc_stamp = "kde-modemmanager-pc"
+    if not _phase_done(_profile, _modemmanager_pc_stamp):
+        # modemmanager-qt's cmake/FindModemManager.cmake does
+        # PKG_SEARCH_MODULE(MODEMMANAGER ModemManager) -- the
+        # ModemManager.pc + ModemManager/ headers come from the daemon's
+        # OWN dev package (modemmanager-dev), not libmm-glib-dev (that's
+        # the separate client-library package, mm-glib.pc, not needed
+        # here since this package only probes the ModemManager module
+        # directly).
+        if not _in_matching_build_image():
+            err("kde-modemmanager-pc fix requires running inside the "
+                "Ubuntu-24.04 build image (see _in_matching_build_image) "
+                "to apt-get install modemmanager-dev.")
+        run(["apt-get", "update", "-qq"])
+        run(["apt-get", "install", "-y", "-qq", "modemmanager-dev"])
+        _mm_hdr_dst = os.path.join(target, "usr", "include", "ModemManager")
+        if not os.path.isdir(_mm_hdr_dst):
+            shutil.copytree("/usr/include/ModemManager", _mm_hdr_dst)
+        _mm_pc_dst = os.path.join(target, "usr", "lib", "pkgconfig", "ModemManager.pc")
+        shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/ModemManager.pc", _mm_pc_dst)
+        _mark_done(_profile, _modemmanager_pc_stamp)
+        log("Installed modemmanager-dev; copied ModemManager headers/.pc into target rootfs", color=GREEN)
+
+    _lmdb_hdr_stamp = "kde-lmdb-header"
+    if not _phase_done(_profile, _lmdb_hdr_stamp):
+        _target_lmdb_h = os.path.join(target, "usr", "include", "lmdb.h")
+        if not os.path.isfile(_target_lmdb_h):
+            shutil.copy2("/usr/include/lmdb.h", _target_lmdb_h)
+        _mark_done(_profile, _lmdb_hdr_stamp)
+        log("Copied lmdb.h header into target rootfs", color=GREEN)
+
+    # kwallet's kwalletd configure step does a hard pkg_check_modules(...
+    # REQUIRED) on libsecret-1 -- unlike every other dep so far this is a
+    # configure-time pkg-config lookup, not a compile-time #include, so the
+    # fix needs the real .pc file physically present in target (not just
+    # found via the container's own search -- _qt6_cross_env's
+    # PKG_CONFIG_LIBDIR is restricted to {prefix}/lib/pkgconfig +
+    # {prefix}/share/pkgconfig, no container fallback, so pkg-config
+    # genuinely reports "not found" here rather than silently cross-
+    # contaminating). libsecret-1.so is already copied into target (top of
+    # this phase); its .pc already uses relative prefix=/usr, same
+    # convention as every other .pc already in {target}/usr/lib/pkgconfig,
+    # so a straight copy (plus its header dir) is correct with no rewrite.
+    # Unlike every other dep so far, resolving libsecret-1 via pkg-config
+    # means pkg-config itself walks its full Requires/Requires.private
+    # graph for version checking -- glib-2.0 -> gio-2.0/gobject-2.0 ->
+    # gio-unix-2.0, gmodule-no-export-2.0, zlib, mount, libselinux
+    # (-> libsepol, libpcre2-8), gobject-2.0 -> libffi. Confirmed every
+    # one of these runtime .so's is already cross-built and present in
+    # {target} (same "already there, only .pc/.h missing" gap) -- this is
+    # the whole closure, verified package by package, not a guess.
+    _libsecret_pc_stamp = "kde-libsecret-pc"
+    if not _phase_done(_profile, _libsecret_pc_stamp):
+        _dst_hdr = os.path.join(target, "usr", "include", "libsecret-1")
+        if not os.path.isdir(_dst_hdr):
+            shutil.copytree("/usr/include/libsecret-1", _dst_hdr)
+        _dst_glib_hdr = os.path.join(target, "usr", "include", "glib-2.0")
+        if not os.path.isdir(_dst_glib_hdr):
+            shutil.copytree("/usr/include/glib-2.0", _dst_glib_hdr)
+        _dst_glibconfig = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET, "glib-2.0", "include", "glibconfig.h")
+        ensure(os.path.dirname(_dst_glibconfig))
+        if not os.path.isfile(_dst_glibconfig):
+            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/glib-2.0/include/glibconfig.h", _dst_glibconfig)
+        _dst_selinux_hdr = os.path.join(target, "usr", "include", "selinux")
+        if not os.path.isdir(_dst_selinux_hdr):
+            shutil.copytree("/usr/include/selinux", _dst_selinux_hdr)
+        _dst_gcrypt_h = os.path.join(target, "usr", "include", "gcrypt.h")
+        if not os.path.isfile(_dst_gcrypt_h):
+            shutil.copy2("/usr/include/gcrypt.h", _dst_gcrypt_h)
+        # gpg-error.h is multiarch-split (container only ships it under
+        # /usr/include/x86_64-linux-gnu/, not plain /usr/include) -- same
+        # flattening fix as opensslconf.h/xsltconfig.h earlier in this phase.
+        _dst_gpgerror_h = os.path.join(target, "usr", "include", "gpg-error.h")
+        if not os.path.isfile(_dst_gpgerror_h):
+            shutil.copy2(f"/usr/include/{MULTIARCH_TRIPLET}/gpg-error.h", _dst_gpgerror_h)
+        _pc_dst_dir = os.path.join(target, "usr", "lib", "pkgconfig")
+        ensure(_pc_dst_dir)
+        for _pc in ("libsecret-1", "glib-2.0", "gio-2.0", "gio-unix-2.0",
+                    "gobject-2.0", "gmodule-no-export-2.0", "libselinux",
+                    "libpcre2-8", "libsepol", "libffi",
+                    "libgcrypt", "gpg-error"):
+            _pc_dst = os.path.join(_pc_dst_dir, f"{_pc}.pc")
+            if not os.path.isfile(_pc_dst):
+                shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/{_pc}.pc", _pc_dst)
+        _mark_done(_profile, _libsecret_pc_stamp)
+        log("Copied libsecret-1 + glib/gio/selinux pkg-config chain into target rootfs", color=GREEN)
+
+    # polkit-qt-1's CMakeLists.txt does a hard pkg_check_modules(... REQUIRED
+    # polkit-gobject-1) -- same configure-time pkg-config gap as libsecret-1
+    # above, not a compile-time #include. libpolkit-gobject-1.so is already
+    # present in {target}/usr/lib (Dockerfile.build installs
+    # libpolkit-gobject-1-dev for PackageKit's own msgfmt --xml step, which
+    # notes the matching runtime .so already ships in target), but neither
+    # its headers nor its .pc file were ever copied over -- confirmed real:
+    # "Package 'polkit-gobject-1', required by 'virtual:world', not found"
+    # during polkit-qt-1's cmake configure. Same glib/gobject/gio closure as
+    # libsecret-1's own Requires chain, already satisfied by the copy above.
+    _polkit_pc_stamp = "kde-polkit-gobject-pc"
+    if not _phase_done(_profile, _polkit_pc_stamp):
+        _dst_polkit_hdr = os.path.join(target, "usr", "include", "polkit-1")
+        if not os.path.isdir(_dst_polkit_hdr):
+            shutil.copytree("/usr/include/polkit-1", _dst_polkit_hdr)
+        _polkit_pc_dst = os.path.join(target, "usr", "lib", "pkgconfig", "polkit-gobject-1.pc")
+        if not os.path.isfile(_polkit_pc_dst):
+            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/polkit-gobject-1.pc", _polkit_pc_dst)
+        _mark_done(_profile, _polkit_pc_stamp)
+        log("Copied polkit-gobject-1 headers/.pc into target rootfs", color=GREEN)
+
+    # Same gap, next pkg_check_modules call in polkit-qt-1's own
+    # CMakeLists.txt (polkit-agent-1, right after polkit-gobject-1 above) --
+    # libpolkit-agent-1.so is likewise already present in {target}/usr/lib,
+    # headers already covered by the polkit-1 copytree above, only the .pc
+    # was still missing. Separate stamp (not folded into the block above)
+    # since that one was already marked done by the time this gap was
+    # found -- confirmed real via the next cmake configure attempt:
+    # "Package 'polkit-agent-1', required by 'virtual:world', not found".
+    _polkit_agent_pc_stamp = "kde-polkit-agent-pc"
+    if not _phase_done(_profile, _polkit_agent_pc_stamp):
+        _polkit_agent_pc_dst = os.path.join(target, "usr", "lib", "pkgconfig", "polkit-agent-1.pc")
+        if not os.path.isfile(_polkit_agent_pc_dst):
+            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/polkit-agent-1.pc", _polkit_agent_pc_dst)
+        _mark_done(_profile, _polkit_agent_pc_stamp)
+        log("Copied polkit-agent-1 .pc into target rootfs", color=GREEN)
+
+    # polkit-agent-1.pc's own Cflags references gio-unix-2.0 (the GLib GIO
+    # Unix-specific header subset -- GUnixFDList etc, which polkit's own
+    # agent API uses) -- confirmed real via CMake's generate step:
+    # "Imported target PkgConfig::POLKIT_AGENT includes non-existent path
+    # .../include/gio-unix-2.0". The libsecret-1 fix above already copied
+    # gio-unix-2.0.pc itself, but not this header dir -- same glib/gio
+    # closure, just one more subdir of it. Separate stamp from
+    # kde-polkit-agent-pc above: that one was already marked done by an
+    # earlier run before this specific gap was found.
+    _gio_unix_hdr_stamp = "kde-gio-unix-header"
+    if not _phase_done(_profile, _gio_unix_hdr_stamp):
+        _dst_gio_unix_hdr = os.path.join(target, "usr", "include", "gio-unix-2.0")
+        if not os.path.isdir(_dst_gio_unix_hdr):
+            shutil.copytree("/usr/include/gio-unix-2.0", _dst_gio_unix_hdr)
+        _mark_done(_profile, _gio_unix_hdr_stamp)
+        log("Copied gio-unix-2.0 headers into target rootfs", color=GREEN)
 
     # qca-qt6 2.3.12 -- kwallet's crypto backend. The mirroring workaround
     # just below assumes this is already built into the target rootfs (a
@@ -3667,7 +4320,7 @@ def phase_kde(target):
     # target's Qt6 via CMAKE_PREFIX_PATH.
     _qca_stamp = "qca-2.3.12"
     if not _phase_done(_profile, _qca_stamp):
-        env = active_env(target)
+        env = _qt6_cross_env(target)
         _qca_ver = "2.3.12"
         _qca_url = f"https://download.kde.org/stable/qca/{_qca_ver}/qca-{_qca_ver}.tar.xz"
         _qca_tb  = os.path.join(sources(target), f"qca-{_qca_ver}.tar.xz")
@@ -3679,8 +4332,21 @@ def phase_kde(target):
             extra_args=[f"-DCMAKE_PREFIX_PATH={target}/usr",
                         "-DBUILD_WITH_QT6=ON",
                         "-DBUILD_TESTS=OFF", "-DBUILD_TESTING=OFF",
-                        "-DBUILD_TOOLS=OFF"],
-            env=env, pkg_name="qca", pkg_version=_qca_ver)
+                        "-DBUILD_TOOLS=OFF",
+                        # Both default to "auto" and got auto-enabled via the
+                        # CONTAINER's own native openssl-dev/libsasl2-dev
+                        # (same container-auto-detect bug class as mesa's
+                        # -Dlibunwind=disabled above) -- but their headers
+                        # (openssl/evp.h, sasl/sasl.h) aren't in the target
+                        # rootfs yet, so the cross compiler can't find them:
+                        # "fatal error: openssl/evp.h: No such file or
+                        # directory" / "sasl/sasl.h: No such file or
+                        # directory". qca-gnupg (already on) + qca-softstore
+                        # + qca-logger give kwallet a working crypto backend
+                        # without either.
+                        "-DWITH_ossl_PLUGIN=no",
+                        "-DWITH_cyrus-sasl_PLUGIN=no"],
+            env=env, pkg_name="qca", pkg_version=_qca_ver, cross=True)
         _mark_done(_profile, _qca_stamp)
         log(f"qca-qt6 {_qca_ver} done.", color=GREEN)
     else:
@@ -3739,7 +4405,7 @@ def phase_kde(target):
                     shutil.rmtree(os.path.join(multiarch_cmake, entry), ignore_errors=True)
             log("Purged stale KF6/KDE cmake configs from multiarch path", color=YELLOW)
         _mark_done(_profile, "kde-cmake-purge")
-    env = active_env(target)
+    env = _qt6_cross_env(target)
 
     # kguiaddons (Tier 0, built via the kf6 loop below) hard-requires
     # PlasmaWaylandProtocols >= 1.15.0 via find_package(), which is neither
@@ -3760,7 +4426,7 @@ def phase_kde(target):
         extract(_pwp_tb, _pwp_bd)
         cmake_install(_pwp_bd, f"{target}/usr",
             extra_args=[f"-DCMAKE_PREFIX_PATH={target}/usr"],
-            env=env, pkg_name="plasma-wayland-protocols", pkg_version=_pwp_ver)
+            env=env, pkg_name="plasma-wayland-protocols", pkg_version=_pwp_ver, cross=True)
         _mark_done(_profile, _pwp_stamp)
         log(f"plasma-wayland-protocols {_pwp_ver} done.", color=GREEN)
     else:
@@ -3881,7 +4547,8 @@ def phase_kde(target):
         shutil.rmtree(_ldi_bd, ignore_errors=True)
         extract(_ldi_tb, _ldi_bd)
         meson_install(_ldi_bd, f"{target}/usr", env=env,
-            pkg_name="libdisplay-info", pkg_version=_ldi_ver)
+            pkg_name="libdisplay-info", pkg_version=_ldi_ver,
+            cross_file=_meson_cross_file())
         _mark_done(_profile, _ldi_stamp)
         log(f"libdisplay-info {_ldi_ver} done.", color=GREEN)
     else:
@@ -3911,7 +4578,7 @@ def phase_kde(target):
                         # which then hard-fails Qt6's own find_package()
                         # for a component that plain doesn't exist here.
                         "-DQCORO_WITH_QTWEBSOCKETS=OFF"],
-            env=env, pkg_name="qcoro", pkg_version=_qcoro_ver)
+            env=env, pkg_name="qcoro", pkg_version=_qcoro_ver, cross=True)
         _mark_done(_profile, _qcoro_stamp)
         log(f"QCoro {_qcoro_ver} done.", color=GREEN)
     else:
@@ -3936,7 +4603,7 @@ def phase_kde(target):
             extra_args=[f"-DCMAKE_PREFIX_PATH={target}/usr",
                         "-DQT_MAJOR_VERSION=6",
                         "-DBUILD_EXAMPLES=OFF", "-DBUILD_TEST=OFF"],
-            env=env, pkg_name="polkit-qt-1", pkg_version=_pqt_ver)
+            env=env, pkg_name="polkit-qt-1", pkg_version=_pqt_ver, cross=True)
         _mark_done(_profile, _pqt_stamp)
         log(f"polkit-qt-1 {_pqt_ver} done.", color=GREEN)
     else:
@@ -4059,6 +4726,30 @@ def phase_kde(target):
              "https://download.kde.org/stable/kirigami-addons",
              target, env)
 
+    # pulseaudio-qt's CMakeLists.txt does a hard pkg_check_modules(...
+    # REQUIRED libpulse) -- same configure-time pkg-config gap as
+    # libsecret-1/polkit-gobject-1 above, not a compile-time #include.
+    # libpulse.so/.so.0.24.2 (+ -simple, -mainloop-glib) are already present
+    # in {target}/usr/lib (Dockerfile.build already notes this: installs
+    # libpulse-dev specifically because "target rootfs already ships
+    # matching libpulse.so.0.24.2, only the header is missing"), but neither
+    # the headers nor the .pc file were ever actually copied over --
+    # confirmed real: "Package 'libpulse', required by 'virtual:world', not
+    # found" during pulseaudio-qt's cmake configure.
+    _libpulse_pc_stamp = "kde-libpulse-pc"
+    if not _phase_done("smechos-plasma-live", _libpulse_pc_stamp):
+        _dst_pulse_hdr = os.path.join(target, "usr", "include", "pulse")
+        if not os.path.isdir(_dst_pulse_hdr):
+            shutil.copytree("/usr/include/pulse", _dst_pulse_hdr)
+        _pulse_pc_dst_dir = os.path.join(target, "usr", "lib", "pkgconfig")
+        ensure(_pulse_pc_dst_dir)
+        for _pc in ("libpulse", "libpulse-simple", "libpulse-mainloop-glib"):
+            _pc_dst = os.path.join(_pulse_pc_dst_dir, f"{_pc}.pc")
+            if not os.path.isfile(_pc_dst):
+                shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/{_pc}.pc", _pc_dst)
+        _mark_done("smechos-plasma-live", _libpulse_pc_stamp)
+        log("Copied libpulse headers/.pc into target rootfs", color=GREEN)
+
     # pulseaudio-qt — required by plasma-pa; own versioning, not part of KF6/Plasma tarballs
     _paq_stamp = "pulseaudio-qt-1.8.1"
     if not _phase_done("smechos-plasma-live", _paq_stamp):
@@ -4071,7 +4762,7 @@ def phase_kde(target):
         cmake_install(_paq_bd, f"{target}/usr",
             extra_args=[f"-DCMAKE_PREFIX_PATH={target}/usr",
                         "-DBUILD_TESTING=OFF"],
-            env=env, pkg_name="pulseaudio-qt", pkg_version=_paq_ver)
+            env=env, pkg_name="pulseaudio-qt", pkg_version=_paq_ver, cross=True)
         _mark_done("smechos-plasma-live", _paq_stamp)
         log(f"pulseaudio-qt {_paq_ver} done.", color=GREEN)
     else:
@@ -4092,7 +4783,7 @@ def phase_kde(target):
                         "-DBUILD_TESTING=OFF",
                         "-DBUILD_WITH_QT6=ON",
                         "-DLIBSECRET_SUPPORT=OFF"],  # avoid libsecret dep
-            env=env, pkg_name="qtkeychain", pkg_version=_qk_ver)
+            env=env, pkg_name="qtkeychain", pkg_version=_qk_ver, cross=True)
         _mark_done("smechos-plasma-live", _qtkeychain_stamp)
         log(f"qtkeychain {_qk_ver} done.", color=GREEN)
     else:
@@ -4820,7 +5511,7 @@ def phase_patch_metadata(target):
     _phase_fastfetch(target)
 
 def _phase_fastfetch(target):
-    log_phase("fastfetch", f"Compile fastfetch {FASTFETCH_VER} + SmechOS branding config")
+    log_phase("fastfetch", f"Compile fastfetch {FASTFETCH_VER} + SmechOS branding config (cross: {CROSS_TRIPLET})")
     src    = sources(target)
     prefix = f"{target}/usr"
 
@@ -4833,7 +5524,8 @@ def _phase_fastfetch(target):
     # directly in bd -- there's no separate "fastfetch-{VER}" subdirectory
     # to descend into on top of that.
     extract(tarball, bd)
-    cmake_install(bd, prefix, pkg_name="fastfetch", pkg_version=FASTFETCH_VER)
+    cmake_install(bd, prefix, env=_qt6_cross_env(target),
+                  pkg_name="fastfetch", pkg_version=FASTFETCH_VER, cross=True)
 
     # System-wide default config: fastfetch checks /etc/xdg/fastfetch first
     # when no per-user config exists, so this is what a fresh SmechOS user
@@ -4871,9 +5563,9 @@ def _phase_fastfetch(target):
     log("fastfetch installed with SmechOS-branded default config.", color=GREEN)
 
 def phase_plasma_discover(target):
-    log_phase("discover", "Compile Plasma Discover + PackageKit + SPK backend")
+    log_phase("discover", f"Compile Plasma Discover + PackageKit + SPK backend (cross: {CROSS_TRIPLET})")
     src    = sources(target)
-    env    = active_env(target)
+    env    = _qt6_cross_env(target)
     prefix = f"{target}/usr"
 
     # AppStream
@@ -4896,7 +5588,8 @@ def phase_plasma_discover(target):
     meson_install(bd_src, prefix,
         extra_args=["-Ddocs=false", "-Dapidocs=false",
                     "-Dcompose=false", "-Dqt=true"],
-        env=env, pkg_name="appstream", pkg_version=APPSTREAM_VER)
+        env=env, pkg_name="appstream", pkg_version=APPSTREAM_VER,
+        cross_file=_meson_cross_file())
 
     # PackageKit
     url     = f"https://www.freedesktop.org/software/PackageKit/releases/PackageKit-{PACKAGEKIT_VER}.tar.xz"
@@ -4908,7 +5601,8 @@ def phase_plasma_discover(target):
     meson_install(bd, prefix,
         extra_args=["-Ddaemon_tests=false", "-Dlocal_checkout=false",
                     "-Dgstreamer_plugin=false", "-Dgtk_module=false"],
-        env=env, pkg_name="packagekit", pkg_version=PACKAGEKIT_VER)
+        env=env, pkg_name="packagekit", pkg_version=PACKAGEKIT_VER,
+        cross_file=_meson_cross_file())
 
     # packagekit-qt (Qt6 bindings for PackageKit — required by Discover)
     _pf = "smechos-plasma-live"
@@ -4922,7 +5616,7 @@ def phase_plasma_discover(target):
         extract(pkqt_tarball, pkqt_bd)
         cmake_install(pkqt_bd, prefix,
             extra_args=[f"-DCMAKE_PREFIX_PATH={prefix}"],
-            env=env, pkg_name="packagekit-qt", pkg_version=PACKAGEKITQT_VER)
+            env=env, pkg_name="packagekit-qt", pkg_version=PACKAGEKITQT_VER, cross=True)
         _mark_done(_pf, pkqt_stamp)
 
     # The real spk binary itself. Never previously downloaded by this
@@ -4991,7 +5685,7 @@ def phase_plasma_discover(target):
                     "-DBUILD_TESTING=OFF",
                     f"-DCMAKE_PREFIX_PATH={prefix}"],
         env=env, build_dir=os.path.join(BUILD_TMP, "discover-build"),
-        pkg_name="plasma-discover", pkg_version=PLASMA_VER)
+        pkg_name="plasma-discover", pkg_version=PLASMA_VER, cross=True)
     log("Plasma Discover + PackageKit + Flatpak + fwupd installed.", color=GREEN)
 
 # ── Package bundling ─────────────────────────────────────────────────────────
@@ -5308,8 +6002,8 @@ def _host_glibc_version():
         return "0.0.0"
 
 def _bootstrap_glibc_runtime(target):
-    """Copy the build container's own glibc runtime + dynamic linker into the
-    target rootfs, and lay down the FHS/usrmerge compatibility symlinks.
+    """Copy the real runtime glibc + dynamic linker into the target rootfs,
+    and lay down the FHS/usrmerge compatibility symlinks.
 
     Root cause of a real, boot-blocking bug: every phase in this profile
     builds its own tools with --prefix={target}/usr, which puts real
@@ -5337,14 +6031,16 @@ def _bootstrap_glibc_runtime(target):
     populate parts of that same multiarch directory, and none of that
     should be clobbered by this base-runtime fill-in.
 
-    This is a deliberate, already-documented project decision, not a new
-    independence gap: phase_bootstrap_userland_glibc's own docstring says
-    "against host glibc", and building glibc itself from source is tracked
-    as in-progress work targeting a future release, not this one -- see
-    SABI.md section 1 ("libc and toolchain floor") for the full contract
-    and current status. Every from-scratch-style distro bootstraps from
-    *some* host toolchain's libc at first. What was missing here was just
-    actually copying it into the image.
+    Update (2026-10-16): the open question SABI.md section 1 flagged on
+    2026-10-11 -- every cross-converted phase links against the
+    cross-toolchain's own from-source glibc 2.41, but the shipped image's
+    real /usr/lib/.../libc.so.6 was still the container's older 2.39,
+    never actually boot-tested -- is now closed by construction: the
+    cross-toolchain's own sysroot (CROSS_SYSROOT_LIB) is copied in FIRST,
+    ahead of the container fallback below, so the shipped runtime and
+    every cross-built binary's link-time expectations are the same glibc.
+    The container's multiarch dir remains the source for everything that
+    toolchain doesn't build (zlib, libdbus, etc) -- see SABI.md section 1.
     """
     before_snapshot = _snapshot_tree(target)
     # {target}/lib is routinely a real, already-populated directory by this
@@ -5396,10 +6092,134 @@ def _bootstrap_glibc_runtime(target):
     if not os.path.islink(interp_link) and not os.path.exists(interp_link):
         symlink(f"../lib/{MULTIARCH_TRIPLET}/ld-linux-x86-64.so.2", interp_link)
 
-    host_multiarch = f"/usr/lib/{MULTIARCH_TRIPLET}"
     dst_multiarch = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
     ensure(dst_multiarch)
     copied = 0
+
+    # Real runtime libc first: the cross-toolchain's own from-source glibc
+    # 2.41 + matching libgcc_s/libstdc++ (CROSS_SYSROOT_LIB -- see its own
+    # comment). Every cross-converted phase already links against this
+    # exact glibc; shipping anything else as /usr/lib/.../libc.so.6 would
+    # mean those binaries run against a runtime they were never built for.
+    #
+    # Deliberately UNCONDITIONAL overwrite, not skip-if-present: this ran
+    # skip-if-present originally, which is correct for a fresh target but
+    # silently a no-op on any target built before this function existed --
+    # confirmed for real on /mnt/smechos_build_root, where a stale
+    # container-glibc 2.39 libc.so.6 from Sep 3 (pre-dating this whole
+    # cross-compilation effort) was still sitting at dst_path and so got
+    # skipped, leaving every freshly cross-built, glibc-2.41-linked binary
+    # (bash, coreutils, ...) shipped alongside a runtime libc they were
+    # never built against. This project is the only thing that ever builds
+    # these specific filenames (nothing else in the pipeline produces its
+    # own libc.so.6/ld-linux/libgcc_s/libstdc++), so there is no real
+    # "someone else already put the right thing here" case to protect --
+    # the cross-toolchain sysroot is always authoritative for this exact
+    # file list, on a fresh target or a long-accumulating one alike.
+    cross_copied = 0
+    for name in os.listdir(CROSS_SYSROOT_LIB):
+        src_path = os.path.join(CROSS_SYSROOT_LIB, name)
+        dst_path = os.path.join(dst_multiarch, name)
+        if os.path.exists(dst_path) or os.path.islink(dst_path):
+            os.remove(dst_path)
+        if os.path.islink(src_path):
+            symlink(os.readlink(src_path), dst_path)
+            cross_copied += 1
+        elif os.path.isfile(src_path):
+            shutil.copy2(src_path, dst_path)
+            cross_copied += 1
+    log(f"glibc 2.41 runtime (cross-toolchain sysroot): {cross_copied} "
+        f"files/links copied into {dst_multiarch}.", color=GREEN)
+    copied += cross_copied
+
+    # Dev-time link files for -lc/-lm, not just the runtime .so's above --
+    # real bug, found by reproduction: every cross-compiled phase's LDFLAGS
+    # passes -L{target}/usr/lib/{MULTIARCH_TRIPLET} explicitly, but that
+    # dir only had libc.so.6 (the RUNTIME shared object) copied into it,
+    # never the separate "libc.so" dev link-script `-lc` actually resolves
+    # against. Without it there (and with no --sysroot= flag anywhere in
+    # this pipeline, confirmed), ld fell through to its own internal
+    # default search, found the TOOLCHAIN's own sysroot copy of that
+    # script instead -- but that script is a crosstool-ng artifact with
+    # literal hardcoded ABSOLUTE paths ("GROUP ( /lib64/libc.so.6
+    # /usr/lib64/libc_nonshared.a AS_NEEDED ( /lib64/ld-linux-x86-64.so.2
+    # ) )"), which resolve against the REAL container filesystem root with
+    # no --sysroot in effect, landing on the CONTAINER's own glibc 2.39 at
+    # /lib/x86_64-linux-gnu/libc.so.6. That's a real, different glibc than
+    # the cross-toolchain's crt1.o/crti.o the same link already pulled in,
+    # and the mismatch is exactly what surfaces as "undefined reference to
+    # `__nptl_change_stack_perm@GLIBC_PRIVATE'" (confirmed directly on
+    # phase_libinput). This was always latent -- it only became visible
+    # once the runtime glibc fix above made the target's copy genuinely
+    # 2.41 instead of a same-version-as-host 2.39 copy, at which point the
+    # long-silent fallback-through-the-broken-script path stopped being a
+    # same-version no-op. Fixed the same way as every other "ld resolved a
+    # script's absolute path against the wrong root" bug this project has
+    # hit (see SABI.md section 1's 2026-10-11 entry): a sysroot-independent
+    # rewrite, in the one place that's already first in every cross
+    # phase's own -L search order.
+    sysroot_usr_lib = f"{CROSS_TOOLCHAIN_PREFIX}/{CROSS_TRIPLET}/sysroot/usr/lib"
+    _devlink_scripts = {
+        "libc.so": "GROUP ( libc.so.6 libc_nonshared.a AS_NEEDED ( ld-linux-x86-64.so.2 ) )\n",
+        "libm.so": "GROUP ( libm.so.6 AS_NEEDED ( libmvec.so.1 ) )\n",
+    }
+    # Unconditional overwrite here too, same reasoning as the runtime
+    # glibc loop above: confirmed for real that {target}'s pre-existing
+    # libc.so/libm.so (from this target's earlier, pre-session population)
+    # were the CONTAINER's own Ubuntu dev-package versions -- which hardcode
+    # /lib/x86_64-linux-gnu/... absolute paths, the container's OWN flavor
+    # of the exact same "resolves against the real root without --sysroot"
+    # bug this rewrite exists to fix, not a working, legitimately-different
+    # file worth preserving. Skip-if-present here would silently keep
+    # shipping the broken version forever, exactly like the runtime-glibc
+    # bug above.
+    devlink_copied = 0
+    for name, rewritten in _devlink_scripts.items():
+        dst_path = os.path.join(dst_multiarch, name)
+        if os.path.exists(dst_path) or os.path.islink(dst_path):
+            os.remove(dst_path)
+        with open(dst_path, "w") as f:
+            f.write(rewritten)
+        devlink_copied += 1
+    # libc_nonshared.a is a real static archive (not script/symlink-based)
+    # the rewritten libc.so GROUP above references by bare name -- has to
+    # physically exist in this same dir for that bare-name resolution to
+    # find it.
+    nonshared = os.path.join(sysroot_usr_lib, "libc_nonshared.a")
+    nonshared_dst = os.path.join(dst_multiarch, "libc_nonshared.a")
+    if os.path.isfile(nonshared):
+        if os.path.exists(nonshared_dst):
+            os.remove(nonshared_dst)
+        shutil.copy2(nonshared, nonshared_dst)
+        devlink_copied += 1
+    # The rest of the sysroot's usr/lib dev stubs are plain relative
+    # symlinks one level up from where this loop looks (sysroot's usr/lib
+    # and lib are siblings, e.g. "libanl.so -> ../../lib/libanl.so.1") --
+    # but in {target}/usr/lib/{MULTIARCH_TRIPLET}, the real runtime file
+    # the cross_copied loop above just placed lives in this SAME
+    # directory, not two levels up, so the correct symlink here is a bare,
+    # same-directory one instead of a literal copy of the original's
+    # relative target.
+    for name in os.listdir(sysroot_usr_lib):
+        src_path = os.path.join(sysroot_usr_lib, name)
+        dst_path = os.path.join(dst_multiarch, name)
+        if not os.path.islink(src_path):
+            continue
+        if os.path.exists(dst_path) or os.path.islink(dst_path):
+            os.remove(dst_path)
+        real_name = os.path.basename(os.readlink(src_path))
+        symlink(real_name, dst_path)
+        devlink_copied += 1
+    log(f"glibc dev-link files (cross-toolchain sysroot, sysroot-independent "
+        f"rewrite): {devlink_copied} files/links added to {dst_multiarch}.",
+        color=GREEN)
+    copied += devlink_copied
+
+    # Everything else (zlib, libdbus, and anything not yet built by this
+    # toolchain) still comes from the build container -- see this
+    # function's own docstring. The skip-if-present check above means this
+    # loop never overwrites the glibc/libgcc_s/libstdc++ files just copied.
+    host_multiarch = f"/usr/lib/{MULTIARCH_TRIPLET}"
     for name in os.listdir(host_multiarch):
         src_path = os.path.join(host_multiarch, name)
         dst_path = os.path.join(dst_multiarch, name)
@@ -5444,9 +6264,11 @@ def _bootstrap_glibc_runtime(target):
         log(f"  resolved dangling symlink target: {name} -> /{rel}",
             color=YELLOW)
 
-    log(f"glibc runtime bootstrapped from host container ({copied} files/links "
-        f"added to {dst_multiarch}, existing target-built libs preserved).",
-        color=GREEN)
+    log(f"glibc runtime bootstrapped ({cross_copied} from the cross-toolchain's "
+        f"own glibc 2.41, {copied - cross_copied} more from the host container "
+        f"for everything that toolchain doesn't build -- {copied} total "
+        f"files/links added to {dst_multiarch}, existing target-built libs "
+        f"preserved).", color=GREEN)
 
     # modprobe/insmod/rmmod/depmod/lsmod are all the same kmod multi-call
     # binary on the container -- copy that one file and recreate the same
@@ -5781,11 +6603,35 @@ def _bootstrap_glibc_runtime(target):
                                 pkg_version=_host_glibc_version())
 
 def phase_bootstrap_userland_glibc(target):
-    """Bootstrap GNU userland against host glibc (used by the plasma-live profile)."""
-    log_phase("userland-glibc", "Bootstrap GNU userland against host glibc")
+    """Cross-compile GNU userland against CROSS_TRIPLET (used by every
+    glibc-track profile).
+
+    Previously built with the host's own native gcc straight into the
+    target -- this was the literal root cause of the RUNPATH-poisoning bug
+    class SABI.md section 1's 2026-10-16 updates document: the resulting
+    bash/coreutils carried an absolute, host-multiarch RUNPATH, which then
+    shadowed host `sh`/`expr` for every later phase sharing this same
+    {target}/usr/bin on PATH. Now built the same way phase_cross_deps'
+    own packages are (_cross_deps_env -- same CC/CXX/AR/STRIP triplet
+    prefix, same restricted PKG_CONFIG_LIBDIR), so the very first thing
+    this profile puts in {target}/usr/bin is already consistent with the
+    cross-toolchain's own glibc 2.41 that _bootstrap_glibc_runtime now
+    ships as the image's real runtime libc, instead of being the odd
+    native-built exception every later phase had to defend against.
+    """
+    log_phase("userland-glibc", f"Cross-compile GNU userland (cross: {CROSS_TRIPLET})")
     _bootstrap_glibc_runtime(target)
     src  = sources(target)
-    env  = build_env_glibc(target)
+    env  = _cross_deps_env(target)
+    env["FORCE_UNSAFE_CONFIGURE"] = "1"
+    # Same GCC-14 strictness fix build_env_glibc() already carries (see its
+    # own comment): bash's bundled lib/termcap/tparam.c and builtins/
+    # mkbuiltins-generated code predate -Wimplicit-function-declaration
+    # being a hard error, and gnu23 (GCC 14's new default C dialect) is
+    # stricter than bash 5.2.37 expects. _cross_deps_env()'s own CFLAGS
+    # has no -std override at all (its other callers are newer, C23-clean
+    # packages), so it must be added here too, scoped to C only.
+    env["CFLAGS"] = env["CFLAGS"] + " -std=gnu17 -fpermissive"
     pfix = f"{target}/usr"
     pkgs = [
         ("bash",      "5.2.37",
@@ -5818,7 +6664,8 @@ def phase_bootstrap_userland_glibc(target):
         extract(tarball, bd)
         if name == "tar":
             _patch_tar_acl(bd)
-        run(["./configure", f"--prefix={pfix}"] + flags, cwd=bd, env=env)
+        run(["./configure", f"--prefix={pfix}", f"--host={CROSS_TRIPLET}"] + flags,
+            cwd=bd, env=env)
         run(["make", "-j", nproc()], cwd=bd, env=env)
         run(["make", "install"], cwd=bd, env=env, sudo=(os.geteuid() != 0))
         if name in ("coreutils", "findutils"):
@@ -5861,6 +6708,55 @@ def phase_systemd(target):
     src    = sources(target)
     env    = build_env_glibc(target)
     prefix = f"{target}/usr"
+    # Real mechanism, confirmed by direct reproduction (readelf + a clean
+    # `env -i` invocation, not just an env-var guess): build_env_glibc()
+    # prepends "{prefix}/bin" to PATH ahead of the host's own bin dirs. By
+    # this point in the pipeline, phase_bootstrap_userland_glibc has
+    # already built a full coreutils+bash INTO {target}/usr/bin, and those
+    # binaries carry an **absolute** RUNPATH of
+    # "{prefix}/usr/lib/{MULTIARCH_TRIPLET}" baked in at build time -- no
+    # $ORIGIN-relative fallback entry, unlike the CMake/KDE convention
+    # SABI.md section 3 actually mandates. That directory is where
+    # _bootstrap_glibc_runtime put the OLD container-glibc copy, so every
+    # time this phase's `./configure`/Makefiles shell out to `sh` or
+    # `expr` (autoconf-generated scripts and libcap/util-linux's own
+    # Makefiles both do this constantly), they run the TARGET's own
+    # coreutils build instead of the host's -- confirmed by running
+    # {target}/usr/bin/expr directly under `env -i` (no LD_LIBRARY_PATH at
+    # all): it still dies identically on "undefined symbol:
+    # __nptl_change_stack_perm, version GLIBC_PRIVATE", because RUNPATH is
+    # baked into the ELF and completely bypasses the environment. An
+    # LD_LIBRARY_PATH-only fix (tried first) cannot touch this at all.
+    # Nothing in this phase's native/cross sub-builds (gperf, libcap,
+    # util-linux) legitimately needs {target}/usr/bin on PATH -- strip it
+    # so `sh`/`expr`/etc. resolve to the host's own copies instead, which
+    # are actually linked against a libc that has the symbols they need.
+    env["PATH"] = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+    # Keep this too even though it didn't turn out to be the actual
+    # blocker above: build_env_glibc()'s LD_LIBRARY_PATH still points at
+    # the same stale multiarch copy, and once CROSS_TOOLCHAIN_BIN/host
+    # tools are genuinely in charge of PATH (the fix above), a stray
+    # LD_LIBRARY_PATH hit on some other host tool further down this same
+    # phase is still worth not leaving loaded. Keep the plain-lib path
+    # (real cross-built libs like libpam/libdbus live there, same
+    # reasoning as the LDFLAGS fix below), drop only the multiarch one.
+    env["LD_LIBRARY_PATH"] = f"{prefix}/lib"
+    # Confirmed real, not just the LDFLAGS fix below applying only to
+    # cross_env: gperf's own `./configure` (plain `env`, genuinely native,
+    # no cross compiler involved) failed its basic "does the C compiler
+    # work" link-time sanity check, because `env["LDFLAGS"]` still had the
+    # multiarch -L too. `ld.bfd` picked up that directory's `libc.so`
+    # GROUP/ld-script -- a verbatim copy of the Ubuntu container's own
+    # dev-package ld-script, which hardcodes the absolute Ubuntu path
+    # `/lib/x86_64-linux-gnu/libc.so.6` -- and this Fedora host has no
+    # such directory at all, so the link failed outright with "cannot
+    # find /lib/x86_64-linux-gnu/libc.so.6: No such file or directory"
+    # (confirmed in config.log). A completely vanilla host `gcc` would
+    # never go looking there; only explicitly handing it the multiarch
+    # -L makes it prefer that ld-script over its own correct default.
+    # Same scoped fix as cross_env's LDFLAGS just below: drop only the
+    # multiarch -L, keep plain -L{prefix}/lib.
+    env["LDFLAGS"] = f"-L{prefix}/lib"
     cross_env = dict(env)
     cross_env["CC"] = f"{CROSS_TRIPLET}-gcc"
     cross_env["CXX"] = f"{CROSS_TRIPLET}-g++"
@@ -6485,9 +7381,9 @@ def phase_locale(target):
 
 def phase_calamares(target):
     """Build Calamares graphical installer and its deps (yaml-cpp, kpmcore)."""
-    log_phase("calamares", f"Build Calamares {CALAMARES_VER} graphical installer")
+    log_phase("calamares", f"Build Calamares {CALAMARES_VER} graphical installer (cross: {CROSS_TRIPLET})")
     src    = sources(target)
-    env    = build_env_glibc(target)
+    env    = _qt6_cross_env(target)
     prefix = f"{target}/usr"
 
     # yaml-cpp 0.8.0
@@ -6502,7 +7398,7 @@ def phase_calamares(target):
         extra_args=["-DYAML_BUILD_SHARED_LIBS=ON", "-DYAML_CPP_BUILD_TESTS=OFF",
                     f"-DCMAKE_PREFIX_PATH={prefix}"],
         env=env, build_dir=os.path.join(BUILD_TMP, "yaml-cpp-build"),
-        pkg_name="yaml-cpp", pkg_version=yaml_ver)
+        pkg_name="yaml-cpp", pkg_version=yaml_ver, cross=True)
 
     # extra-cmake-modules (ECM) — needed by kpmcore + calamares
     # (already built once in phase_kde too; rebuilt here since this phase
@@ -6519,7 +7415,7 @@ def phase_calamares(target):
     cmake_install(bd, prefix,
         extra_args=[f"-DCMAKE_PREFIX_PATH={prefix}", "-DBUILD_TESTING=OFF"],
         env=env, build_dir=os.path.join(BUILD_TMP, "ecm-build"),
-        pkg_name="extra-cmake-modules", pkg_version=ecm_ver)
+        pkg_name="extra-cmake-modules", pkg_version=ecm_ver, cross=True)
 
     # kpmcore 24.08.3 (KDE Partition Manager library)
     kpm_ver = "24.08.3"
@@ -6533,22 +7429,34 @@ def phase_calamares(target):
     cmake_install(bd, prefix,
         extra_args=[f"-DCMAKE_PREFIX_PATH={prefix}", "-DBUILD_TESTING=OFF"],
         env=env, build_dir=os.path.join(BUILD_TMP, "kpmcore-build"),
-        pkg_name="kpmcore", pkg_version=kpm_ver)
+        pkg_name="kpmcore", pkg_version=kpm_ver, cross=True)
 
-    # Calamares
-    cal_url = (f"https://github.com/calamares/calamares/releases/download"
-               f"/v{CALAMARES_VER}/calamares-{CALAMARES_VER}.tar.gz")
-    tarball = os.path.join(src, f"calamares-{CALAMARES_VER}.tar.gz")
-    download(cal_url, tarball)
+    # Calamares -- built from the Smech-Labs fork (smechos-main, based on
+    # upstream v3.3.10) instead of the upstream release tarball, so
+    # SmechOS-specific job modules/frontends land here once added.
     bd = os.path.join(BUILD_TMP, "calamares")
-    shutil.rmtree(bd, ignore_errors=True)
-    extract(tarball, bd)
+    if os.path.isdir(os.path.join(bd, ".git")):
+        run(["git", "fetch", "origin", CALAMARES_GIT_REF], cwd=bd)
+        run(["git", "checkout", CALAMARES_GIT_REF], cwd=bd)
+        run(["git", "reset", "--hard", f"origin/{CALAMARES_GIT_REF}"], cwd=bd)
+    else:
+        shutil.rmtree(bd, ignore_errors=True)
+        run(["git", "clone", "--branch", CALAMARES_GIT_REF, "--depth", "1",
+             CALAMARES_GIT_URL, bd])
     cmake_install(bd, prefix,
         extra_args=[f"-DCMAKE_PREFIX_PATH={prefix}",
-                    "-DWITH_PYTHON=ON", "-DWITH_QT6=ON",
+                    # WITH_PYTHON=ON pulls in the HOST container's
+                    # /usr/include/python3.12 (no target-arch Python is
+                    # cross-built here), whose pyconfig.h can't find its
+                    # own multiarch stub under this cross toolchain --
+                    # fails calamares' python/Api.cpp + python/PythonJob.cpp,
+                    # so the libcalamares.so link (and install) never
+                    # happens. None of settings.conf's job modules are
+                    # Python-based, so disable it for the cross build.
+                    "-DWITH_PYTHON=OFF", "-DWITH_QT6=ON",
                     "-DBUILD_TESTING=OFF", "-DINSTALL_CONFIG=ON"],
         env=env, build_dir=os.path.join(BUILD_TMP, "calamares-build"),
-        pkg_name="calamares", pkg_version=CALAMARES_VER)
+        pkg_name="calamares", pkg_version=CALAMARES_VER, cross=True)
 
     # Calamares settings.conf
     cal_etc = os.path.join(target, "etc", "calamares")
@@ -6963,9 +7871,17 @@ def phase_live_initramfs(target):
     bd = os.path.join(BUILD_TMP, "busybox")
     shutil.rmtree(bd, ignore_errors=True)
     extract(tarball, bd)
+    # Statically linked, so there's no runtime glibc-version dependency
+    # either way -- but every compile phase goes through the cross
+    # toolchain now, so busybox does too, for build-tooling consistency
+    # (same GCC 14.2.0/glibc 2.41 toolchain as everything else, not a
+    # second untracked host-GCC code path).
     env = dict(os.environ)
     env.pop("CC",     None)
     env.pop("LDFLAGS",None)
+    env["PATH"] = f"{CROSS_TOOLCHAIN_BIN}:{env['PATH']}"
+    env["ARCH"] = "x86_64"
+    env["CROSS_COMPILE"] = f"{CROSS_TRIPLET}-"
     run(["make", "defconfig"], cwd=bd, env=env)
     cfg = os.path.join(bd, ".config")
     with open(cfg) as f: cfg_text = f.read()
@@ -7487,8 +8403,11 @@ def phase_iso_live_smechos(target):
 # ── Build profiles ────────────────────────────────────────────────────────────
 
 SMECHVISOR_PHASES = [
-    ("musl",        phase_bootstrap_musl,       "Bootstrap musl libc + toolchain shim"),
-    ("userland",    phase_bootstrap_userland,   "Bootstrap GNU userland against musl"),
+    # musl was dropped (2026-10-16): smechvisor never touched Qt6/Mesa/KDE,
+    # so there was no real reason to carry a second libc track just for
+    # this profile's kernel+grub+smechvisord -- glibc + the same cross
+    # toolchain everything else uses now. See SABI.md.
+    ("userland-glibc", phase_bootstrap_userland_glibc, "Bootstrap GNU userland against glibc (cross)"),
     ("etc",         phase_write_etc,            "Write /etc skeleton"),
     ("openrc",      phase_openrc,               "Deploy OpenRC"),
     ("inittab",     phase_inittab,              "Write inittab"),
@@ -7500,22 +8419,25 @@ SMECHVISOR_PHASES = [
 SMECHOS_PLASMA_LIVE_PHASES = [
     ("userland-glibc",  phase_bootstrap_userland_glibc, "Bootstrap GNU userland against host glibc"),
     ("etc",             phase_write_etc,                 "Write /etc skeleton"),
+    # cmake-bootstrap + cross-deps moved ahead of systemd (not just ahead of
+    # mesa, which is as far earlier as this list used to move them):
+    # phase_systemd's cross-build genuinely needs libkmod/PAM/xkbcommon/zstd
+    # from this same dependency chain too -- confirmed directly on RC4's
+    # first from-scratch smechos-plasma-live cross-compile run against a
+    # truly fresh target ("libkmod.h", "security/pam_appl.h",
+    # "xkbcommon/xkbcommon.h", "zstd.h: No such file or directory", all
+    # inside src/shared and the udev/locale/pam_systemd callers that include
+    # it). SMECHOS_RC4_MINIMAL_PHASES already orders this correctly (see its
+    # own comment, right above that list) -- this list just never got the
+    # same fix ported over, and that gap is exactly what broke RC4's
+    # Plasma 6.8 systemd phase. CMake-bootstrap moved with it since
+    # cross-deps' own SPIRV-Tools sub-build needs real cmake.
+    ("cmake-bootstrap",    phase_cmake_bootstrap,        f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
+    ("cross-deps",         phase_cross_deps,             "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd/kmod/pam/xkbcommon from it too"),
     ("systemd",         phase_systemd,                   "Install systemd from Debian packages"),
     ("systemd-config",  phase_systemd_configure,         "Configure baseline systemd state"),
     ("locale",          phase_locale,                    "Generate en_US.UTF-8 locale"),
     ("grub",            phase_grub,                      "Compile GRUB 2.12 EFI + BIOS"),
-    # cmake-bootstrap moved ahead of cross-deps/mesa (both now use real cmake
-    # for CMake-based sub-builds, e.g. cross-deps' SPIRV-Tools) -- previously
-    # only KDE (much later in this list) needed it, so it sat right before
-    # phase_kde; RC4/FNDE's cross-compiled packages need it earlier too.
-    ("cmake-bootstrap",    phase_cmake_bootstrap,        f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
-    # RC4/FNDE: cross-builds the zlib..dbus dependency chain phase_mesa (and
-    # eventually phase_qt_deps) actually need into target/usr for real,
-    # instead of those phases silently falling through to the container's
-    # own copies via PKG_CONFIG_PATH's additive host fallback -- confirmed
-    # that fallback is a real, silent failure mode (harfbuzz/libdbus) during
-    # isolated verification this session, not a hypothetical risk.
-    ("cross-deps",         phase_cross_deps,             "Cross-build Mesa/Qt6 dependency chain (zlib..dbus)"),
     # wayland/wayland-protocols/libinput moved ahead of mesa: Mesa's own
     # cross-configure requires `Run-time dependency wayland-client found`
     # (confirmed directly in isolated verification -- Mesa's meson build
@@ -7547,8 +8469,8 @@ SMECHOS_PLASMA_LIVE_PHASES = [
 ]
 
 # A boot-to-shell base system, no desktop at all: the same systemd/glibc
-# track smechos-plasma-live is on (not SMECHVISOR_PHASES' musl/OpenRC track),
-# just stopping before any phase that exists only to serve KDE/Mesa/Qt
+# track smechos-plasma-live is on (not SMECHVISOR_PHASES' glibc/OpenRC
+# track), just stopping before any phase that exists only to serve KDE/Mesa/Qt
 # (wayland, mesa, qt-deps, kde, plasma-configure, kwin-deps, xwayland-deps,
 # qt6uitools, discover, calamares, firefox, live-initramfs).
 #
@@ -7600,15 +8522,13 @@ def cmd_list(profile):
     print()
 
 def cmd_build(profile, target, only_phase=None):
-    global PLASMA_VER, KF6_VER, PLASMA_URL, KF6_URL, _USE_GLIBC
+    global PLASMA_VER, KF6_VER, PLASMA_URL, KF6_URL
     # Always resolve KDE versions from the mirror so the build never uses EoL releases
     _plasma_ver, _kf6_minor, _kf6_ver = _resolve_kde_versions()
     PLASMA_VER = _plasma_ver
     KF6_VER    = _kf6_ver
     PLASMA_URL = f"https://download.kde.org/stable/plasma/{PLASMA_VER}"
     KF6_URL    = f"https://download.kde.org/stable/frameworks/{_kf6_minor}"
-    # smechos-plasma-live and smechos-rc4-minimal use glibc/gcc; other profiles use musl
-    _USE_GLIBC = profile in ("smechos-plasma-live", "smechos-rc4-minimal")
 
     phases = PROFILES[profile]
     ensure(BUILD_TMP)
