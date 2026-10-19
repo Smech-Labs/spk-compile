@@ -2666,12 +2666,19 @@ def phase_mesa(target):
     # asks them. Merging the real source headers directly into the
     # build-tree include/ dir makes it self-contained no matter which
     # mode llvm-config falls into on a given host.
-    _llvm_src_hdr = f"{CROSS_LLVM_WORKDIR}/llvm-project-llvmorg-20.1.2/llvm/include/llvm"
-    _llvm_build_hdr = os.path.join(CROSS_LLVM_BUILD, "include", "llvm")
-    if os.path.isdir(_llvm_src_hdr):
-        shutil.copytree(_llvm_src_hdr, _llvm_build_hdr, dirs_exist_ok=True)
-        log("Merged LLVM source headers into cross-build/include/llvm "
-            "(llvm-config include-dir self-relocation workaround)", color=GREEN)
+    # llvm/include/llvm/ADT/ArrayRef.h (and siblings) in turn #include
+    # "llvm-c/DataTypes.h" etc -- llvm-c/ is a SEPARATE top-level dir
+    # under llvm/include/, a sibling of llvm/ itself, not a subdirectory
+    # of it. Merging only llvm/include/llvm above left this second,
+    # equally hand-written tree still missing. Same fix, same reasoning,
+    # just the other sibling.
+    for _sub in ("llvm", "llvm-c"):
+        _llvm_src_hdr = f"{CROSS_LLVM_WORKDIR}/llvm-project-llvmorg-20.1.2/llvm/include/{_sub}"
+        _llvm_build_hdr = os.path.join(CROSS_LLVM_BUILD, "include", _sub)
+        if os.path.isdir(_llvm_src_hdr):
+            shutil.copytree(_llvm_src_hdr, _llvm_build_hdr, dirs_exist_ok=True)
+    log("Merged LLVM source headers (llvm/ + llvm-c/) into cross-build/include "
+        "(llvm-config include-dir self-relocation workaround)", color=GREEN)
     # Bug #27: src/util/compress.c failed with "zlib.h: No such file or
     # directory" even though zlib was cross-built into {target}/usr/include
     # back in phase_cross_deps, and genuinely is found via pkg-config
@@ -3548,8 +3555,10 @@ def _kde_pkg(name, version, base_url, target, env, profile="smechos-plasma-live"
     extract(tarball, bd)
     # GCC 14 + Vulkan-HPP NO_EXCEPTIONS patches: std::expected structured bindings not supported
     _native_kateindexer_bin = None
+    _native_qtwaylandscanner_bin = None
     if name == "kwin":
         _patch_kwin_vulkan(bd)
+        _native_qtwaylandscanner_bin = _build_native_qtwaylandscanner_kde(bd, target)
     if name == "plasma-workspace":
         _patch_plasma_workspace(bd)
     if name == "syntax-highlighting":
@@ -3627,6 +3636,8 @@ def _kde_pkg(name, version, base_url, target, env, profile="smechos-plasma-live"
         # poisoned env) entirely.
         "syntax-highlighting": ([f"-DKATEHIGHLIGHTINGINDEXER_EXECUTABLE={_native_kateindexer_bin}"]
                                  if _native_kateindexer_bin else []),
+        "kwin": ([f"-DQTWAYLANDSCANNER_KDE_EXECUTABLE={_native_qtwaylandscanner_bin}"]
+                 if _native_qtwaylandscanner_bin else []),
     }
     cmake_install(bd, f"{target}/usr",
         extra_args=[f"-DCMAKE_PREFIX_PATH={target}/usr",
@@ -3930,6 +3941,44 @@ def _build_native_katehighlightingindexer(bd, target):
     if not os.path.isfile(binpath):
         err(f"native katehighlightingindexer build did not produce {binpath}")
     log(f"Built native katehighlightingindexer at {binpath}", color=GREEN)
+    return binpath
+
+def _build_native_qtwaylandscanner_kde(bd, target):
+    """kwin's src/wayland/tools/CMakeLists.txt builds its own small
+    qtwaylandscanner_kde code-generator tool, needed at BUILD time to
+    generate the rest of kwin's wayland protocol bindings. Same bug
+    class/fix as _build_native_katehighlightingindexer above: under
+    cross-compilation this CMakeLists.txt either wants a prebuilt
+    QTWAYLANDSCANNER_KDE_EXECUTABLE (the explicit escape hatch it
+    supports -- its alternative, -DKF6_HOST_TOOLING=path, drives a
+    nested ExternalProject_Add native sub-build that would inherit
+    THIS package's own outer ninja invocation's poisoned-for-native-
+    tools build env, the exact same problem the katehighlightingindexer
+    fix above exists to avoid). Building the tool directly here, with a
+    clean host env this script controls, sidesteps that nested build
+    entirely. Confirmed the file's own standalone project() branch
+    (`if (${CMAKE_CURRENT_SOURCE_DIR} STREQUAL ${CMAKE_SOURCE_DIR})`) is
+    exactly the "configure this subdirectory directly" path meant for
+    this use.
+    """
+    host_install = os.path.join(BUILD_TMP, "qt6-host-install")
+    native_bd = os.path.join(BUILD_TMP, "qtwaylandscanner-kde-native-build")
+    shutil.rmtree(native_bd, ignore_errors=True)
+    _host_bin = "/usr/local/bin:/usr/bin:/bin"
+    cmake_bin = shutil.which("cmake", path=_host_bin) or "cmake"
+    ninja_bin = shutil.which("ninja", path=_host_bin) or "ninja"
+    clean_env = dict(os.environ)
+    clean_env.pop("LD_LIBRARY_PATH", None)
+    src_dir = os.path.join(bd, "src", "wayland", "tools")
+    run([cmake_bin, "-S", src_dir, "-B", native_bd, "-G", "Ninja",
+         f"-DECM_DIR={target}/usr/share/ECM/cmake",
+         f"-DCMAKE_PREFIX_PATH={host_install}",
+         f"-DCMAKE_INSTALL_PREFIX={native_bd}"], env=clean_env)
+    run([ninja_bin, "-C", native_bd, "qtwaylandscanner_kde", f"-j{nproc()}"], env=clean_env)
+    binpath = os.path.join(native_bd, "qtwaylandscanner_kde")
+    if not os.path.isfile(binpath):
+        err(f"native qtwaylandscanner_kde build did not produce {binpath}")
+    log(f"Built native qtwaylandscanner_kde at {binpath}", color=GREEN)
     return binpath
 
 def phase_kde(target):
