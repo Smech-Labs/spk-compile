@@ -2646,6 +2646,32 @@ def phase_mesa(target):
     # ABIs in one binary, worse than the original host-vs-target mismatch
     # this stripping was first added to avoid.
     mesa_env = dict(active_env(target))
+    # Bug #34 (surfaced only on the Hetzner cloud build, confirmed by
+    # directly comparing `llvm-config --includedir` on both hosts):
+    # llvm-config bakes its dev-tree SRC_ROOT/OBJ_ROOT as absolute paths
+    # at configure time. When CROSS_LLVM_WORKDIR is copied to a different
+    # absolute path on another host, those baked paths no longer exist,
+    # so llvm-config silently falls back to "installed binary" mode and
+    # reports its own parent dir's build-tree include/ instead (self-
+    # relocating relative to argv0). That build-tree include/ only has
+    # LLVM's *generated* headers (Config/*.h, intrinsics tablegen
+    # output) -- confirmed empty of the hand-written source tree
+    # (llvm/ADT/ArrayRef.h etc, which clc_helpers.cpp needs). Meson's own
+    # dep_llvm resolution (mesa's meson.build, not this script's
+    # CXXFLAGS) adds an -isystem for whatever llvm-config reports, so
+    # this is invisible on whichever host happens to still match the
+    # original build-time path (confirmed: works unmodified on this
+    # machine) and silently breaks on any other -- not something fixable
+    # by pointing our own env vars at the right place, since meson never
+    # asks them. Merging the real source headers directly into the
+    # build-tree include/ dir makes it self-contained no matter which
+    # mode llvm-config falls into on a given host.
+    _llvm_src_hdr = f"{CROSS_LLVM_WORKDIR}/llvm-project-llvmorg-20.1.2/llvm/include/llvm"
+    _llvm_build_hdr = os.path.join(CROSS_LLVM_BUILD, "include", "llvm")
+    if os.path.isdir(_llvm_src_hdr):
+        shutil.copytree(_llvm_src_hdr, _llvm_build_hdr, dirs_exist_ok=True)
+        log("Merged LLVM source headers into cross-build/include/llvm "
+            "(llvm-config include-dir self-relocation workaround)", color=GREEN)
     # Bug #27: src/util/compress.c failed with "zlib.h: No such file or
     # directory" even though zlib was cross-built into {target}/usr/include
     # back in phase_cross_deps, and genuinely is found via pkg-config
@@ -4130,6 +4156,31 @@ def phase_kde(target):
                 shutil.copytree(f"/usr/include/{_d}", _target_d)
         _mark_done(_profile, _pcap_sensors_hdr_stamp)
         log("Copied pcap/ + sensors/ headers into target rootfs", color=GREEN)
+
+    # kwin's RandR mode-timing code (xdg_output/drm backends) needs
+    # libxcvt.h and links against libxcvt -- apt-installed in the image
+    # for exactly this (Dockerfile:212-213, with an explicit anticipatory
+    # comment), but unlike pcap/sensors/canberra above, libxcvt was NEVER
+    # cross-built/copied into target at all (confirmed: phase_kwin_deps'
+    # host-.so-copy loop lists libdrm/xkbcommon/libinput/libevdev/libmtdev
+    # but not libxcvt) -- so this needs header + .pc + the actual .so
+    # (both soname and real file; kwin's CMake REQUIRED pkg_check_modules
+    # call fails at configure time without the .pc, and linking would
+    # fail afterward without the .so).
+    _libxcvt_stamp = "kde-libxcvt"
+    if not _phase_done(_profile, _libxcvt_stamp):
+        _dst_libxcvt_hdr = os.path.join(target, "usr", "include", "libxcvt")
+        if not os.path.isdir(_dst_libxcvt_hdr):
+            shutil.copytree("/usr/include/libxcvt", _dst_libxcvt_hdr)
+        _dst_libxcvt_pc = os.path.join(target, "usr", "lib", "pkgconfig", "libxcvt.pc")
+        if not os.path.isfile(_dst_libxcvt_pc):
+            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/libxcvt.pc", _dst_libxcvt_pc)
+        for _so in ("libxcvt.so", "libxcvt.so.0", "libxcvt.so.0.1.2"):
+            _dst_so = os.path.join(target, "usr", "lib", _so)
+            if not os.path.exists(_dst_so):
+                shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/{_so}", _dst_so, follow_symlinks=False)
+        _mark_done(_profile, _libxcvt_stamp)
+        log("Copied libxcvt headers/.pc/.so into target rootfs", color=GREEN)
 
     # knotifications' notifybyaudio.cpp needs canberra.h -- same pattern
     # again: libcanberra.so is already cross-built and present in the
