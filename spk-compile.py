@@ -33,6 +33,7 @@ import glob
 import gzip
 import json
 import os
+import re
 import sys
 import subprocess
 import shutil
@@ -2758,6 +2759,29 @@ def phase_mesa(target):
     # project), so it needs its own explicit PKG_CONFIG_PATH entry rather
     # than reusing the target/container paths meson_install() already sets.
     mesa_env["PKG_CONFIG_PATH"] = f"{CROSS_SPIRV_TRANSLATOR_BUILD}:{mesa_env.get('PKG_CONFIG_PATH', '')}"
+    # Bug #35 (Hetzner cloud build only, same "moved to a different host"
+    # bug class as #34 above, different mechanism): unlike llvm-config,
+    # a plain .pc file has NO relocation fallback at all -- CMake bakes
+    # its `prefix=` line as a literal absolute string at configure time
+    # (confirmed: LLVMSPIRVLib.pc's prefix= was still this machine's own
+    # /home/smech/... path after being copied to Hetzner), so pkg-config
+    # keeps reporting Cflags/Libs rooted at a path that only exists on
+    # the ORIGINAL build machine, regardless of CROSS_SPIRV_TRANSLATOR_BUILD
+    # pointing at the right place everywhere else. Rewrite it in place
+    # whenever it doesn't already match, instead of assuming it's
+    # portable just because its directory was transferred correctly.
+    _spirv_pc = os.path.join(CROSS_SPIRV_TRANSLATOR_BUILD, "LLVMSPIRVLib.pc")
+    if os.path.isfile(_spirv_pc):
+        with open(_spirv_pc) as f:
+            _spirv_pc_txt = f.read()
+        _correct_prefix_line = f"prefix={CROSS_SPIRV_TRANSLATOR_BUILD}"
+        if not _spirv_pc_txt.startswith(_correct_prefix_line):
+            _spirv_pc_txt = re.sub(r"^prefix=.*$", _correct_prefix_line,
+                                    _spirv_pc_txt, count=1, flags=re.MULTILINE)
+            with open(_spirv_pc, "w") as f:
+                f.write(_spirv_pc_txt)
+            log(f"Rewrote stale prefix= in {_spirv_pc} to match this host",
+                color=GREEN)
     meson_install(bd, f"{target}/usr",
         cross_file=_meson_cross_file(),
         extra_args=[
