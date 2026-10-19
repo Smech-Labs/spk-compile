@@ -232,7 +232,12 @@ LINUX_FIRMWARE_VER = "20260910"
 # unicode.pf2 menu font ourselves (see phase_grub()) instead of relying on
 # the one Debian/Ubuntu's grub-common package ships pre-built.
 UNIFONT_VER = "17.0.05"
-WAYLAND_PROTO_VER = "1.48"
+# Bumped 1.48 -> 1.49 (RC4): kwin's CMakeLists.txt hard-requires
+# WaylandProtocols >= 1.49 (confirmed via the real "Could NOT find
+# WaylandProtocols: Found unsuitable version 1.48" CMake configure
+# failure) -- this is the generic freedesktop wayland-protocols project,
+# a separate pin from plasma-wayland-protocols (KDE's own) above.
+WAYLAND_PROTO_VER = "1.49"
 # RC4/FNDE: pinned to match the container's own native wayland-scanner
 # (apt-installed, 1.25.0) exactly -- wayland's own meson.build (src/
 # meson.build) requires an external native wayland-scanner whose version
@@ -292,7 +297,12 @@ LIBXXF86VM_VER  = "1.1.5"
 LIBXRENDER_VER  = "0.9.11"
 LIBXRANDR_VER   = "1.5.4"
 LIBPCIACCESS_VER = "0.17"
-LIBDRM_VER      = "2.4.123"
+# Bumped 2.4.123 -> 2.4.127 (RC4): kwin's CMakeLists.txt hard-requires
+# Libdrm >= 2.4.127 (confirmed via the real "Could NOT find Libdrm:
+# Found unsuitable version 2.4.123" CMake configure failure). Same
+# soname (libdrm.so.2) across this range -- a minor-version data/ABI
+# bump, not a break.
+LIBDRM_VER      = "2.4.127"
 SPIRV_HEADERS_TAG = "vulkan-sdk-1.3.296.0"
 SPIRV_TOOLS_TAG   = "vulkan-sdk-1.3.296.0"
 ELFUTILS_VER    = "0.192"
