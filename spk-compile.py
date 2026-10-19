@@ -6826,12 +6826,27 @@ def phase_systemd(target):
     # deriving cross_env, and only cross_env (libcap/util-linux's cross
     # sub-builds, which do genuinely need {prefix}/lib for cross-built
     # libpam/libdbus) gets it back.
+    #
+    # RC4/FNDE bugfix, third pass: giving cross_env LD_LIBRARY_PATH=
+    # {prefix}/lib "back" (previous comment's plan) just moved the exact
+    # same segfault onto libcap's own native `make` (confirmed: identical
+    # crash, now inside libcap's -j8 parallel build instead of gperf's
+    # configure). cross_env's documented need for {prefix}/lib was always
+    # about *linking* (libpam/libdbus via -L, i.e. LDFLAGS, set two lines
+    # below) -- LD_LIBRARY_PATH is a *runtime* loader variable, consulted
+    # only when something dynamically-linked is actually *executed*
+    # against it, which was never confirmed as an actual requirement
+    # anywhere in this phase (libcap/util-linux/systemd's own cross
+    # sub-builds), just carried along out of unverified caution the last
+    # two passes at this bug never questioned. Dropping it entirely, same
+    # as gperf's `env` -- if a later cross-built tool genuinely needs it
+    # at runtime, that'll surface as its own specific, diagnosable
+    # failure rather than this blanket poisoning.
     env.pop("LD_LIBRARY_PATH", None)
     cross_env = dict(env)
     cross_env["CC"] = f"{CROSS_TRIPLET}-gcc"
     cross_env["CXX"] = f"{CROSS_TRIPLET}-g++"
     cross_env["PATH"] = f"{CROSS_TOOLCHAIN_BIN}:{cross_env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
-    cross_env["LD_LIBRARY_PATH"] = f"{prefix}/lib"
     # Same bug class already fixed for Mesa (see phase_mesa's long comment
     # on "Strip the target -I/-L entirely"): build_env_glibc()'s LDFLAGS
     # points -L at {target}/usr/lib/{MULTIARCH_TRIPLET}, which still holds
