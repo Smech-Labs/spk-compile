@@ -6791,15 +6791,6 @@ def phase_systemd(target):
     # so `sh`/`expr`/etc. resolve to the host's own copies instead, which
     # are actually linked against a libc that has the symbols they need.
     env["PATH"] = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
-    # Keep this too even though it didn't turn out to be the actual
-    # blocker above: build_env_glibc()'s LD_LIBRARY_PATH still points at
-    # the same stale multiarch copy, and once CROSS_TOOLCHAIN_BIN/host
-    # tools are genuinely in charge of PATH (the fix above), a stray
-    # LD_LIBRARY_PATH hit on some other host tool further down this same
-    # phase is still worth not leaving loaded. Keep the plain-lib path
-    # (real cross-built libs like libpam/libdbus live there, same
-    # reasoning as the LDFLAGS fix below), drop only the multiarch one.
-    env["LD_LIBRARY_PATH"] = f"{prefix}/lib"
     # Confirmed real, not just the LDFLAGS fix below applying only to
     # cross_env: gperf's own `./configure` (plain `env`, genuinely native,
     # no cross compiler involved) failed its basic "does the C compiler
@@ -6820,6 +6811,31 @@ def phase_systemd(target):
     cross_env["CC"] = f"{CROSS_TRIPLET}-gcc"
     cross_env["CXX"] = f"{CROSS_TRIPLET}-g++"
     cross_env["PATH"] = f"{CROSS_TOOLCHAIN_BIN}:{cross_env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
+    # RC4/FNDE bugfix: the previous version of this function set
+    # env["LD_LIBRARY_PATH"] = f"{prefix}/lib" on the *native* env (the one
+    # gperf's ./configure/make run under), reasoning that dropping only
+    # the multiarch dir (same fix as LDFLAGS above) was enough. It wasn't
+    # -- confirmed directly: {prefix}/lib/libc.so is itself a symlink
+    # (`libc.so -> x86_64-linux-gnu/libc.so`, a GROUP ld-script) that
+    # chains straight back into the exact multiarch directory this was
+    # supposed to avoid. So LD_LIBRARY_PATH={prefix}/lib still hands the
+    # host's own natively-linked /bin/sh (invoked repeatedly by
+    # autoconf-generated configure scripts during their shell-portability
+    # probing) a path to the old container-glibc copy, and it segfaults
+    # immediately on exec -- confirmed real: gperf's configure died with
+    # seven repeated "Segmentation fault (core dumped)" lines (one per
+    # shell candidate autoconf tries) before falling through to its
+    # generic "This script requires a shell more modern than all the
+    # shells that I found" message, which is what a *total* shell-probe
+    # failure looks like, not a missing-shell issue. gperf is native,
+    # build-time-only, and (per this function's own docstring) never
+    # linked into any target binary -- it has no legitimate reason to
+    # need LD_LIBRARY_PATH pointed at target libs at all, so the real fix
+    # is to not set it on `env` in the first place, only on `cross_env`
+    # (libcap/util-linux's cross sub-builds, which do genuinely need
+    # {prefix}/lib for cross-built libpam/libdbus, per the original
+    # comment this replaces).
+    cross_env["LD_LIBRARY_PATH"] = f"{prefix}/lib"
     # Same bug class already fixed for Mesa (see phase_mesa's long comment
     # on "Strip the target -I/-L entirely"): build_env_glibc()'s LDFLAGS
     # points -L at {target}/usr/lib/{MULTIARCH_TRIPLET}, which still holds
