@@ -247,7 +247,17 @@ WAYLAND_PROTO_VER = "1.48"
 # build container actually ships, confirmed directly: building 1.24.0
 # against the container's real 1.25.0 wayland-scanner failed configure with
 # "Found 1.25.0 but need: '1.24.0'".
-WAYLAND_VER       = "1.25.0"
+WAYLAND_VER       = "1.26.0"
+# Bumped from 1.25.0 (RC4/FNDE, 2026-10-19): KWayland's own CMakeLists
+# calls find_package(Wayland 1.26 ...) -- a real floor KDE 6.8's KWayland
+# raised, not an env/pkg-config lookup bug (confirmed: wayland-client.pc
+# built fine and was found correctly via PKG_CONFIG_LIBDIR, the reported
+# version itself was just genuinely below what's required). Wayland core
+# keeps strict protocol/ABI stability release to release (1.26 only adds
+# the new wl_pointer.warp event, nothing removed/changed) -- same
+# "minor bump is safe without rebuilding already-built consumers"
+# reasoning as the QT6_VER 6.11.2 bump above, so only phase_wayland's own
+# stamp needs clearing to pick this up, not mesa/qt-deps/kde's.
 LIBINPUT_VER      = "1.28.0"
 LIBEIS_VER        = "1.4.0"
 
@@ -4082,6 +4092,45 @@ def phase_kde(target):
         _mark_done(_profile, _xslt_hdr_stamp)
         log("Copied libxslt/ + libexslt/ headers into target rootfs", color=GREEN)
 
+    # kactivitymanagerd's src/utils/range.h (and Activities.cpp) #include
+    # <boost/range/adaptor/filtered.hpp> -- libboost-dev IS installed in
+    # the image (Dockerfile:74, Dockerfile.build:300, with an explicit
+    # anticipatory comment at Dockerfile.build:33 naming this exact
+    # package), but that's irrelevant here: Boost is header-only, so
+    # there's no .so to cross-link against and no find_package(Boost)
+    # CMake-cache lookup redirecting anything -- the ONLY include path
+    # _qt6_cross_env() puts on the compile line is -I{target}/usr/include
+    # (CXXFLAGS), and the container-native /usr/include/boost was never
+    # copied there, same gap as libical/libxslt/canberra above. Confirmed
+    # directly: the failing g++ invocation's -isystem/-I flags reference
+    # only {target}/usr/include and the Qt6/KF6 cross prefixes, nothing
+    # under the container's own /usr/include. Header-only (no ABI/.so
+    # surface at all for the parts kactivitymanagerd uses), so a straight
+    # copytree is the complete fix, not just a stopgap.
+    _boost_hdr_stamp = "kde-boost-header"
+    if not _phase_done(_profile, _boost_hdr_stamp):
+        _target_boost_include = os.path.join(target, "usr", "include", "boost")
+        if not os.path.isdir(_target_boost_include):
+            shutil.copytree("/usr/include/boost", _target_boost_include)
+        _mark_done(_profile, _boost_hdr_stamp)
+        log("Copied boost/ headers into target rootfs", color=GREEN)
+
+    # libksysguard's ksgrd_network_helper (Capture.cpp/Packet.cpp) needs
+    # pcap/pcap.h, and its systemstats SensorsFeatureSensor.cpp needs
+    # sensors/sensors.h -- same pattern again: libpcap.so*/libsensors.so*
+    # are already cross-built and present in the target (confirmed:
+    # usr/lib/{MULTIARCH_TRIPLET} and top-level symlinks for both), only
+    # the headers were never copied. Both apt-installed in the image
+    # (Dockerfile:199, libsensors-dev + libpcap-dev) for exactly this.
+    _pcap_sensors_hdr_stamp = "kde-pcap-sensors-header"
+    if not _phase_done(_profile, _pcap_sensors_hdr_stamp):
+        for _d in ("pcap", "sensors"):
+            _target_d = os.path.join(target, "usr", "include", _d)
+            if not os.path.isdir(_target_d):
+                shutil.copytree(f"/usr/include/{_d}", _target_d)
+        _mark_done(_profile, _pcap_sensors_hdr_stamp)
+        log("Copied pcap/ + sensors/ headers into target rootfs", color=GREEN)
+
     # knotifications' notifybyaudio.cpp needs canberra.h -- same pattern
     # again: libcanberra.so is already cross-built and present in the
     # target (both multiarch and top-level), only the header was never
@@ -4415,9 +4464,19 @@ def phase_kde(target):
     # that first (idempotent -- _kde_pkg skips it via its own stamp when
     # the kf6 loop below reaches it again).
     _kde_pkg("extra-cmake-modules", KF6_VER, KF6_URL, target, env)
-    _pwp_stamp = "plasma-wayland-protocols-1.22.0"
+    # Bumped 1.22.0 -> 1.23.0 (RC4/FNDE, 2026-10-19): libkscreen's kwayland
+    # backend (waylandoutputdevicemode.cpp) calls
+    # kde_output_device_mode_v2.release, a request plasma-wayland-protocols'
+    # own kde-output-device-v2.xml only adds at since="26" -- confirmed by
+    # downloading 1.23.0's real XML directly, that request is entirely
+    # absent from 1.22.0's copy (not a flags/env issue, wayland-scanner
+    # correctly generated a header from whatever protocol version it was
+    # given, that header just never had this symbol to give). Real version
+    # floor KDE 6.8's libkscreen raised, same bug class as the WAYLAND_VER
+    # bump above.
+    _pwp_stamp = "plasma-wayland-protocols-1.23.0"
     if not _phase_done(_profile, _pwp_stamp):
-        _pwp_ver = "1.22.0"
+        _pwp_ver = "1.23.0"
         _pwp_url = f"https://download.kde.org/stable/plasma-wayland-protocols/plasma-wayland-protocols-{_pwp_ver}.tar.xz"
         _pwp_tb  = os.path.join(sources(target), f"plasma-wayland-protocols-{_pwp_ver}.tar.xz")
         download(_pwp_url, _pwp_tb)
