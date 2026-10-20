@@ -23,7 +23,6 @@ reference:
   `/etc/default/grub`). Menu box position assumes the panel baked into
   `background.png`.
 
-Note on the family name: "Lesobinaska" is a near-phonetic match for the
-Russian word for "lesbian" (лесбиянка) — flagged to the user, who chose
-to keep it anyway with full knowledge of the collision. Not an oversight;
-don't "fix" it unprompted.
+Note on the family name: "Lesobinaska" started as wordplay. Any
+questions about the name's background should go to the maintainer
+directly rather than being inferred from this file.
