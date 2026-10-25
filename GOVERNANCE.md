@@ -21,6 +21,9 @@ only live in one person's head, they aren't rules, they're mood.
 - **Contributor.** Anyone submitting code, packages, documentation, or
   other project work. No tier of contribution, including Trusted
   Maintainer or Pseudo-Founder, requires identity disclosure (see §4).
+  See [`CONTRIBUTORS.md`](CONTRIBUTORS.md) for who currently holds each
+  role, and [`CREDITS.md`](CREDITS.md) for upstream projects and other
+  non-role acknowledgments this document doesn't cover.
 
 ## 2. Veto Authority
 

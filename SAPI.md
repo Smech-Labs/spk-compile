@@ -47,12 +47,17 @@ contract); this covers the API/service surface instead.
 
 ## 4. What's still a known gap (be honest about it, don't paper over it)
 
-- **PLM ("plasma-login-manager") is not built by any phase in the pipeline
-  today** — it's built out-of-band from a Fedora SRPM and dropped into the
-  target; `phase_plasma_configure` only configures it if it's already
-  present. A `plasma-login-manager` build phase (cmake+ECM, Fedora patches
-  reapplied for Debian conventions) is still a needed follow-up, tracked
-  separately from this document.
+- **PLM ("plasma-login-manager") is now built by a real phase** (as of the
+  RC4 cross-toolchain pivot — see `_kde_pkg("plasma-login-manager", ...)`
+  in the `plasma` list inside `phase_kde`, patches embedded in
+  `_patch_plasma_login_manager()`), closing a gap that previously meant a
+  freshly cross-compiled build root shipped with no display manager at
+  all (it used to be sourced out-of-band and dropped into the target by
+  hand — a step nothing in this pipeline did for the first genuinely
+  cross-compiled rootfs). `phase_plasma_configure` still only configures
+  PLM if its binary is present and falls back to SDDM otherwise — SDDM
+  itself is still never built by any phase here, tracked separately from
+  this document.
 - **spk itself is not built from source in this pipeline** — it's pulled in
   as a prebuilt binary release. Bringing spk toward APT-level feature
   parity (real dependency resolution, signed repo metadata, pinning/holds,

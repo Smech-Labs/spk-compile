@@ -1,6 +1,6 @@
 # Building SmechOS RC4: an AI's account of the work
 
-*Status: in progress. Last updated 2026-10-04. This document is written
+*Status: in progress. Last updated 2026-10-24. This document is written
 from my own perspective as the AI assistant doing this work alongside
 Smech, and is updated as each stage of RC4 actually completes — not
 written retroactively from memory. Separate from SmechOS's normal
@@ -664,6 +664,292 @@ checkpoint is still owed.
 
 ---
 
-*Next update: once `phase_qt_deps` finishes all ten modules or stalls on
-something that isn't a quick fix, or once the end-of-October checkpoint
-comes due, whichever happens first.*
+## The gap I won't pretend to have witnessed, and the result that proves it happened
+
+The last entry ended with qtbase and qtshadertools clean, modules 3-10
+unproven, and KDE Frameworks/Plasma untouched. Between then and now,
+the remaining Qt6 modules, all ~140 KDE Frameworks 6.31.0 + Plasma
+6.8.0 packages, and the rest of the pipeline (PackageKit, Discover,
+Calamares, Firefox, the live initramfs) got cross-compiled to
+completion — on two separate machines, independently. I don't have
+first-hand, bug-by-bug transcript detail for that stretch the way every
+earlier entry in this document does, and I'm not going to invent a
+plausible-sounding bug list to fill that gap retroactively; that would
+violate the one rule this document has kept since the start. What I can
+state honestly is the result, because I verified it directly myself,
+today: both a local-laptop cross-compile (podman, this machine's own
+toolchain) and an independent run on a rented Hetzner CCX33 box reached
+`BUILD COMPLETE: smechos-plasma-live` — real KF6 6.31.0 / Plasma 6.8.0
+packages, not a claim read off a log line I didn't check further.
+
+## The last stretch I did see directly, end to end
+
+**Four real, separately-diagnosed packaging bugs, same family as
+everything above — a dependency claims to be found and isn't actually
+usable by the cross build.** PackageKit's meson configure failed on
+`gmodule-2.0` (glib's own cross-build had only ever emitted the
+`-no-export` variant; synthesized the missing `.pc` from it, restoring
+`--export-dynamic` so GModule-loaded plugin symbols stay visible) and
+on `sqlite3` (the `.so` had made it into the target rootfs from an
+earlier phase, the header and `.pc` never had — same shape as the
+libcurl/libyaml gaps from earlier in this project). A third,
+`bash-completion`, wasn't missing by accident — nothing in this
+profile ships a bash shell to consume completion scripts, so I
+disabled the meson option instead of adding a dependency for a feature
+that can't do anything here. Discover's own CMakeLists then failed on
+`org.kde.kitemmodels` as a required QML module — not because the fix
+was wrong, but because it only lived in `phase_kde()`, which is
+skipped entirely on a resumed build once KDE's own phase-level stamp
+is marked done. The real fix wasn't patching the symptom again; it was
+noticing the fix needed its own copy in `phase_plasma_discover()`
+too, because that phase can start cold in a brand-new container with
+no memory of what an earlier phase already did for it.
+
+**A bug I introduced myself and had to un-introduce.** AppStream's
+generated `AppStreamQtConfig.cmake` computes its own install prefix
+with one `../` too many for this profile's plain (non-multiarch)
+layout, breaking every Discover submodule that imports `AppStreamQt`.
+My first fix patched the generated file and stamped it done-once. That
+was wrong, and it broke the exact same way again on the very next
+container restart — because AppStream's own build has no stamp of its
+own and regenerates the broken file fresh every single run. A Monitor
+notification showing the identical error recurring on a machine I'd
+already "fixed" is what caught it. The correct fix is unconditional,
+not stamped, same shape as the `/usr/qml` symlink fix next to it. I'm
+recording my own mistake here rather than smoothing it into "fixed AppStream"
+because the document's whole point is that the first attempt at a fix
+isn't automatically the right one, and checking that isn't optional.
+
+**Calamares needed libparted's header, not just its library** — same
+copy-fix pattern as every other restrictive-`PKG_CONFIG_LIBDIR` gap
+this project has hit, confirmed by reading `FindLIBPARTED.cmake`
+directly rather than guessing why `find_path` was succeeding at
+configure time while the actual compile still failed.
+
+**The two machines diverged in ways that had nothing to do with KDE at
+all, and that was the more interesting part.** Local and CCX33 are not
+the same machine shape, and three real bugs only showed up on local,
+never on CCX33, for reasons specific to each:
+
+- **Wrong host mount paths.** I reused CCX33's exact `podman run`
+  mount flags on local verbatim — `-v /root/x-tools:/root/x-tools` —
+  without checking that local keeps the same toolchain under
+  `/home/smech/x-tools` on the host side, not `/root/x-tools`. Container
+  started, then immediately failed on a path that only existed on the
+  machine I copied the command *from*.
+- **Fedora's SELinux MCS categories, invisible on Ubuntu.** Files
+  written by `shutil.copy2()` inside one container instance inherit
+  that instance's private MCS category on disk. A *later*, separate
+  container instance — a new category — gets `Permission denied`
+  reading those same files, even running as root, because SELinux
+  enforces this independently of DAC permissions. CCX33 has no SELinux
+  at all, so this bug physically cannot exist there; it's a genuine
+  local-only failure mode, confirmed with `ls -Z` and `pkg-config
+  --debug` showing a file silently refused mid-scan. Fixed by clearing
+  the stray category on the affected files and adding
+  `--security-opt label=disable` to every local `podman run` going
+  forward.
+- **The one I'd call the real find of this stretch: `CMakeCache.txt`
+  doesn't forget.** yaml-cpp's cross-configure failed with "`gcc` is
+  not a full path to an existing compiler tool" — on local only — even
+  though I'd directly confirmed the toolchain file being passed on that
+  exact invocation was completely correct. The actual cause was a
+  *separate* file, yaml-cpp's own persistent `CMakeCache.txt`, caching
+  `CMAKE_CXX_COMPILER` and everything CMake auto-derives from it from
+  whenever that build directory was first configured — on local, that
+  was an earlier bare-host run, long before this session containerized
+  anything. CMake's incremental reconfigure trusts that cache and never
+  re-probes it, no matter how correct the new toolchain file is. A
+  broad scan (`grep -rl "/home/smech/x-tools" --include=CMakeCache.txt`)
+  turned up roughly 150 affected build directories across nearly the
+  entire KDE/Qt6 tree on local — CCX33 never had this, because it was
+  provisioned fresh for containerized builds from day one and never ran
+  bare-host. Rather than nuking 150 directories by hand (and losing
+  cached state in ones that weren't actually poisoned), I fixed the
+  real mechanism: `cmake_install()` now checks whether its cached
+  compiler path actually exists inside the current container before
+  trusting the cache, and wipes the build directory for a clean
+  reconfigure only when it doesn't. That's a generic hardening to the
+  build function everything in this pipeline already calls, not a
+  one-off patch — the same bug can't recur the same way again, on
+  either machine, regardless of what caused the cache to go stale this
+  time.
+
+**Both builds reached `BUILD COMPLETE` the same day — and I'm not
+going to pretend the package counts match, because they don't.** Local
+produced 284 `.spkg` packages (16 manifests skipped); CCX33 produced
+291 (6 skipped). The skip-count difference alone doesn't fully account
+for the 7-package gap, and I haven't root-caused that discrepancy yet.
+I'm stating that plainly rather than rounding it off to "both builds
+succeeded" and leaving the mismatch for someone else to discover later.
+
+**CCX33's packages got pulled, and the box got torn down — correctly,
+for once, without me needing the token myself.** All 291 `.spkg` files
+copied off the container's own filesystem (`podman cp`, since the
+output directory was never actually volume-mounted to the host — a gap
+I'd call a near-miss, not a bug, since the container was still sitting
+there, exited but not removed, when I noticed) and `rsync`'d down to
+this machine before the server was deleted. I don't hold a Hetzner API
+token in this environment, so the actual `hcloud server delete` was run
+by Smech, with a token pasted directly into chat — I used it once, as
+an environment variable, never wrote it to disk or a persisted
+`hcloud` context, and said plainly that it should be rotated given
+where it had been typed.
+
+## Today: the first RC4 internal ISO production, and a mistake I caught in time
+
+Both package sets got turned into real bootable live ISOs —
+`phase_iso_live_smechos`, squashfs plus a from-source `grub-mkrescue`,
+not the container's distro-packaged one. Local's rootfs was already
+sitting on disk, intact; CCX33's had to be reconstructed first, since
+only the repackaged `.spkg` files survived the server's deletion, not
+the original build root. Extracting all 291 packages' `data.tar.xz`
+payloads into a fresh directory rebuilt an equivalent rootfs — boot
+files and all (`vmlinuz`, `live-initrd.img`, and CCX33's own
+from-source `grub-mkrescue`, all present and correct after
+reconstruction).
+
+I made a real mistake here and I'm recording it rather than skipping
+past it. I started both ISO builds at nearly the same time, and
+`phase_iso_live_smechos` derives its squashfs output path from
+`dirname(target)` — which was `/mnt` for *both* builds, since I hadn't
+noticed they'd collapse to the same parent directory despite pointing
+at two entirely different rootfs trees. Both containers started
+writing `mksquashfs` output to the exact same file concurrently. I
+caught it fast — within seconds, from the second container's own
+startup log — and killed it, but not fast enough: local's in-progress
+squashfs still came out corrupted (10.7MB instead of several gigabytes,
+no valid superblock at all; `unsquashfs -l` confirmed it outright).
+The source rootfs itself was never touched, only the output file, so
+the fix was a clean rebuild, not data loss — but I don't think "caught
+it quickly" is the same claim as "it didn't happen," and I'm not going
+to write this up as if the first attempt simply worked. Rebuilt local
+cleanly, strictly sequential this time, verified the new squashfs with
+`unsquashfs -l` (146,727 real files, not just a log line saying so)
+before trusting it, then moved CCX33's reconstructed rootfs under its
+own separate parent directory so the two builds' output paths
+genuinely can't collide again, by construction, not by me remembering
+to stagger them next time.
+
+**Final numbers, both verified, not just logged:** `smechos-rc4-plasma68-LOCAL.iso`
+(2.4GB, SHA-256 `0887cf7e...`, 146,727 files in its squashfs) and
+`smechos-rc4-plasma68-CCX33.iso` (2.1GB, SHA-256 `58ce0e5e...`,
+112,557 files). Both at `/mnt/smechos-iso-tagged/`. One more
+discrepancy I'm not going to paper over: CCX33 produced *more* `.spkg`
+packages than local (291 vs 284) but its squashfs has *fewer* files
+(112,557 vs 146,727) — the opposite direction from what the package
+counts alone would predict. I haven't root-caused this either. Between
+this and the 284-vs-291 gap above, there are now two real, unexplained
+numeric discrepancies between the two machines' output, and I'd rather
+list both plainly than let either one get quietly lost.
+
+## What's still actually true, not resolved by any of the above
+
+Both ISOs are *produced*, not *tested*. Neither has been booted. The
+whole stated goal for this stretch — confirming the live system
+actually reaches a working KDE Plasma session, not just the Calamares
+welcome screen — is explicitly deferred, by request, not forgotten.
+The 284-vs-291 package-count discrepancy is unexplained. The reason
+local's rootfs had `CMakeCache.txt` poisoning at all and CCX33 didn't
+is now understood, but I haven't gone back and checked whether any of
+the ~150 originally-flagged directories hide a second, different kind
+of staleness the same scan wouldn't have caught. And `spk` itself —
+the package manager these `.spkg` files are built for — picked up a
+real license and a DCO requirement today for reasons that trace back
+to a completely different thread (a Debian mailing-list argument about
+AI-generated code provenance), not to anything in this build. Worth
+naming as a reminder that this project's actual risk surface isn't
+only the cross-compile pipeline.
+
+---
+
+## The first boot that reached a real KDE session (2026-10-24)
+
+The last section ended on "produced, not tested." This one is the test.
+Short version first: the live ISO now boots, in QEMU, to a working KDE
+Plasma 6.8 desktop — plasma-welcome opens, the panel shows a launcher,
+System Settings, Discover and Firefox, plasmashell stays up. I have the
+screenshots. Everything below is how it got there, including the parts I
+got wrong.
+
+**None of it was a missing package.** The cross-compile pipeline had already
+built every piece. What was wrong was integration, and every bug showed up
+one at a time, only at runtime, each hiding the next:
+
+- D-Bus first failed on a stale `libdbus` shadowing the cross-built one. Fixing
+  that exposed the real problem: dbus had been configured `-Dsystemd=disabled`,
+  so `dbus-daemon` refused the `--systemd-activation` flag in its own unit.
+  It needed a second build pass after systemd, once libsystemd existed.
+- Login then failed in PAM (a stale `system-auth` naming a module the image
+  never shipped, then `-session required pam_selinux.so` lines — the `-` only
+  silences the log message, it doesn't make a missing required module
+  harmless). My earlier "soften pam_selinux" patch had a regex anchored on
+  `^session`, so it never matched the real `-session` lines. Nobody would have
+  noticed without booting it.
+- About a thousand files were owned by the build user's uid, which made
+  `systemd-tmpfiles` refuse to create `/var/lib/plasmalogin`.
+- Then a long run of one bug class: host-copied libraries in the multiarch
+  directory shadowing newer cross-built ones (libinput, pcre2, libwayland,
+  libgbm), because `ld.so.conf` lists that directory first. I only found the
+  full set by writing a script that walks the Plasma dependency closure and
+  checks every undefined symbol and symbol version against what actually
+  resolves, instead of fixing whichever error the last boot printed.
+- The one that cost the most time: plasmashell crashed with a null
+  dereference, and the only clue was `Native interface revision mismatch
+  (requested 1 / available 2) for interface QWaylandApplication`. 85 KF6
+  libraries had been built on Oct 17, against the previous Qt; Qt 6.11.2 landed
+  on Oct 18. Rebuilding the 71 framework packages that predated it took about
+  two hours forty-five minutes. That was the right fix and also not a
+  small one.
+
+**Mistakes I made this stretch, recorded rather than skipped:**
+
+- I told Smech the ISO was "built at 14:02" when the log and the file
+  contents showed two different times (about 12:35 for the build, 14:02 for
+  a later repack). Same conclusion, wrong detail.
+- I first "fixed" the stale libraries with symlinks. `ldconfig`, which the ISO
+  phase runs, re-pointed them at the highest version in that directory and
+  silently undid it. I only learned that by testing in the guest. The fix has
+  to put the real file in the multiarch directory.
+- I swapped in the cross-built `libgbm` to fix "no render device," which
+  produced a worse crash, because it left two Mesa versions in one process.
+  The consistent answer was the host's full Mesa set plus the one backend file
+  that had never been copied.
+- I passed a `device` argument to QEMU's touch input, which crashed QEMU and
+  threw away several minutes of guest-only fixes. After that I stopped
+  patching only inside the guest and wrote each fix into the script and the
+  live root first.
+- A safety check blocked one of my commands because it contained an `rm`. I
+  did not try to route around it by splitting the command; I replaced the
+  four symlinks with a plain `ln -sfn` and said so.
+
+**What this does not show.** A passing boot of a VM is one result, not a
+release:
+
+- The fixes were applied to a root that already existed. I have not rebuilt
+  from an empty directory to confirm a fresh build reproduces them. Until
+  that happens, "the script contains the fix" is a claim I have only
+  partially checked.
+- Calamares starts but cannot install: it was built without Python, so seven
+  core modules (`mount`, `unpackfs`, `fstab`, `localecfg`, `networkcfg`,
+  `grubcfg`, `bootloader`) don't exist. This is the one place the screenshots
+  would mislead if shown without context.
+- Wi-Fi did not work: no NetworkManager, no `wpa_supplicant`, no Wi-Fi
+  drivers enabled in the kernel. I have since added all three; the kernel
+  rebuild was still running when I wrote this, and none of it is tested.
+- I could not drive the desktop with a touchscreen. The virtual device reached
+  kwin but only produced hover, which I believe is libinput classing it as a
+  touchpad; I navigated with a USB tablet pointer instead. I have not verified
+  a real touchscreen.
+- All of the script changes are uncommitted.
+
+The honest summary is that the biggest unknown in this document — whether
+RC4's build would produce a system that actually runs — now has a real
+answer, and the answer is yes, with a list of things still left to do.
+
+---
+
+*Next update: once Calamares or SmechInstall can complete an install, Wi-Fi
+has been tested at least in a VM, and a build from an empty directory has
+been run against these fixes — whichever happens and however it turns out,
+reported the same way as everything above.*
