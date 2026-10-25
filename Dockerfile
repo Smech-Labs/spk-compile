@@ -35,6 +35,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libice-dev libsm-dev libxft-dev libxkbfile-dev \
     libcups2-dev libplymouth-dev sassc python3-cairo-dev \
     gsettings-desktop-schemas libgtk-3-dev xserver-xorg-input-wacom \
+    libwacom-dev \
     bc libyaml-dev libgirepository1.0-dev libstemmer-dev itstool xsltproc \
     libxmlb-dev valac bash-completion cpio grub-pc-bin grub-efi-amd64-bin \
     libsqlite3-dev \
@@ -140,6 +141,35 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libopencv-dev libzxing-dev && \
     rm -rf /var/lib/apt/lists/*
 
+# krdp's own WinPRTargets.cmake imports the winpr-makecert/winpr-hash CLI
+# tools as real executable targets (IMPORTED_LOCATION), not just headers/
+# libs -- libwinpr3-dev above doesn't ship them, they're a separate
+# package (winpr3-utils, confirmed via `dpkg -S /usr/bin/winpr-makecert3`).
+RUN apt-get update && apt-get install -y --no-install-recommends winpr3-utils && \
+    rm -rf /var/lib/apt/lists/*
+
+# spectacle (screenshot tool) unconditionally does
+# pkg_check_modules(TESSERACT REQUIRED IMPORTED_TARGET tesseract) -- new in
+# Plasma 6.8 (OCR text-extraction from screenshots), no feature flag, no
+# version floor. libtesseract-dev pulls libleptonica-dev transitively
+# (tesseract.pc Requires: lept).
+RUN apt-get update && apt-get install -y --no-install-recommends libtesseract-dev && \
+    rm -rf /var/lib/apt/lists/*
+
+# spectacle also links -larchive directly (OcrLanguageSelector downloads
+# and extracts tessdata language packs) -- confirmed via the real link
+# error (ld.bfd: cannot find -larchive) once the tesseract probe above
+# got past configure.
+RUN apt-get update && apt-get install -y --no-install-recommends libarchive-dev && \
+    rm -rf /var/lib/apt/lists/*
+
+# AppStream's own meson.build does dependency('appstream', native: true)
+# + find_program('appstreamcli') when cross-building (to run `ascli
+# news-to-metainfo` on its own NEWS file at build time) -- needs a NATIVE
+# (build-machine-arch) appstream, which this container has never had.
+RUN apt-get update && apt-get install -y --no-install-recommends appstream && \
+    rm -rf /var/lib/apt/lists/*
+
 # Mesa's meson build forces -Dglvnd=enabled, which needs libglvnd's dev
 # headers/pkgconfig files (not just its runtime lib, already pulled in
 # transitively) or meson setup fails at dependency resolution. The
@@ -235,6 +265,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends hwdata && \
 RUN apt-get update && apt-get install -y --no-install-recommends libepoxy-dev liblcms2-dev && \
     rm -rf /var/lib/apt/lists/*
 
+# xdg-desktop-portal-kde hard-requires both find_package(KPipeWire) (its
+# own set_package_properties TYPE REQUIRED) and a direct
+# pkg_check_modules(PipeWire REQUIRED ... libpipewire-0.3>=1.0.9) -- no
+# feature flag gates either, confirmed via its CMakeLists.txt. Was never
+# installed at all (not just "installed but not copied" -- confirmed via
+# `dpkg -l | grep pipewire` returning nothing in this container), which is
+# also why kpipewire/krdp further down the plasma list were previously
+# tracked as known-skip "needs libpipewire-0.3-dev" gaps -- this one apt
+# package unblocks xdg-desktop-portal-kde plus clears the way to actually
+# attempt kpipewire/krdp/spectacle's screen-recording feature too.
+RUN apt-get update && apt-get install -y --no-install-recommends libpipewire-0.3-dev && \
+    rm -rf /var/lib/apt/lists/*
+
 # phase_firmware() clones linux-firmware straight from git.kernel.org at a
 # pinned tag rather than installing the container's own Ubuntu-repackaged
 # linux-firmware .deb -- deliberate, see that phase's docstring. git is
@@ -246,6 +289,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends libepoxy-dev li
 # instead of spinning up a throwaway nested podman container for a
 # matching-ABI toolchain it already has.
 RUN echo "smechos-build" > /etc/smechos-build-image
+
+# NetworkManager + wpa_supplicant + iw: phase_networkmanager copies their
+# runtime (daemon, plugins, units, D-Bus/polkit config, shared libs) from this
+# ABI-matched container into the target, same "host runtime, documented"
+# convention as dbus-daemon and ldconfig. Kept as its own late layer so it
+# doesn't invalidate the large cached layers above.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        network-manager wpasupplicant iw wireless-regdb \
+    && rm -rf /var/lib/apt/lists/*
 
 # Build volumes — sources cache and output root are mounted at runtime
 VOLUME ["/mnt/smechos_build_root", "/mnt/spk-compile-sources"]
