@@ -223,9 +223,15 @@ APPSTREAM_VER     = "1.0.4"
 PACKAGEKIT_VER    = "1.3.0"
 PACKAGEKITQT_VER  = "1.1.4"
 SYSTEMD_VER    = "256.7"
-CALAMARES_VER  = "3.3.10"
-CALAMARES_GIT_URL = "https://github.com/Smech-Labs/calamares.git"
-CALAMARES_GIT_REF = "smechos-main"
+CALAMARES_VER  = "3.3.14"
+CALAMARES_GIT_URL = os.environ.get("CALAMARES_GIT_URL", "https://github.com/Smech-Labs/calamares.git")
+CALAMARES_GIT_REF = os.environ.get("CALAMARES_GIT_REF", "smechos-main")
+# CPython cross-built for the target by phase_python, so Calamares can be built
+# with WITH_PYTHON=ON (its mount/unpackfs/fstab/localecfg/... job modules are
+# `interface: python` upstream). major.minor MUST match the build container's
+# python3.12 (--with-build-python requires it); the patch level may differ.
+PYTHON_VER = "3.12.12"
+PYTHON_URL = f"https://www.python.org/ftp/python/{PYTHON_VER}/Python-{PYTHON_VER}.tar.xz"
 BUSYBOX_VER    = "1.36.1"
 # Pinned upstream release tag at git.kernel.org/.../linux-firmware.git --
 # NOT the Ubuntu-repackaged linux-firmware .deb. See phase_firmware().
@@ -1551,6 +1557,7 @@ def phase_write_etc(target):
             "systemd-oom:x:102:102:systemd Userspace OOM Killer:/:/sbin/nologin\n"
             "systemd-resolve:x:103:103:systemd Resolver:/:/sbin/nologin\n"
             "systemd-timesync:x:105:105:systemd Time Synchronization:/:/sbin/nologin\n"
+            "polkitd:x:106:106:User for polkitd:/:/sbin/nologin\n"
         ),
         # render group (GID 104, matching Debian/Ubuntu's udev/systemd
         # convention): the shipped 60-drm.rules udev rule sets
@@ -1565,7 +1572,7 @@ def phase_write_etc(target):
             "root:x:0:\nwheel:x:10:smech\nvideo:x:14:smech\n"
             "audio:x:29:smech\nrender:x:104:smech\n"
             "messagebus:x:100:\nsystemd-network:x:101:\nsystemd-oom:x:102:\n"
-            "systemd-resolve:x:103:\nsystemd-timesync:x:105:\n"
+            "systemd-resolve:x:103:\nsystemd-timesync:x:105:\npolkitd:x:106:\n"
             "smech:x:1000:\nsddm:x:999:\n"
         ),
         "shadow":      "root:!:19900:0:99999:7:::\nsmech:!:19900:0:99999:7:::\n",
@@ -2917,6 +2924,25 @@ def phase_dbus_systemd(target):
                               "-Dmodular_tests=disabled", "-Dinstalled_tests=false",
                               f"-Dlibdir=lib/{MULTIARCH_TRIPLET}"],
                   env=env, build_dir=bd, cross_file=_meson_cross_file())
+    # dbus' install step chowns the setuid launch helper to the *build
+    # container's* "messagebus" gid (101 there, 100 in the target's
+    # /etc/group) and leaves it mode 4110. The system bus then can't exec it:
+    # every bus activation fails with "Failed to execute program <service>:
+    # Permission denied". Found 2026-10-26 when Calamares' kpmcore helper
+    # (org.kde.kpmcore.helperinterface) never started and the installer saw
+    # "no partitions to install on". Reassign to the target's messagebus gid.
+    _helper = os.path.join(target, "usr", "libexec", "dbus-daemon-launch-helper")
+    if os.path.exists(_helper):
+        _mb_gid = None
+        with open(os.path.join(target, "etc", "group")) as _gf:
+            for _line in _gf:
+                _parts = _line.split(":")
+                if _parts[0] == "messagebus":
+                    _mb_gid = int(_parts[2])
+        if _mb_gid is None:
+            err("dbus-systemd: no 'messagebus' group in target /etc/group")
+        os.chown(_helper, 0, _mb_gid)
+        os.chmod(_helper, 0o4750)
     _record_component_manifest(target, "dbus-systemd", target, before_snapshot)
     log("dbus-systemd: dbus rebuilt with systemd support", color=GREEN)
 
@@ -3031,6 +3057,146 @@ def phase_networkmanager(target):
             f.write("g netdev -\n")
     _record_component_manifest(target, "networkmanager", target, before_snapshot)
     log("networkmanager: installed and enabled.", color=GREEN)
+
+def phase_polkit(target):
+    """Cross-build duktape (polkit's JS rules engine) and polkit itself.
+
+    The image had libpolkit-gobject/-agent and polkit-qt, but no polkitd:
+    nothing could answer org.freedesktop.PolicyKit1. Found 2026-10-26 when
+    the Calamares partition module hung forever -- kpmcore's D-Bus helper
+    authorizes every caller through polkit and the call never returned, so
+    the installer saw no disks. Also what NetworkManager's auth-polkit=false
+    workaround, pkexec (the shipped calamares.desktop uses it) and every
+    KAuth helper in Plasma are waiting for.
+    """
+    log_phase("polkit", "Cross-build duktape + polkit")
+    before_snapshot = _snapshot_tree(target)
+    src    = sources(target)
+    prefix = f"{target}/usr"
+    env    = _cross_deps_env(target)
+
+    # --- duktape: one C file, no build system worth using. ---
+    dv = "2.7.0"
+    dk_tar = os.path.join(src, f"duktape-{dv}.tar.xz")
+    download(f"https://duktape.org/duktape-{dv}.tar.xz", dk_tar)
+    dk_src = os.path.join(BUILD_TMP, "duktape-src")
+    shutil.rmtree(dk_src, ignore_errors=True)
+    extract(dk_tar, dk_src)
+    soname = "libduktape.so.207"
+    realname = f"{soname}.20700"
+    run([f"{CROSS_TRIPLET}-gcc", "-O2", "-fPIC", "-shared", "-DDUK_USE_FASTINT",
+         f"-Wl,-soname,{soname}", "-o", os.path.join(dk_src, realname),
+         os.path.join(dk_src, "src", "duktape.c"), "-lm"], env=env)
+    libdir = os.path.join(prefix, "lib")
+    incdir = os.path.join(prefix, "include")
+    pcdir  = os.path.join(libdir, "pkgconfig")
+    for d in (libdir, incdir, pcdir):
+        ensure(d)
+    shutil.copy2(os.path.join(dk_src, realname), os.path.join(libdir, realname))
+    for ln, tgt in ((soname, realname), ("libduktape.so", soname)):
+        link = os.path.join(libdir, ln)
+        if os.path.lexists(link):
+            os.remove(link)
+        os.symlink(tgt, link)
+    for h in ("duktape.h", "duk_config.h"):
+        shutil.copy2(os.path.join(dk_src, "src", h), os.path.join(incdir, h))
+    with open(os.path.join(pcdir, "duktape.pc"), "w") as f:
+        f.write(textwrap.dedent(f"""\
+            prefix=/usr
+            libdir=${{prefix}}/lib
+            includedir=${{prefix}}/include
+
+            Name: duktape
+            Description: Embeddable Javascript engine
+            Version: {dv}
+            Libs: -L${{libdir}} -lduktape
+            Libs.private: -lm
+            Cflags: -I${{includedir}}
+        """))
+    log("polkit: duktape installed", color=GREEN)
+
+    # --- polkit ---
+    # polkit's meson.build resolves glib-genmarshal / gdbus-codegen / glib-mkenums
+    # through glib-2.0.pc / gio-2.0.pc variables, which point at {target}/usr/bin
+    # (same situation as AppStream's glib tools in phase_kde). They are
+    # architecture-independent codegen scripts run on THIS container, so stage
+    # the host copies for the build and remove the ones added here afterwards.
+    _staged_tools = []
+    for _tool in ("glib-genmarshal", "gdbus-codegen", "glib-mkenums",
+                  "glib-compile-resources", "glib-compile-schemas"):
+        _src_tool = f"/usr/bin/{_tool}"
+        _dst_tool = os.path.join(prefix, "bin", _tool)
+        if os.path.isfile(_src_tool) and not os.path.lexists(_dst_tool):
+            ensure(os.path.dirname(_dst_tool))
+            shutil.copy2(_src_tool, _dst_tool)
+            os.chmod(_dst_tool, 0o755)
+            _staged_tools.append(_dst_tool)
+    pv = "126"
+    pk_tar = os.path.join(src, f"polkit-{pv}.tar.gz")
+    download(f"https://github.com/polkit-org/polkit/archive/refs/tags/{pv}.tar.gz", pk_tar)
+    pk_src = os.path.join(BUILD_TMP, "polkit-src")
+    pk_bd  = os.path.join(BUILD_TMP, "polkit-build")
+    shutil.rmtree(pk_src, ignore_errors=True)
+    shutil.rmtree(pk_bd, ignore_errors=True)
+    extract(pk_tar, pk_src)
+    meson_install(pk_src, prefix,
+                  extra_args=["-Dsession_tracking=logind", "-Dauthfw=pam",
+                              "-Dpolkitd_user=polkitd",
+                              "-Dintrospection=false", "-Dgtk_doc=false",
+                              "-Dman=false", "-Dexamples=false", "-Dtests=false",
+                              "-Dsystemdsystemunitdir=/usr/lib/systemd/system",
+                              "-Dlibdir=lib"],
+                  env=env, build_dir=pk_bd, cross_file=_meson_cross_file(),
+                  pkg_name="polkit", pkg_version=pv)
+    for _t in _staged_tools:
+        os.remove(_t)
+
+    # The polkitd account, and the rules directories (root:polkitd 0750, as
+    # polkit's own meson_post_install.py sets them).
+    pk_uid = pk_gid = 106
+    for fname, line in (("passwd", f"polkitd:x:{pk_uid}:{pk_gid}:User for polkitd:/:/sbin/nologin\n"),
+                        ("group",  f"polkitd:x:{pk_gid}:\n")):
+        fpath = os.path.join(target, "etc", fname)
+        with open(fpath) as f:
+            have = f.read()
+        if not any(l.startswith("polkitd:") for l in have.splitlines()):
+            with open(fpath, "a") as f:
+                f.write(line)
+    for rel in ("etc/polkit-1/rules.d", "usr/share/polkit-1/rules.d"):
+        d = os.path.join(target, rel)
+        ensure(d)
+        os.chown(d, 0, pk_gid)
+        os.chmod(d, 0o750)
+    for rel in ("usr/bin/pkexec", "usr/lib/polkit-1/polkit-agent-helper-1"):
+        f = os.path.join(target, rel)
+        if os.path.exists(f):
+            os.chown(f, 0, 0)
+            os.chmod(f, 0o4755)
+
+    # polkit does not auto-authorize a root process that has no login session:
+    # the Calamares installer (a root service) asks for kpmcore's helper and
+    # polkit waits forever for an authentication agent that can't answer for
+    # it (observed 2026-10-26: partition module stuck "Waiting for 1 module"
+    # with polkitd up). Root is already fully privileged, so authorize it.
+    _rules = os.path.join(target, "usr", "share", "polkit-1", "rules.d")
+    ensure(_rules)
+    with open(os.path.join(_rules, "49-smechos-root.rules"), "w") as f:
+        f.write('polkit.addRule(function(action, subject) {\n'
+                '    if (subject.user == "root")\n'
+                '        return polkit.Result.YES;\n'
+                '});\n')
+    os.chmod(os.path.join(_rules, "49-smechos-root.rules"), 0o644)
+
+    # PAM service polkit-agent-helper-1 authenticates non-root users through.
+    pam = os.path.join(target, "etc", "pam.d", "polkit-1")
+    ensure(os.path.dirname(pam))
+    with open(pam, "w") as f:
+        f.write("auth     required pam_unix.so\n"
+                "account  required pam_unix.so\n"
+                "password required pam_unix.so\n"
+                "session  required pam_unix.so\n")
+    _record_component_manifest(target, "polkit", target, before_snapshot, pkg_version=pv)
+    log(f"polkit: {pv} installed", color=GREEN)
 
 def phase_mesa(target):
     log_phase("mesa", f"Compile Mesa {MESA_VER}")
@@ -8060,6 +8226,55 @@ def phase_bundle_packages(target):
     log(f"All packages written to {out}", color=GREEN)
     log("Upload these to the GitHub Release and set RELEASE_BASE_URL in spk.", color=YELLOW)
 
+# Development-only files: headers, static libs, libtool archives, pkg-config /
+# CMake / qmake / aclocal / GObject-introspection / Vala metadata, the CPython
+# config dir, and the unversioned `libfoo.so -> libfoo.so.N` link that only the
+# linker uses. They are needed to BUILD against a component, never to run it,
+# so the live image and the runtime .spkg packages leave them out and the
+# `<name>-dev` packages carry them. (SMECH_KEEP_DEV=1 keeps them in the image.)
+_DEV_DIR_NAMES = {"pkgconfig", "cmake", "mkspecs", "aclocal", "gir-1.0", "vala"}
+
+def _is_dev_rel(rel, target, is_dir=False):
+    parts = rel.strip("/").split("/")
+    if parts[:2] == ["usr", "include"] or parts[:3] == ["usr", "local", "include"]:
+        return True
+    if parts[:3] == ["usr", "share", "ECM"]:
+        return True
+    names = parts if is_dir else parts[:-1]
+    if parts[0] == "usr" and any(n in _DEV_DIR_NAMES for n in names):
+        return True
+    if any(n.startswith("config-3") for n in names) and any(n.startswith("python3") for n in names):
+        return True
+    if is_dir:
+        return False
+    name = parts[-1]
+    if name.endswith((".a", ".la")):
+        return True
+    p = os.path.join(target, rel)
+    if name.endswith(".so") and os.path.islink(p):
+        return os.path.basename(os.readlink(p)).startswith(name + ".")
+    return False
+
+def _dev_exclusions(target):
+    """Absolute paths for mksquashfs -ef: whole dev directories where possible
+    (cheap), individual dev files elsewhere."""
+    out = []
+    for dirpath, dirnames, filenames in os.walk(target):
+        rel_dir = os.path.relpath(dirpath, target)
+        keep = []
+        for d in sorted(dirnames):
+            rel = d if rel_dir == "." else f"{rel_dir}/{d}"
+            if _is_dev_rel(rel, target, is_dir=True) and not os.path.islink(os.path.join(dirpath, d)):
+                out.append(os.path.join(dirpath, d))
+            else:
+                keep.append(d)
+        dirnames[:] = keep
+        for fn in sorted(filenames):
+            rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+            if _is_dev_rel(rel, target):
+                out.append(os.path.join(dirpath, fn))
+    return out
+
 def phase_bundle_spkg_packages(target):
     """Emit one real .spkg (control.tar.xz + data.tar.xz, the format
     Smech-Labs/spk v2.2.0+ understands) per component recorded by
@@ -8177,25 +8392,17 @@ def phase_bundle_spkg_packages(target):
     log(f"spkg dependency graph: {sum(len(v) for v in _spkg_deps.values())} edge(s), "
         f"{_dropped} dropped to avoid cycles.", color=GREEN)
 
-    for fname in sorted(os.listdir(manifest_dir)):
-        if not fname.endswith(".filelist"):
-            continue
-        pkg_name = fname[: -len(".filelist")]
-        if _spkg_only and pkg_name not in _spkg_only:
-            continue
-        with open(os.path.join(manifest_dir, fname)) as f:
-            lines = f.read().splitlines()
-        if not lines or not lines[0].startswith("version:"):
-            log(f"Skipping {pkg_name}: manifest missing version header", color=YELLOW)
-            skipped += 1
-            continue
-        version = lines[0].split(":", 1)[1].strip()
-        files = [l for l in lines[1:] if l]
-        if not files:
-            log(f"Skipping {pkg_name}: manifest recorded zero files", color=YELLOW)
-            skipped += 1
-            continue
+    # Development files go to a SEPARATE repo dir (own index.txt/index.meta), so
+    # `spk create-live-image` -- which installs whatever the main index lists --
+    # never pulls them into the live image. Each -dev package depends on its
+    # runtime package; a headers-only component has only the -dev package.
+    out_dev = out + "-dev"
+    ensure(out_dev)
+    dev_entries = []
+    dev_meta = {}
+    import hashlib
 
+    def _emit_spkg(pkg_name, version, files, dest, _dep_str, desc):
         stage = os.path.join(BUILD_TMP, f"spkg-stage-{pkg_name}")
         shutil.rmtree(stage, ignore_errors=True)
         control_dir = os.path.join(stage, "control")
@@ -8222,7 +8429,6 @@ def phase_bundle_spkg_packages(target):
 
         # Control metadata is written after the payload so it can carry the
         # installed size; sha256sums covers every regular payload file.
-        import hashlib
         _size = 0
         _sums = []
         for _root, _dirs, _fnames in os.walk(payload_dir):
@@ -8245,26 +8451,58 @@ def phase_bundle_spkg_packages(target):
             f.write("maintainer: Smech Labs <smech@smech.xyz>\n")
             f.write(f"installed-size: {(_size + 1023) // 1024}\n")
             f.write("homepage: https://smech.xyz\n")
-            # Versioned (>= the provider's version in this build) so spk's
-            # solver can refuse a mismatched mix; older spk strips the "(...)".
-            _dep_str = ", ".join(f"{d} (>= {_versions.get(d, '0')})"
-                                 for d in sorted(_spkg_deps.get(pkg_name, ())))
             f.write(f"depends: {_dep_str}\n")
-            f.write(f"description: SmechOS component: {pkg_name}\n")
-        meta_stanzas[pkg_name] = (f"name: {pkg_name}\nversion: {version}\n"
-                                  f"depends: {_dep_str}\nprovides: \nconflicts: \n")
-
+            f.write(f"description: {desc}\n")
         run(["tar", "-cJf", os.path.join(stage, "control.tar.xz"), "-C", control_dir, "."])
         run(["tar", "-cJf", os.path.join(stage, "data.tar.xz"), "-C", payload_dir, "."])
-        spkg_path = os.path.join(out, f"{pkg_name}.spkg")
+        spkg_path = os.path.join(dest, f"{pkg_name}.spkg")
         run(["tar", "-cf", spkg_path, "-C", stage, "control.tar.xz", "data.tar.xz"])
         shutil.rmtree(stage, ignore_errors=True)
 
         size_kb = os.path.getsize(spkg_path) / 1024
         log(f"  {pkg_name}.spkg  {version}  {size_kb:.0f} KB  ({len(files)} files)",
             color=GREEN)
-        count += 1
-        index_entries.append((pkg_name, version))
+
+    for fname in sorted(os.listdir(manifest_dir)):
+        if not fname.endswith(".filelist"):
+            continue
+        pkg_name = fname[: -len(".filelist")]
+        if _spkg_only and pkg_name not in _spkg_only and f"{pkg_name}-dev" not in _spkg_only:
+            continue
+        with open(os.path.join(manifest_dir, fname)) as f:
+            lines = f.read().splitlines()
+        if not lines or not lines[0].startswith("version:"):
+            log(f"Skipping {pkg_name}: manifest missing version header", color=YELLOW)
+            skipped += 1
+            continue
+        version = lines[0].split(":", 1)[1].strip()
+        files = [l for l in lines[1:] if l]
+        if not files:
+            log(f"Skipping {pkg_name}: manifest recorded zero files", color=YELLOW)
+            skipped += 1
+            continue
+
+        _rt = [f for f in files if not _is_dev_rel(f, target)]
+        _dv = [f for f in files if _is_dev_rel(f, target)]
+        # Versioned (>= the provider's version in this build) so spk's
+        # solver can refuse a mismatched mix; older spk strips the "(...)".
+        _dep_str = ", ".join(f"{d} (>= {_versions.get(d, '0')})"
+                             for d in sorted(_spkg_deps.get(pkg_name, ())))
+        if _rt and (not _spkg_only or pkg_name in _spkg_only):
+            _emit_spkg(pkg_name, version, _rt, out, _dep_str,
+                       f"SmechOS component: {pkg_name}")
+            meta_stanzas[pkg_name] = (f"name: {pkg_name}\nversion: {version}\n"
+                                      f"depends: {_dep_str}\nprovides: \nconflicts: \n")
+            count += 1
+            index_entries.append((pkg_name, version))
+        if _dv and (not _spkg_only or pkg_name in _spkg_only or f"{pkg_name}-dev" in _spkg_only):
+            _dev_dep = f"{pkg_name} (>= {version})" if _rt else ""
+            _emit_spkg(f"{pkg_name}-dev", version, _dv, out_dev, _dev_dep,
+                       f"Development files for {pkg_name} (headers, static libs, pkg-config/CMake metadata)")
+            dev_meta[f"{pkg_name}-dev"] = (f"name: {pkg_name}-dev\nversion: {version}\n"
+                                           f"depends: {_dev_dep}\nprovides: \nconflicts: \n")
+            count += 1
+            dev_entries.append((f"{pkg_name}-dev", version))
 
     # Package discovery didn't exist at all before this: spk could only
     # ever fetch a name it was already told to look for (hardcoded into
@@ -8301,6 +8539,31 @@ def phase_bundle_spkg_packages(target):
     with open(meta_path, "w") as f:
         f.write("\n".join(meta_stanzas[n] for n in sorted(meta_stanzas)))
     log(f"Wrote index.meta ({len(meta_stanzas)} stanzas) to {out}.", color=GREEN)
+
+    # Same index files for the -dev repo (merged on filtered runs, like above).
+    _di = os.path.join(out_dev, "index.txt")
+    _dm = os.path.join(out_dev, "index.meta")
+    if _spkg_only and os.path.exists(_di):
+        _merged = {}
+        with open(_di) as f:
+            for line in f.read().splitlines():
+                parts = line.split(None, 1)
+                if len(parts) == 2:
+                    _merged[parts[0]] = parts[1]
+        _merged.update(dict(dev_entries))
+        dev_entries = list(_merged.items())
+    with open(_di, "w") as f:
+        for name, version in sorted(dev_entries):
+            f.write(f"{name} {version}\n")
+    if _spkg_only and os.path.exists(_dm):
+        with open(_dm) as f:
+            for stanza in f.read().split("\n\n"):
+                m = re.search(r"^name: (.+)$", stanza, re.M)
+                if m and m.group(1) not in dev_meta:
+                    dev_meta[m.group(1)] = stanza.strip("\n") + "\n"
+    with open(_dm, "w") as f:
+        f.write("\n".join(dev_meta[n] for n in sorted(dev_meta)))
+    log(f"Wrote {len(dev_entries)} -dev package(s) + index to {out_dev}.", color=GREEN)
 
     log(f"{count} .spkg packages written to {out} ({skipped} manifest(s) skipped).",
         color=GREEN)
@@ -9748,6 +10011,109 @@ def phase_locale(target):
             run(["sudo", "podman", "stop", "-t", "0", cid])
     log("en_US.UTF-8 locale installed.", color=GREEN)
 
+def phase_python(target):
+    """Cross-build CPython (PYTHON_VER) for the target, with the RC4 cross-toolchain.
+
+    Why this exists: Calamares' stock job modules (mount, unpackfs, fstab,
+    localecfg, grubcfg, bootloader, networkcfg, ...) are `interface: python`
+    upstream, so a Calamares built with WITH_PYTHON=OFF shows its UI but
+    cannot install anything. phase_calamares now builds with WITH_PYTHON=ON
+    against the Python installed here.
+
+    Cross-build shape: --build differs from --host so configure enters real
+    cross mode; a same-major.minor build python (the container's python3.12)
+    does the freezing/regen steps (--with-build-python); no target binary is
+    ever run during the build. Only what Calamares' modules need is built
+    (stdlib + whatever optional extension modules the target's installed
+    -dev headers allow); ensurepip/pip are deliberately not installed.
+    """
+    log_phase("python", f"Cross-build CPython {PYTHON_VER} (cross: {CROSS_TRIPLET})")
+    before_snapshot = _snapshot_tree(target)
+    prefix = f"{target}/usr"
+    env    = _cross_deps_env(target)
+    mm     = PYTHON_VER.rsplit(".", 1)[0]           # "3.12"
+
+    build_py = shutil.which(f"python{mm}")
+    if not build_py:
+        err(f"phase_python: no python{mm} in the build container (needed for "
+            f"--with-build-python; must match PYTHON_VER's major.minor)")
+    _bp_ver = subprocess.check_output(
+        [build_py, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+        text=True).strip()
+    if _bp_ver != mm:
+        err(f"phase_python: build python is {_bp_ver}, need {mm}")
+
+    tb = os.path.join(sources(target), os.path.basename(PYTHON_URL))
+    download(PYTHON_URL, tb)
+    bd = os.path.join(BUILD_TMP, "python-cross")
+    shutil.rmtree(bd, ignore_errors=True)
+    extract(tb, bd)
+
+    # Answers for the checks configure cannot run when cross-compiling.
+    site = os.path.join(BUILD_TMP, "python-cross.config.site")
+    with open(site, "w") as f:
+        f.write("ac_cv_file__dev_ptmx=yes\n"
+                "ac_cv_file__dev_ptc=no\n"
+                "ac_cv_buggy_getaddrinfo=no\n")
+    env["CONFIG_SITE"] = site
+
+    # The base rootfs carries leftover Debian libpython3.12 files (symlinks in
+    # /usr/lib pointing into the multiarch dir, plus the multiarch copies).
+    # The multiarch dir wins in ld.so.conf order, so a stale 3.12.x there would
+    # shadow the one built here (same soname, mismatched stdlib). Remove them
+    # and the half-populated /usr/lib/python{mm} before installing our own.
+    for _stale in (glob.glob(f"{prefix}/lib/libpython3*") +
+                   glob.glob(f"{prefix}/lib/x86_64-linux-gnu/libpython3*")):
+        if os.path.islink(_stale) or os.path.isfile(_stale):
+            os.remove(_stale)
+        elif os.path.isdir(_stale):
+            shutil.rmtree(_stale)
+    shutil.rmtree(f"{prefix}/lib/python{mm}", ignore_errors=True)
+
+    run(["./configure", "--prefix=/usr", "--libdir=/usr/lib",
+         f"--host={CROSS_TRIPLET}", "--build=x86_64-pc-linux-gnu",
+         f"--with-build-python={build_py}",
+         "--enable-shared", "--without-ensurepip", "--with-system-expat",
+         f"--with-openssl={prefix}"],
+        cwd=bd, env=env)
+    run(["make", f"-j{nproc()}"], cwd=bd, env=env)
+    run(["make", "install", f"DESTDIR={target}"], cwd=bd, env=env)
+
+    # Install trims: test suites, IDLE/Tk/turtle demos, 2to3 -- none of it is
+    # used by the installer, and the live ISO is size-conscious.
+    pyroot = f"{prefix}/lib/python{mm}"
+    for _junk in ("test", "idlelib", "tkinter", "turtledemo", "lib2to3"):
+        shutil.rmtree(os.path.join(pyroot, _junk), ignore_errors=True)
+    for _t in glob.glob(f"{pyroot}/**/test", recursive=True) + \
+              glob.glob(f"{pyroot}/**/tests", recursive=True):
+        shutil.rmtree(_t, ignore_errors=True)
+    for _so in glob.glob(f"{pyroot}/lib-dynload/_test*.so") + \
+               glob.glob(f"{pyroot}/lib-dynload/xxlimited*.so"):
+        os.remove(_so)
+
+    # Hard-fail if the modules the job modules (subprocess/os/shutil/json/
+    # gettext/re/...) really depend on were not built.
+    _need = ("_posixsubprocess", "select", "_struct", "math", "_json",
+             "_socket", "zlib", "binascii", "_datetime")
+    _missing = [m for m in _need
+                if not glob.glob(f"{pyroot}/lib-dynload/{m}.*.so")]
+    if _missing:
+        err(f"phase_python: required extension modules not built: {_missing}")
+
+    # Smoke test: run the cross-built interpreter through the same explicit
+    # loader/sysroot wrapper the Meson/CMake cross files use (never a bare
+    # execve of a CROSS_TRIPLET binary), against the target's own stdlib.
+    _tenv = dict(os.environ)
+    _tenv["PYTHONHOME"] = prefix
+    _tenv["LD_LIBRARY_PATH"] = f"{prefix}/lib"
+    run([_cross_exe_wrapper(), f"{prefix}/bin/python{mm}", "-c",
+         "import sys, os, re, json, gettext, shutil, subprocess, tempfile; "
+         "print('cross-built python OK', sys.version)"],
+        env=_tenv)
+
+    _record_component_manifest(target, "python", target, before_snapshot,
+                               pkg_version=PYTHON_VER)
+
 def phase_calamares(target):
     """Build Calamares graphical installer and its deps (yaml-cpp, kpmcore)."""
     log_phase("calamares", f"Build Calamares {CALAMARES_VER} graphical installer (cross: {CROSS_TRIPLET})")
@@ -9818,7 +10184,7 @@ def phase_calamares(target):
         pkg_name="kpmcore", pkg_version=kpm_ver, cross=True)
 
     # Calamares -- built from the Smech-Labs fork (smechos-main, based on
-    # upstream v3.3.10) instead of the upstream release tarball, so
+    # upstream v3.3.14, the newest release) instead of the upstream release tarball, so
     # SmechOS-specific job modules/frontends land here once added.
     bd = os.path.join(BUILD_TMP, "calamares")
     if os.path.isdir(os.path.join(bd, ".git")):
@@ -9831,15 +10197,25 @@ def phase_calamares(target):
              CALAMARES_GIT_URL, bd])
     cmake_install(bd, prefix,
         extra_args=[f"-DCMAKE_PREFIX_PATH={prefix}",
-                    # WITH_PYTHON=ON pulls in the HOST container's
-                    # /usr/include/python3.12 (no target-arch Python is
-                    # cross-built here), whose pyconfig.h can't find its
-                    # own multiarch stub under this cross toolchain --
-                    # fails calamares' python/Api.cpp + python/PythonJob.cpp,
-                    # so the libcalamares.so link (and install) never
-                    # happens. None of settings.conf's job modules are
-                    # Python-based, so disable it for the cross build.
-                    "-DWITH_PYTHON=OFF", "-DWITH_QT6=ON",
+                    # WITH_PYTHON=ON against the target-arch CPython that
+                    # phase_python cross-builds into {target}/usr. An earlier
+                    # version of this phase had WITH_PYTHON=OFF, because with
+                    # no target Python CMake picked up the HOST container's
+                    # /usr/include/python3.12, whose pyconfig.h can't find its
+                    # multiarch stub under this cross toolchain (breaking
+                    # python/Api.cpp + PythonJob.cpp, so libcalamares.so never
+                    # linked). That "fix" was wrong in a second way: the stock
+                    # mount/unpackfs/fstab/localecfg/... job modules ARE
+                    # `interface: python` upstream, so the installer UI
+                    # started but could not actually install anything.
+                    # Python_EXECUTABLE stays the host interpreter (only used
+                    # by build-time helper scripts); headers/library are the
+                    # target's. pybind11 is bundled, so no Boost.Python.
+                    "-DWITH_PYTHON=ON", "-DWITH_PYBIND11=ON",
+                    f"-DPython_EXECUTABLE={shutil.which('python3.12') or '/usr/bin/python3'}",
+                    f"-DPython_INCLUDE_DIR={prefix}/include/python{PYTHON_VER.rsplit('.', 1)[0]}",
+                    f"-DPython_LIBRARY={prefix}/lib/libpython{PYTHON_VER.rsplit('.', 1)[0]}.so",
+                    "-DWITH_QT6=ON",
                     "-DBUILD_TESTING=OFF", "-DINSTALL_CONFIG=ON"],
         env=env, build_dir=os.path.join(BUILD_TMP, "calamares-build"),
         pkg_name="calamares", pkg_version=CALAMARES_VER, cross=True)
@@ -10171,17 +10547,60 @@ SLIDE_PLACEHOLDER
     # in sight. Standard live-CD pattern: an XDG autostart entry that
     # unconditionally runs every Plasma session, gated by a plain
     # /proc/cmdline grep so it's a no-op on the regular "Live" entries.
+    #
+    # Boot test of Calamares 3.3.14 (2026-10-26): the autostart ran it as
+    # the live user, and Calamares' welcome page then reported "not running
+    # with administrator rights" and "no partitions to install on" (it can't
+    # enumerate disks unprivileged). The image has no polkit/pkexec/sudo
+    # (the shipped calamares.desktop's `pkexec calamares` can't work either),
+    # so launch it from a root system unit instead, pointed at the live
+    # user's Wayland socket. A root Qt client can connect to another user's
+    # XDG_RUNTIME_DIR socket directly; no session bus is needed for the
+    # installer itself.
     autostart_dir = os.path.join(target, "etc", "xdg", "autostart")
-    ensure(autostart_dir)
-    with open(os.path.join(autostart_dir, "smechos-calamares-autostart.desktop"), "w") as f:
+    stale_autostart = os.path.join(autostart_dir, "smechos-calamares-autostart.desktop")
+    if os.path.lexists(stale_autostart):
+        os.remove(stale_autostart)
+    sysd_dir = os.path.join(target, "etc", "systemd", "system")
+    ensure(sysd_dir)
+    # The installer crashes (SIGSEGV in module init) under a bare systemd
+    # environment -- confirmed 2026-10-26: same binary runs fine with the
+    # live session's environment. The launcher copies the environment of the
+    # live user's plasmashell (which also tells it the Wayland socket, which
+    # was wayland-1 here, not wayland-0).
+    _libexec = os.path.join(target, "usr", "libexec")
+    ensure(_libexec)
+    _launcher = os.path.join(_libexec, "smechos-calamares-launch")
+    with open(_launcher, "w") as f:
+        f.write('#!/usr/bin/python3\n"""Start Calamares as root inside the live user\'s Plasma session.\n\nCalamares crashes (SIGSEGV during module init) when started with a bare\nsystemd environment, so the live session\'s environment is copied from its\nplasmashell process. Runs from smechos-calamares.service (calamares=1 only).\n"""\nimport os\nimport sys\nimport time\n\nUID = 1000          # the live user\nDEADLINE = 300      # seconds to wait for the session\n\n\ndef session_env():\n    for pid in os.listdir("/proc"):\n        if not pid.isdigit():\n            continue\n        try:\n            if os.stat(f"/proc/{pid}").st_uid != UID:\n                continue\n            with open(f"/proc/{pid}/comm") as f:\n                if f.read().strip() != "plasmashell":\n                    continue\n            with open(f"/proc/{pid}/environ", "rb") as f:\n                raw = f.read()\n        except OSError:\n            continue\n        env = {}\n        for kv in raw.split(b"\\0"):\n            if b"=" in kv:\n                k, v = kv.split(b"=", 1)\n                env[k.decode(errors="replace")] = v.decode(errors="replace")\n        rd = env.get("XDG_RUNTIME_DIR", f"/run/user/{UID}")\n        sock = env.get("WAYLAND_DISPLAY", "")\n        if sock and os.path.exists(os.path.join(rd, sock)):\n            return env\n    return None\n\n\nend = time.time() + DEADLINE\nenv = None\nwhile time.time() < end:\n    env = session_env()\n    if env:\n        break\n    time.sleep(1)\nif not env:\n    print("smechos-calamares-launch: no live Plasma session after "\n          f"{DEADLINE}s", file=sys.stderr)\n    sys.exit(1)\ntime.sleep(5)       # let plasmashell finish drawing before a window maps\nos.environ.update(env)\nos.execv("/usr/bin/calamares", ["calamares"])\n')
+    os.chmod(_launcher, 0o755)
+    with open(os.path.join(sysd_dir, "smechos-calamares.service"), "w") as f:
         f.write(textwrap.dedent("""\
-            [Desktop Entry]
-            Type=Application
-            Name=SmechOS Installer
-            Exec=/bin/sh -c 'grep -qw calamares=1 /proc/cmdline && exec calamares'
-            NoDisplay=true
-            X-KDE-autostart-phase=1
+            [Unit]
+            Description=SmechOS installer (Calamares), booted with calamares=1
+            ConditionKernelCommandLine=calamares=1
+            After=plasmalogin.service
+            Wants=plasmalogin.service
+
+            [Service]
+            Type=simple
+            ExecStart=/usr/libexec/smechos-calamares-launch
+            Restart=on-failure
+            RestartSec=3
+
+            [Install]
+            WantedBy=graphical.target
         """))
+    # Live session: don't screen-lock a passwordless live user (it locked
+    # itself after a few idle minutes during the 2026-10-26 boot test).
+    with open(os.path.join(target, "etc", "xdg", "kscreenlockerrc"), "w") as f:
+        f.write("[Daemon]\nAutolock=false\nLockOnResume=false\n")
+    _gfx_wants = os.path.join(sysd_dir, "graphical.target.wants")
+    ensure(_gfx_wants)
+    _cal_link = os.path.join(_gfx_wants, "smechos-calamares.service")
+    if os.path.lexists(_cal_link):
+        os.remove(_cal_link)
+    os.symlink("/etc/systemd/system/smechos-calamares.service", _cal_link)
     log("Calamares installed.", color=GREEN)
 
 def phase_firefox(target):
@@ -10763,9 +11182,21 @@ def phase_iso_live_smechos(target):
     # that extreme a dictionary size for a filesystem this large), but the
     # fix is simply not to use it -- default XZ dict sizing still compresses
     # well and doesn't corrupt data.
+    # One exclude FILE for everything: with squashfs-tools, `-ef` is silently
+    # ignored when `-e` is also given (verified), so /boot goes in the file too.
+    _sq_excludes = [os.path.join(target, "boot")]
+    if os.environ.get("SMECH_KEEP_DEV") != "1":
+        _dev_list = _dev_exclusions(target)
+        _sq_excludes += _dev_list
+        log(f"Leaving {len(_dev_list)} development path(s) out of the image "
+            f"(headers, static libs, pkg-config/CMake metadata; see _is_dev_rel). "
+            f"They ship in the -dev packages.", color=GREEN)
+    _ef = os.path.join(BUILD_TMP, "squashfs-excludes.txt")
+    with open(_ef, "w") as f:
+        f.write("\n".join(_sq_excludes) + "\n")
     run([mksquashfs, target, squashfs_path,
          "-comp", "xz",
-         "-e", os.path.join(target, "boot"),
+         "-ef", _ef,
          "-noappend"])
     shutil.copy2(squashfs_path, os.path.join(live_dir, "filesystem.squashfs"))
 
@@ -10836,6 +11267,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("systemd",         phase_systemd,                   "Install systemd from Debian packages"),
     ("dbus-systemd",    phase_dbus_systemd,              "Rebuild dbus with systemd support"),
     ("networkmanager",  phase_networkmanager,            "Install NetworkManager + wpa_supplicant + iw"),
+    ("polkit",          phase_polkit,                    "Cross-build duktape + polkit"),
     ("systemd-config",  phase_systemd_configure,         "Configure baseline systemd state"),
     ("locale",          phase_locale,                    "Generate en_US.UTF-8 locale"),
     ("grub",            phase_grub,                      "Compile GRUB 2.12 EFI + BIOS"),
@@ -10862,6 +11294,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("firmware",        phase_firmware,                  "Bundle full linux-firmware tree"),
     ("patch-metadata",  phase_patch_metadata,            "Patch metadata for SmechOS branding"),
     ("discover",        phase_plasma_discover,           "Compile Plasma Discover + PackageKit"),
+    ("python",          phase_python,                    f"Cross-build CPython {PYTHON_VER} (Calamares job modules)"),
     ("calamares",       phase_calamares,                 "Build Calamares graphical installer"),
     ("firefox",         phase_firefox,                   "Install Mozilla Firefox stable"),
     ("live-initramfs",  phase_live_initramfs,            "Build busybox live initramfs"),

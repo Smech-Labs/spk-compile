@@ -1129,7 +1129,7 @@ non-obvious pin (quoted/paraphrased from the code's own comments):
 | `PACKAGEKIT_VER` | `1.3.0` | Discover's package-management backend. |
 | `PACKAGEKITQT_VER` | `1.1.4` | Qt bindings for PackageKit. |
 | `SYSTEMD_VER` | `256.7` | Installed from Debian packages, not built from source (see `phase_systemd`). |
-| `CALAMARES_VER` | `3.3.10` | Installer, built from `Smech-Labs/calamares` git, `smechos-main` branch — a fork, not stock upstream. |
+| `CALAMARES_VER` | `3.3.14` | Installer, built from `Smech-Labs/calamares` git, `smechos-main` branch — a fork, not stock upstream. |
 | `BUSYBOX_VER` | `1.36.1` | Live-boot initramfs (`phase_live_initramfs`). |
 | `LINUX_FIRMWARE_VER` | `20260910` | Pinned upstream release **tag** at `git.kernel.org/.../linux-firmware.git` — explicitly **not** the Ubuntu-repackaged `linux-firmware` `.deb`. |
 | `UNIFONT_VER` | `17.0.05` | GNU Unifont from `ftp.gnu.org`, used to self-generate `grub-mkrescue`'s `unicode.pf2` menu font rather than relying on Debian/Ubuntu's prebuilt one. |
@@ -1860,6 +1860,31 @@ corresponds to a real bug this guide documents:
 
 ---
 
+## Development files are split out of the image
+
+Headers, static libraries and libtool archives, pkg-config / CMake / qmake /
+aclocal / GObject-introspection / Vala metadata, the CPython `config-3*` dir,
+and the unversioned `libfoo.so -> libfoo.so.N` link-time symlinks are needed to
+*build against* a component, not to run it. `_is_dev_rel()` in `spk-compile.py`
+is the single definition of that set, used in two places:
+
+- **Live image:** `_dev_exclusions()` feeds a single `mksquashfs -ef` file, so
+  the squashfs leaves them out (about 720 MB uncompressed on the build that
+  introduced this: 414 MB static/libtool, 251 MB headers, 46 MB CPython config).
+  `SMECH_KEEP_DEV=1` keeps them for debugging. Note `-e` and `-ef` cannot be
+  mixed (the `-ef` file is silently ignored), so `/boot` is in the same file.
+- **Per-component packages:** `phase_bundle_spkg_packages` writes
+  `<name>.spkg` (runtime) and `<name>-dev.spkg` (development files). The `-dev`
+  packages go to a **separate repo dir**, `/mnt/smechos-packages-spkg-dev`, with
+  its own `index.txt`/`index.meta`, so `spk create-live-image` (which installs
+  whatever the main index lists) never pulls them in. Each `-dev` package
+  depends on its runtime package at the same version; a headers-only component
+  has only the `-dev` package. Mount both output dirs if you want them to
+  survive the container.
+
+The build root itself keeps everything: later phases use it as their sysroot.
+Only the image and the runtime packages drop the development files.
+
 ## Known gaps / honest status
 
 Stated plainly, so this guide doesn't overclaim:
@@ -1902,3 +1927,14 @@ Stated plainly, so this guide doesn't overclaim:
   investigation. This fix has also **not yet been mirrored** into the
   experimental Hetzner fork (`spk-compile-autofloor.py`) — it exists only
   in the canonical `spk-compile.py` as of this writing.
+- Calamares 3.3.14 is built against a target-arch CPython (`phase_python`, 3.12.12)
+  with `WITH_PYTHON=ON`; the Python job modules (`mount`, `unpackfs`, `fstab`,
+  `localecfg`, `bootloader`, `grubcfg`, `networkcfg`) install. It has **not yet
+  been boot-tested** in QEMU through a real install. The Smech-Labs/calamares fork
+  (`smechos-main`) was merged with upstream v3.3.14 locally; that merge is not
+  pushed yet, so a fresh clone still gets the 3.3.10-based branch until it is.
+- A SELinux-enforcing build host can deny a container read of files labelled by
+  an earlier container (different MCS categories, e.g. `c1022,c1023`); the
+  symptom is `PermissionError` on files that look readable. `--security-opt
+  label=disable` on the `podman run` works around it without relabelling.
+
