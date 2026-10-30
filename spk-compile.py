@@ -82,8 +82,8 @@ DEFAULT_TARGET = "/mnt/smechos_build_root"
 # Disk-backed, NOT /tmp: this host's /tmp is a 6.8G tmpfs (RAM-backed), and
 # a heavy parallel Qt6/KDE compile blows straight through that -- hit real
 # "Disk quota exceeded" errors on GCC's own .s/PCH temp files mid-build.
-# /mnt has 489G of real disk free. See also TMPDIR in build_env()/
-# build_env_glibc() -- BUILD_TMP alone doesn't cover GCC's OWN internal
+# /mnt is on the 887G root disk (about 146G free on 2026-10-30). See also
+# TMPDIR in build_env_glibc() -- BUILD_TMP alone doesn't cover GCC's OWN internal
 # temp files (those follow $TMPDIR, independently of where source is
 # extracted/built).
 BUILD_TMP  = "/mnt/smechos_build_tmp"
@@ -485,12 +485,12 @@ def err(msg):
     sys.exit(1)
 
 def _detect_gcc():
-    """Resolve a CC/CXX pair with GCC >= 14 (needed for std::ranges::to /
-    C++23 in libkscreen and other Plasma 6 packages). Hardcoding "gcc-14"
-    broke on this host, which only ships "gcc" (GCC 16, newer than the
-    requirement) -- no gcc-14 binary exists at all. Probe for whatever the
-    host actually calls its compiler instead of assuming a specific
-    versioned binary name exists.
+    """Resolve the BUILD-machine CC/CXX pair: the build container's own gcc
+    (GCC >= 14), used only for tools that run on the build machine (meson's
+    native compiles, CC_FOR_BUILD). Target code is built with the SmechOS
+    cross compiler, not this one -- see build_env_glibc(). Probes for
+    whatever the container calls its compiler (gcc-14 .. gcc-18, or plain
+    "gcc") instead of assuming a versioned binary name exists.
     """
     for cc in ("gcc-14", "gcc-15", "gcc-16", "gcc-17", "gcc-18", "gcc"):
         path = shutil.which(cc)
@@ -700,9 +700,21 @@ def build_env_glibc(target):
     e = dict(os.environ)
     e["SMECH_TARGET"] = target
     e.pop("TARGET", None)
-    # GCC >= 14 required for std::ranges::to (C++23) in libkscreen and other
-    # Plasma 6 packages. Probed rather than hardcoded -- see _detect_gcc().
-    e["CC"], e["CXX"] = _detect_gcc()
+    # CC/CXX default to the SmechOS cross compiler (crosstool-NG GCC 14), so a
+    # phase that forgets to set a compiler still builds with our toolchain.
+    # Fail loudly if it is missing instead of silently using the container's
+    # gcc. CC_FOR_BUILD/CXX_FOR_BUILD carry the container's gcc for tools that
+    # run on the build machine (see _detect_gcc()). A phase that needs the host
+    # compiler for CC (meson cross builds, where CC means the build machine)
+    # must say so itself: env["CC"], env["CXX"] = _detect_gcc().
+    _cc = os.path.join(CROSS_TOOLCHAIN_BIN, f"{CROSS_TRIPLET}-gcc")
+    _cxx = os.path.join(CROSS_TOOLCHAIN_BIN, f"{CROSS_TRIPLET}-g++")
+    if not (os.path.isfile(_cc) and os.access(_cc, os.X_OK) and os.path.isfile(_cxx)):
+        err(f"SmechOS cross compiler not found at {CROSS_TOOLCHAIN_BIN} "
+            f"({CROSS_TRIPLET}-gcc/g++). Mount the toolchain or set "
+            f"SMECHOS_TOOLCHAIN_PREFIX; refusing to fall back to the host gcc.")
+    e["CC"], e["CXX"] = _cc, _cxx
+    e["CC_FOR_BUILD"], e["CXX_FOR_BUILD"] = _detect_gcc()
     prefix = f"{target}/usr"
     e["PATH"] = f"{prefix}/bin:{e.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
     e["PKG_CONFIG_PATH"] = (
@@ -3461,6 +3473,7 @@ def phase_mesa(target):
     # ABIs in one binary, worse than the original host-vs-target mismatch
     # this stripping was first added to avoid.
     mesa_env = dict(active_env(target))
+    mesa_env["CC"], mesa_env["CXX"] = _detect_gcc()  # meson cross file: CC = build machine
     # Bug #34 (surfaced only on the Hetzner cloud build, confirmed by
     # directly comparing `llvm-config --includedir` on both hosts):
     # llvm-config bakes its dev-tree SRC_ROOT/OBJ_ROOT as absolute paths
@@ -4970,6 +4983,7 @@ def phase_wayland_protocols(target):
     srcdir = inner if os.path.isdir(inner) else bd
     builddir = os.path.join(bd, "build")
     env = active_env(target)
+    env["CC"], env["CXX"] = _detect_gcc()  # meson cross file: CC = build machine
     # Real crash, not hypothetical: active_env()'s own LD_LIBRARY_PATH
     # points at {target}/usr/lib/{MULTIARCH_TRIPLET}, which is exactly
     # where _bootstrap_glibc_runtime now puts the cross-toolchain's real
@@ -5024,6 +5038,7 @@ def phase_libinput(target):
     srcdir = inner if os.path.isdir(inner) else bd
     builddir = os.path.join(bd, "build")
     env = active_env(target)
+    env["CC"], env["CXX"] = _detect_gcc()  # meson cross file: CC = build machine
     # Same native-meson-process-crash fix as phase_wayland_protocols --
     # see its own comment for the full explanation (confirmed via dmesg:
     # meson segfaults inside ld-linux-x86-64.so.2 when active_env()'s
@@ -5062,6 +5077,7 @@ def phase_libeis(target):
     srcdir = inner if os.path.isdir(inner) else bd
     builddir = os.path.join(bd, "build")
     env = active_env(target)
+    env["CC"], env["CXX"] = _detect_gcc()  # meson cross file: CC = build machine
     # Same native-meson-process-crash fix as phase_wayland_protocols/
     # phase_libinput -- see phase_wayland_protocols's comment.
     env.pop("LD_LIBRARY_PATH", None)
