@@ -3659,24 +3659,18 @@ def phase_mesa(target):
             "-Dopengl=true", "-Dgles1=enabled", "-Dgles2=enabled",
             "-Dshared-glapi=enabled",
             "-Dplatforms=x11,wayland",
-            # Bug #31: "glvnd/libglxabi.h: No such file or directory" --
-            # same container-auto-detect pattern as bug class #1 (meson's
-            # dependency('libglvnd', required: true because this was force-
-            # enabled) found the container's own libglvnd-dev via pkg-
-            # config, but the header never threaded through to the cross
-            # compiler). Checked meson.build:561-572 and src/glx/meson.build
-            # first: glvnd is libglvnd's vendor-neutral GL *dispatch* shim,
-            # relevant only when multiple competing GL implementations
-            # (e.g. proprietary NVIDIA alongside Mesa) need to coexist on
-            # one system and pick a winner per-app. SmechOS only ever ships
-            # Mesa -- nothing to dispatch between -- and GLX's own
-            # meson.build has a real, complete non-glvnd code path
-            # (`if not with_glvnd:`), confirmed by reading it: this isn't
-            # an all-or-nothing Mesa requirement, just an extra indirection
-            # layer this profile has no use for. x11 stays enabled in
-            # -Dplatforms above for XWayland's sake; only the glvnd
-            # dispatch shim on top of it is what's unneeded here.
-            "-Dglvnd=disabled", "-Db_lto=false",
+            # glvnd: enabled (2026-10-30). Mesa builds libEGL_mesa/libGLX_mesa
+            # as glvnd vendor libraries and installs its own EGL vendor file
+            # (50_mesa.json); the libGL/libEGL/libGLdispatch dispatch libraries
+            # come from phase_libglvnd, which must run before this phase.
+            # History, bug #31: with glvnd force-enabled and no libglvnd in
+            # {target}, meson found the container's libglvnd-dev via
+            # pkg-config and failed with "glvnd/libglxabi.h: No such file or
+            # directory"; glvnd was disabled as a workaround. That left the
+            # image with two GL stacks (this non-glvnd Mesa shadowed by
+            # Ubuntu's glvnd set), so the workaround is gone now that
+            # libglvnd is cross-built.
+            "-Dglvnd=enabled", "-Db_lto=false",
             # Bug #32: src/util/format/u_format_table.c (and others) failed
             # with "unknown type name '__time64_t'" deep in sys/types.h.
             # Root cause: libunwind (an auto-detected "feature" option, only
@@ -3694,7 +3688,7 @@ def phase_mesa(target):
             # command line ahead of its own sysroot search order. The result
             # mixes container glibc 2.39 headers with cross glibc 2.41 headers
             # in one translation unit. Same "container-auto-detect" bug class
-            # as -Dglvnd=disabled just above; SmechOS has no use for Mesa's
+            # as the glvnd bug (#31) above; SmechOS has no use for Mesa's
             # libunwind stack traces either, so disable the feature outright
             # rather than cross-building a dependency nothing needs.
             "-Dlibunwind=disabled",
@@ -7237,26 +7231,13 @@ def phase_plasma_configure(target):
             os.symlink(os.path.basename(_new), _old)
             log(f"Installed cross-built {os.path.basename(_new)} into the multiarch dir.", color=GREEN)
 
-    # GL/EGL/GBM at runtime is the host (Ubuntu Mesa) glvnd set, not the
-    # cross-built Mesa: the multiarch libEGL/libGL/libgbm win in ld.so.conf.
-    # That set only works if it is complete and consistent, so supply the two
-    # pieces that were never copied: the gbm backend libgbm dlopen()s from its
-    # own libdir (without it kwin gets "Found no render device"), and the
-    # glvnd EGL vendor file (without it eglGetPlatformDisplayEXT has no
-    # provider). Mixing in the cross-built libgbm crashes kwin.
-    _gbm_src = f"/usr/lib/{MULTIARCH_TRIPLET}/gbm/dri_gbm.so"
-    _gbm_dst = os.path.join(_multi, "gbm", "dri_gbm.so")
-    if os.path.isfile(_gbm_src) and not os.path.exists(_gbm_dst):
-        ensure(os.path.dirname(_gbm_dst))
-        shutil.copy2(_gbm_src, _gbm_dst)
-        log("Copied host gbm/dri_gbm.so into the multiarch dir.", color=GREEN)
-    _egl_vendor = os.path.join(target, "usr", "share", "glvnd", "egl_vendor.d", "50_mesa.json")
-    if not os.path.exists(_egl_vendor):
-        ensure(os.path.dirname(_egl_vendor))
-        with open(_egl_vendor, "w") as f:
-            f.write('{\n    "file_format_version" : "1.0.0",\n    "ICD" : {\n'
-                    '        "library_path" : "libEGL_mesa.so.0"\n    }\n}\n')
-        log("Wrote glvnd EGL vendor file 50_mesa.json.", color=GREEN)
+    # GL/EGL/GBM at runtime is the cross-built glvnd stack: phase_libglvnd
+    # (dispatch libraries) plus phase_mesa with -Dglvnd=enabled (libEGL_mesa,
+    # libGLX_mesa, libgallium, libgbm and gbm/dri_gbm.so). Mesa installs its own
+    # EGL vendor file (share/glvnd/egl_vendor.d/50_mesa.json), so nothing is
+    # copied from the host here any more. Before 2026-10-30 this block copied
+    # Ubuntu's gbm/dri_gbm.so and wrote the vendor file by hand, because the
+    # image ran Ubuntu's Mesa and mixing in the cross-built libgbm crashed kwin.
 
     # A leftover /etc/systemd/user/dbus.service symlink to a nonexistent
     # dbus-daemon.service overrides the real user unit, so the user session
