@@ -7830,13 +7830,22 @@ def _phase_fastfetch(target):
     # sees by default without needing to run `fastfetch --gen-config` first.
     cfg_dir = os.path.join(target, "etc", "xdg", "fastfetch")
     ensure(cfg_dir)
+    # The SmechOS ASCII logo (config/branding/smechos-logo.txt, color 1 = $1) is
+    # installed next to the config and used as a file logo. Without it, fall
+    # back to fastfetch's automatic logo for the os-release LOGO= name.
+    logo_txt = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "config", "branding", "smechos-logo.txt")
+    if os.path.isfile(logo_txt):
+        shutil.copy2(logo_txt, os.path.join(cfg_dir, "smechos-logo.txt"))
+        logo_cfg = {"type": "file", "source": "/etc/xdg/fastfetch/smechos-logo.txt",
+                    "color": {"1": "blue"}, "padding": {"top": 1, "left": 1, "right": 2}}
+    else:
+        log(f"No {logo_txt} -- fastfetch will use its automatic logo.", color=YELLOW)
+        logo_cfg = {"type": "auto", "source": "smechos-logo",
+                    "padding": {"top": 1, "left": 1, "right": 2}}
     fastfetch_config = {
         "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
-        "logo": {
-            "type": "auto",
-            "source": "smechos-logo",
-            "padding": {"top": 1, "left": 1, "right": 2}
-        },
+        "logo": logo_cfg,
         "display": {"separator": " -> "},
         "modules": [
             "title",
