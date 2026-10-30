@@ -2,31 +2,44 @@
 """
 spk-compile -- SmechOS/SmechVisor sovereign build orchestrator (Project SmechDeployV2)
 
-Standalone. No pip, no venv, no external deps. Runs on any Linux host with Python 3.
-All build phases are implemented inline -- no external scripts required.
-SmechDeploy (the old script collection) is retired; this file IS the build system.
+Standalone Python 3, standard library only (no pip, no venv). All build phases
+are implemented inline -- no external scripts required. It runs inside the
+smechos-builder container image (Dockerfile.build) with the SmechOS cross
+toolchain mounted; see the note below this docstring. SmechDeploy (the old
+script collection) is retired; this file IS the build system.
+
+Profiles: smechos-plasma-live, smechvisor, smechos-rc4-minimal
 
 Usage:
-    python3 spk-compile.py smechos                         # full SmechOS build (glibc/OpenRC)
-    python3 spk-compile.py smechvisor                      # full SmechVisor build
     python3 spk-compile.py smechos-plasma-live             # full SmechOS live build (glibc/systemd)
-    python3 spk-compile.py smechos  --phase kde            # single phase
-    python3 spk-compile.py smechvisor --phase kernel
-    python3 spk-compile.py smechos  --iso install          # build install ISO
-    python3 spk-compile.py smechvisor --iso install
-    python3 spk-compile.py smechvisor --iso shim           # build deploy shim ISO
+    python3 spk-compile.py smechos-plasma-live --phase kde # single phase
     python3 spk-compile.py smechos-plasma-live --iso live  # build KDE Plasma live ISO
-    python3 spk-compile.py --list smechos                  # list phases
+    python3 spk-compile.py smechvisor                      # full SmechVisor build
+    python3 spk-compile.py smechvisor --phase kernel
+    python3 spk-compile.py smechvisor --iso install        # build install ISO
+    python3 spk-compile.py smechvisor --iso shim           # build deploy shim ISO
+    python3 spk-compile.py smechos-rc4-minimal             # small RC4-track rootfs for boot tests
+    python3 spk-compile.py --list smechos-plasma-live      # list phases
     python3 spk-compile.py --version
 """
 
-# Before running, mount a disk image at /mnt/smechos_build_root:
+# Where it runs (as of 2026-10-30): inside the smechos-builder podman image
+# (Dockerfile.build; the ff variant adds native tic/infocmp/gcc/make), with the
+# SmechOS cross toolchain (crosstool-NG, GCC 14.2.0, glibc 2.41) mounted from
+# /home/smech/x-tools, and the build root, build tmp, source cache and ISO
+# output directories bind-mounted from the host.
+#
+# The build root (/mnt/smechos_build_root) needs ~60-80 GB free. It can be a
+# plain directory on a big disk (the current setup), or a loop-mounted image
+# if you want it kept off your host filesystem:
 #
 #   dd if=/dev/zero of=smechos_build.img bs=1G count=80
 #   mkfs.ext4 smechos_build.img
 #   sudo mount -o loop smechos_build.img /mnt/smechos_build_root
 #
-# The image needs ~60-80 GB free. This keeps the build root off your host filesystem.
+# Never leave /proc (or any other pseudo-filesystem) mounted inside the build
+# root: the per-component manifest scan walks the whole tree and records
+# /proc/<pid>/... as package files.
 
 import argparse
 import filecmp
@@ -11410,7 +11423,7 @@ def phase_firefox(target):
     top-level firefox/ dir containing the `firefox` binary directly, plus
     browser/chrome/icons/default/default{16,32,48,64,128}.png icons. Both
     facts (binary location, icon paths) drive the symlink/.desktop below."""
-    log_phase("firefox", "Install Mozilla Firefox stable")
+    log_phase("firefox", "Build Firefox from source (cross-compiled)")
     before_snapshot = _snapshot_tree(target)
     src = sources(target)
     # download.mozilla.org 302-redirects to the real versioned tarball --
@@ -12124,7 +12137,7 @@ SMECHVISOR_PHASES = [
 ]
 
 SMECHOS_PLASMA_LIVE_PHASES = [
-    ("userland-glibc",  phase_bootstrap_userland_glibc, "Bootstrap GNU userland against host glibc"),
+    ("userland-glibc",  phase_bootstrap_userland_glibc, "Bootstrap GNU userland against glibc (cross)"),
     ("etc",             phase_write_etc,                 "Write /etc skeleton"),
     # cmake-bootstrap + cross-deps moved ahead of systemd (not just ahead of
     # mesa, which is as far earlier as this list used to move them):
@@ -12141,7 +12154,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     # cross-deps' own SPIRV-Tools sub-build needs real cmake.
     ("cmake-bootstrap",    phase_cmake_bootstrap,        f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
     ("cross-deps",         phase_cross_deps,             "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd/kmod/pam/xkbcommon from it too"),
-    ("systemd",         phase_systemd,                   "Install systemd from Debian packages"),
+    ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("dbus-systemd",    phase_dbus_systemd,              "Rebuild dbus with systemd support"),
     ("netlibs",        phase_netlibs,                   "Cross-build libnl3 and libndp"),
     ("gnutls",         phase_gnutls,                    "Cross-build the gnutls chain"),
@@ -12182,7 +12195,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("discover",        phase_plasma_discover,           "Compile Plasma Discover + PackageKit"),
     ("python",          phase_python,                    f"Cross-build CPython {PYTHON_VER} (Calamares job modules)"),
     ("calamares",       phase_calamares,                 "Build Calamares graphical installer"),
-    ("firefox",         phase_firefox,                   "Install Mozilla Firefox stable"),
+    ("firefox",         phase_firefox,                   "Build Firefox from source (cross-compiled)"),
     ("live-initramfs",  phase_live_initramfs,            "Build busybox live initramfs"),
     ("debake",          phase_debake,                    "Remove the build path baked into runtime files"),
     ("bundle",          phase_bundle_packages,           "Bundle output into spk-installable .tar.xz packages"),
@@ -12206,14 +12219,15 @@ SMECHOS_PLASMA_LIVE_PHASES = [
 # lower-risk than inventing an untested minimal-only meson-flag branch in
 # shared phase_systemd code.
 #
-# Built to prove SmechInstall's real device-install path against a genuine
-# RC4-track rootfs, not a marker-file stand-in.
+# Originally built to prove SmechInstall's real device-install path against a
+# genuine RC4-track rootfs, not a marker-file stand-in. SmechInstall has since
+# been abandoned; this stays as the small RC4-track rootfs for boot tests.
 SMECHOS_RC4_MINIMAL_PHASES = [
-    ("userland-glibc",  phase_bootstrap_userland_glibc, "Bootstrap GNU userland against host glibc"),
+    ("userland-glibc",  phase_bootstrap_userland_glibc, "Bootstrap GNU userland against glibc (cross)"),
     ("etc",             phase_write_etc,                 "Write /etc skeleton"),
     ("cmake-bootstrap",  phase_cmake_bootstrap,          f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
     ("cross-deps",       phase_cross_deps,               "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd from it"),
-    ("systemd",         phase_systemd,                   "Install systemd from Debian packages"),
+    ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("systemd-config",  phase_systemd_configure,         "Configure baseline systemd state"),
     ("locale",          phase_locale,                    "Generate en_US.UTF-8 locale"),
     ("grub",            phase_grub,                      "Compile GRUB 2.12 EFI + BIOS"),
