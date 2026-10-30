@@ -231,6 +231,7 @@ QT6_VER        = "6.11.2"
 PLASMA_VER     = "6.8.0"
 KF6_VER        = "6.31.0"
 MESA_VER       = "24.3.4"
+LIBGLVND_VER   = "1.7.0"
 OPENRC_VER     = "0.54"
 APPSTREAM_VER     = "1.0.4"
 PACKAGEKIT_VER    = "1.3.0"
@@ -414,6 +415,7 @@ QT6_MINOR    = ".".join(QT6_VER.split(".")[:2])
 # host; ftp.fau.de mirrors the same tree over genuine dual-stack IPv6.
 QT6_BASE_URL = f"https://ftp.fau.de/qtproject/official_releases/qt/{QT6_MINOR}/{QT6_VER}/submodules"
 MESA_URL     = f"https://mesa.freedesktop.org/archive/mesa-{MESA_VER}.tar.xz"
+LIBGLVND_URL = f"https://gitlab.freedesktop.org/glvnd/libglvnd/-/archive/v{LIBGLVND_VER}/libglvnd-v{LIBGLVND_VER}.tar.gz"
 WAYLAND_PROTO_URL = f"https://gitlab.freedesktop.org/wayland/wayland-protocols/-/archive/{WAYLAND_PROTO_VER}/wayland-protocols-{WAYLAND_PROTO_VER}.tar.gz"
 WAYLAND_URL       = f"https://gitlab.freedesktop.org/wayland/wayland/-/archive/{WAYLAND_VER}/wayland-{WAYLAND_VER}.tar.gz"
 LIBINPUT_URL      = f"https://gitlab.freedesktop.org/libinput/libinput/-/archive/{LIBINPUT_VER}/libinput-{LIBINPUT_VER}.tar.gz"
@@ -3383,6 +3385,41 @@ def phase_polkit(target):
                 "session  required pam_unix.so\n")
     _record_component_manifest(target, "polkit", target, before_snapshot, pkg_version=pv)
     log(f"polkit: {pv} installed", color=GREEN)
+
+def phase_libglvnd(target):
+    """Cross-build libglvnd: the vendor-neutral GL/EGL/GLX dispatch libraries
+    (libGLdispatch, libGLX, libEGL, libOpenGL, libGL, libGLESv1_CM, libGLESv2)
+    that Mesa's glvnd-enabled libraries (libEGL_mesa, libGLX_mesa) plug into.
+    Installed with --prefix=/usr and DESTDIR=<target>, so no build-root path
+    is baked into its .pc files or binaries."""
+    log_phase("libglvnd", f"Build libglvnd {LIBGLVND_VER} (cross: {CROSS_TRIPLET})")
+    before_snapshot = _snapshot_tree(target)
+    src     = sources(target)
+    tarball = os.path.join(src, f"libglvnd-v{LIBGLVND_VER}.tar.gz")
+    download(LIBGLVND_URL, tarball)
+    bd = os.path.join(BUILD_TMP, "libglvnd")
+    shutil.rmtree(bd, ignore_errors=True)
+    extract(tarball, bd)          # strips the tarball's top-level directory
+    builddir = os.path.join(bd, "build")
+    env = active_env(target)
+    env["CC"], env["CXX"] = _detect_gcc()  # meson cross file: CC = build machine
+    # Same native-meson-process-crash fix as phase_libinput.
+    env.pop("LD_LIBRARY_PATH", None)
+    env["PATH"] = f"{CROSS_TOOLCHAIN_BIN}:{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
+    env["PKG_CONFIG_SYSROOT_DIR"] = target
+    run(["meson", "setup", builddir, bd,
+         "--prefix=/usr", "--libdir=lib",
+         f"--cross-file={_meson_cross_file()}",
+         "--buildtype=release",
+         "-Dx11=enabled", "-Dglx=enabled", "-Degl=true",
+         "-Dgles1=true", "-Dgles2=true", "-Dhgl=false",
+         "-Dheaders=true"], env=env)
+    run(["ninja", "-C", builddir], env=env)
+    install_env = dict(env)
+    install_env["DESTDIR"] = target
+    run(["ninja", "-C", builddir, "install"], env=install_env)
+    _record_component_manifest(target, "libglvnd", target, before_snapshot, pkg_version=LIBGLVND_VER)
+    log(f"libglvnd {LIBGLVND_VER} installed", color=GREEN)
 
 def phase_mesa(target):
     log_phase("mesa", f"Compile Mesa {MESA_VER}")
@@ -12181,6 +12218,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("wayland",            phase_wayland,                f"Build wayland {WAYLAND_VER}"),
     ("wayland-protocols",  phase_wayland_protocols,      f"Build wayland-protocols {WAYLAND_PROTO_VER}"),
     ("libinput",           phase_libinput,               f"Build libinput {LIBINPUT_VER}"),
+    ("libglvnd",       phase_libglvnd,                  "Cross-build libglvnd (GL/EGL/GLX dispatch)"),
     ("mesa",            phase_mesa,                      "Compile Mesa stack"),
     ("qt-deps",         phase_qt_deps,                   "Compile Qt6 modules"),
     # libeis skipped: gitlab releases require auth; not in kwin's REQUIRED list (EIS feature optional)
