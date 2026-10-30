@@ -3103,6 +3103,9 @@ def phase_iwd(target):
                          args=["--enable-external-ell", "--enable-systemd-service",
                                "--enable-dbus-policy", "--disable-manual-pages",
                                "--with-systemd-unitdir=/usr/lib/systemd/system",
+                               "--with-systemd-modloaddir=/usr/lib/modules-load.d",
+                               "--with-systemd-networkdir=/usr/lib/systemd/network",
+                               "--with-dbus-busdir=/usr/share/dbus-1/system-services",
                                "--with-dbus-datadir=/usr/share"])
     # iw: a plain Makefile, no configure script.
     before_snapshot = _snapshot_tree(target)
