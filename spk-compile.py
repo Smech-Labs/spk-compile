@@ -7822,7 +7822,10 @@ def _phase_fastfetch(target):
     # directly in bd -- there's no separate "fastfetch-{VER}" subdirectory
     # to descend into on top of that.
     extract(tarball, bd)
-    cmake_install(bd, prefix, env=_qt6_cross_env(target),
+    # fastfetch needs only libc/libm, so it gets no install RPATH at all (the
+    # default /usr/lib/<triplet> would point it at the old container-copy dir).
+    cmake_install(bd, prefix, extra_args=["-DCMAKE_SKIP_INSTALL_RPATH=ON"],
+                  env=_qt6_cross_env(target),
                   pkg_name="fastfetch", pkg_version=FASTFETCH_VER, cross=True)
 
     # System-wide default config: fastfetch checks /etc/xdg/fastfetch first
