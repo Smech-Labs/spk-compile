@@ -1,7 +1,8 @@
 Logos used by the install slideshow (render-slideshow.py).
 
-(No Firefox logo is shipped: it is a Mozilla trademark, so the Firefox
-              slide uses text only.)
+firefox.png   Firefox logo, browser/branding/official/default256.png from the
+              Firefox 159.0 source. Mozilla trademark; shown only to name the
+              application, and subject to Mozilla's trademark policy.
 plasma.png, dolphin.png, konsole.png, discover.png
               Breeze icons (KDE, LGPL-3.0-or-later), rendered to 256x256 with
               rsvg-convert from breeze-dark start-here-kde-plasma,
