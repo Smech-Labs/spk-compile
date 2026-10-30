@@ -525,4 +525,11 @@ several are labelled `good first issue`.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE), except:
+
+- `iso-builder/` is GPL-2.0-or-later, as described in [iso-builder/NOTICE.md](iso-builder/NOTICE.md).
+- The Breeze icons in `config/branding/logos/` (plasma, dolphin, konsole,
+  discover) are LGPL-3.0-or-later (KDE).
+- Images and artwork are MIT too, except the Breeze icons above. Origins are
+  listed in [config/branding/PROVENANCE.md](config/branding/PROVENANCE.md)
+  and [branding/PROVENANCE.md](branding/PROVENANCE.md).
