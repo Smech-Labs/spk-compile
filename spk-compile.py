@@ -7855,7 +7855,8 @@ def _phase_fastfetch(target):
             "separator",
             {"type": "os", "key": "OS"},
             {"type": "kernel", "key": "Kernel"},
-            {"type": "packages", "key": "Packages"},
+            {"type": "command", "key": "Packages",
+             "text": "spk list 2>/dev/null | sed -n 's/.*Installed packages (\\([0-9]*\\)).*/\\1 (spk)/p'"},
             {"type": "de", "key": "DE"},
             {"type": "wm", "key": "WM"},
             {"type": "shell", "key": "Shell"},
@@ -8566,6 +8567,29 @@ def phase_bundle_spkg_packages(target):
                 _spkg_deps[_pn].add(_dep)
     log(f"spkg dependency graph: {sum(len(v) for v in _spkg_deps.values())} edge(s), "
         f"{_dropped} dropped to avoid cycles.", color=GREEN)
+
+    # Register every component in the image's own spk database (one text file
+    # per package at var/lib/spk/installed/<name>, same format spk writes on
+    # install), so `spk list`, `spk remove` and fastfetch's package count see
+    # what is on the image. Only files that exist on disk are recorded.
+    _db_dir = os.path.join(target, "var", "lib", "spk", "installed")
+    shutil.rmtree(_db_dir, ignore_errors=True)
+    ensure(_db_dir)
+    _registered = 0
+    for _pn in sorted(_all_files):
+        _present = [r for r in _all_files[_pn] if os.path.lexists(os.path.join(target, r))]
+        if not _present:
+            continue
+        with open(os.path.join(_db_dir, _pn), "w") as _f:
+            _f.write(f"version: {_versions[_pn]}\narchitecture: x86_64\n"
+                     f"depends: {', '.join(sorted(_spkg_deps[_pn]))}\n"
+                     f"provides: \nconflicts: \nfiles:\n")
+            _f.write("\n".join(_present) + "\n")
+        _registered += 1
+    log(f"Registered {_registered} component(s) in {_db_dir}.", color=GREEN)
+    if os.environ.get("SPKG_REGISTER_ONLY") == "1":
+        log("SPKG_REGISTER_ONLY=1 -- skipping .spkg packaging.", color=YELLOW)
+        return
 
     # Development files go to a SEPARATE repo dir (own index.txt/index.meta), so
     # `spk create-live-image` -- which installs whatever the main index lists --
