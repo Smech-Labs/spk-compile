@@ -1,0 +1,26 @@
+# Firefox-from-source build tools, layered on the normal SmechOS builder image.
+#
+# smechos-builder has no Rust, nasm or node, which Firefox's build needs (and
+# no cbindgen). They are build tools only: nothing here is copied into the
+# SmechOS image. The target compiler is still the crosstool-NG toolchain;
+# rustc just uses it as its linker and C compiler.
+#
+#   sudo podman build -f Dockerfile.firefox -t localhost/smechos-builder-ff:latest .
+FROM localhost/smechos-builder:latest
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends nasm nodejs unzip zip curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+# Ubuntu 24.04's rustc is too old for current Firefox, so use rustup.
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path \
+ && cargo install cbindgen --locked \
+ && rm -rf /opt/cargo/registry /opt/cargo/git
+
+# Firefox's configure looks for a clang binary next to libclang (bindgen uses
+# it to find builtin headers), even when the C/C++ compiler is GCC.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends clang-18 \
+ && rm -rf /var/lib/apt/lists/*

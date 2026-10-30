@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" width="320" height="320">
+  <title>spk logo</title>
+  <!-- Smech Labs family: the same gear-tooth ring and 10-wide ring stroke as the
+       Smech Labs mark (smechlabs-site/logo.svg), in SmechOS gold. Inside, a
+       package cube with a keyhole (the Keeper) above the wordmark. -->
+  <g fill="none" stroke="#deb46e" stroke-width="10" stroke-linejoin="round">
+    <path fill="#deb46e" stroke="none" d="M 281.7,151.4 L 308.0,160.0 L 281.7,168.6 Z M 275.7,198.6 L 296.7,216.6 L 269.1,214.5 Z M 252.1,240.0 L 264.7,264.7 L 240.0,252.1 Z M 214.5,269.1 L 216.6,296.7 L 198.6,275.7 Z M 168.6,281.7 L 160.0,308.0 L 151.4,281.7 Z M 121.4,275.7 L 103.4,296.7 L 105.5,269.1 Z M 80.0,252.1 L 55.3,264.7 L 67.9,240.0 Z M 50.9,214.5 L 23.3,216.6 L 44.3,198.6 Z M 38.3,168.6 L 12.0,160.0 L 38.3,151.4 Z M 44.3,121.4 L 23.3,103.4 L 50.9,105.5 Z M 67.9,80.0 L 55.3,55.3 L 80.0,67.9 Z M 105.5,50.9 L 103.4,23.3 L 121.4,44.3 Z M 151.4,38.3 L 160.0,12.0 L 168.6,38.3 Z M 198.6,44.3 L 216.6,23.3 L 214.5,50.9 Z M 240.0,67.9 L 264.7,55.3 L 252.1,80.0 Z M 269.1,105.5 L 296.7,103.4 L 275.7,121.4 Z"/>
+    <circle cx="160" cy="160" r="118"/>
+  </g>
+  <g transform="translate(160,128) scale(0.78) translate(-128,-100)" stroke-linejoin="round">
+    <polygon points="128,28 190,64 128,100 66,64" fill="#2a2540" stroke="#deb46e" stroke-width="7"/>
+    <polygon points="66,64 128,100 128,172 66,136" fill="#2a2540" stroke="#deb46e" stroke-width="7"/>
+    <polygon points="190,64 128,100 128,172 190,136" fill="#deb46e" stroke="#deb46e" stroke-width="7"/>
+    <g transform="translate(66,64) skewY(30)" fill="#deb46e">
+      <circle cx="31" cy="30" r="9"/>
+      <polygon points="26,34 36,34 41,58 21,58"/>
+    </g>
+  </g>
+  <text x="160" y="246" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif"
+        font-weight="800" font-size="52" letter-spacing="3" fill="#deb46e">spk</text>
+</svg>

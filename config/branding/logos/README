@@ -1,0 +1,14 @@
+Logos used by the install slideshow (render-slideshow.py).
+
+firefox.png   Firefox logo, browser/branding/official/default256.png from the
+              Firefox 159.0 source. Mozilla trademark; shown only to name the
+              application, and subject to Mozilla's trademark policy.
+plasma.png, dolphin.png, konsole.png, discover.png
+              Breeze icons (KDE, LGPL-3.0-or-later), rendered to 256x256 with
+              rsvg-convert from breeze-dark start-here-kde-plasma,
+              breeze system-file-manager, utilities-terminal, plasmadiscover.
+spk.svg, spk.png
+              The spk (Smech Package Keeper) logo, in the Smech Labs
+              family: the gear-tooth ring from smechlabs-site/logo.svg in
+              SmechOS gold, a package cube with a keyhole inside, and the spk
+              wordmark. spk.png is rendered at 512x512 with rsvg-convert.

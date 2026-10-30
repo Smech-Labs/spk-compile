@@ -74,6 +74,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="/mnt/smechos_build_root")
     ap.add_argument("--out", default="MULTIARCH_ANALYSIS.md")
+    ap.add_argument("--list", metavar="FILE",
+                    help="also write the unreferenced candidates (one root-relative path per line, "
+                         "dlopen-prone families left out) to FILE")
     ap.add_argument("--exclude", nargs="*", default=[],
                     help="root-relative prefixes whose ELFs are NOT counted as roots (e.g. opt/google opt/firefox)")
     a = ap.parse_args()
@@ -151,6 +154,11 @@ def main():
         fam[k][0] += 1
         fam[k][1] += os.path.getsize(p)
     keep = [copies[p] for p in unref if copies[p].startswith(DLOPEN_FAMILIES)]
+    if a.list:
+        with open(a.list, "w") as lf:
+            for p in sorted(unref):
+                if not copies[p].startswith(DLOPEN_FAMILIES):
+                    lf.write(os.path.relpath(p, root) + "\n")
 
     subs = []
     for n in sorted(os.listdir(mdir)):

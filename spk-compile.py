@@ -1036,6 +1036,16 @@ def _record_component_manifest(target, pkg_name, root, before_snapshot, pkg_vers
     # packaging time for which KF6_VER/PLASMA_VER/QT6_VER a given
     # component's manifest corresponds to.
     manifest_path = os.path.join(manifest_dir, f"{pkg_name}.filelist")
+    # Re-running a phase reinstalls files that already exist, so the diff is
+    # empty. Don't let that overwrite a real manifest with an empty one
+    # (found 2026-10-30: readline and ell lost their file lists on a rerun).
+    if not files and os.path.exists(manifest_path):
+        with open(manifest_path) as f:
+            _old = [ln for ln in f.read().splitlines()[1:] if ln.strip()]
+        if _old:
+            log(f"  manifest: {pkg_name} {pkg_version} -> kept {len(_old)} files from the earlier run",
+                color=CYAN)
+            return len(_old)
     with open(manifest_path, "w") as f:
         f.write(f"version: {pkg_version}\n")
         f.write("\n".join(files) + ("\n" if files else ""))
@@ -1788,6 +1798,25 @@ def phase_kernel(target):
         # list is safe to keep broad.
         CONFIG_RFKILL_INPUT=y
         CONFIG_CFG80211_WEXT=y
+        # IWD (the Wi-Fi daemon; wpa_supplicant is not used) does all its
+        # crypto through the kernel: AF_ALG sockets, the key retention
+        # service, and the asymmetric key parsers. Built in (=y) so IWD
+        # works without any module being loaded first.
+        CONFIG_CRYPTO_USER_API=y
+        CONFIG_CRYPTO_USER_API_HASH=y
+        CONFIG_CRYPTO_USER_API_SKCIPHER=y
+        CONFIG_CRYPTO_USER_API_RNG=y
+        CONFIG_CRYPTO_USER_API_AEAD=y
+        CONFIG_CRYPTO_SHA1=y
+        CONFIG_CRYPTO_MD4=y
+        CONFIG_CRYPTO_DES=y
+        CONFIG_CRYPTO_ARC4=y
+        CONFIG_CRYPTO_CCM=y
+        CONFIG_CRYPTO_GCM=y
+        CONFIG_CRYPTO_DH=y
+        CONFIG_CRYPTO_ECDH=y
+        CONFIG_KEY_DH_OPERATIONS=y
+        CONFIG_PKCS8_PRIVATE_KEY_PARSER=y
         CONFIG_ATH5K=m
         CONFIG_ATH5K_PCI=m
         CONFIG_ATH9K_HTC=m
@@ -2626,7 +2655,14 @@ def phase_cross_deps(target):
     build_meson("libxkbcommon", LIBXKBCOMMON_URL,
                 extra_args=["-Denable-x11=true", "-Denable-wayland=false",
                             "-Denable-docs=false", "-Denable-tools=false",
-                            "-Ddefault_library=shared"])
+                            "-Ddefault_library=shared",
+                            # Without these, the staging prefix ({target}/usr) is
+                            # baked in as the data path and KWin cannot create an
+                            # xkb context at runtime ("failed to add default
+                            # include path /mnt/.../usr/share/X11/xkb").
+                            "-Dxkb-config-root=/usr/share/X11/xkb",
+                            "-Dxkb-config-extra-path=/etc/xkb",
+                            "-Dx-locale-root=/usr/share/X11/locale"])
     build_autotools("libX11", LIBX11_URL)
     build_autotools("xcb-util", XCBUTIL_URL)
     build_autotools("xcb-util-image", XCBUTILIMAGE_URL)
@@ -2946,117 +2982,238 @@ def phase_dbus_systemd(target):
     _record_component_manifest(target, "dbus-systemd", target, before_snapshot)
     log("dbus-systemd: dbus rebuilt with systemd support", color=GREEN)
 
-def phase_networkmanager(target):
-    """Install NetworkManager, wpa_supplicant and iw from the build container.
-
-    Same "host runtime, documented" convention as dbus-daemon and ldconfig:
-    the Ubuntu container is ABI-matched, so the packages' own files are copied
-    in (found via `dpkg -L`) together with any shared libraries the target
-    doesn't already have (found via `ldd`). Without a network daemon the
-    Plasma Networks applet has nothing to talk to and neither Wi-Fi nor
-    wired networking comes up.
-    """
-    log_phase("networkmanager", "Install NetworkManager + wpa_supplicant + iw")
+def _cross_autotools_pkg(target, env, name, ver, url, args=(), tarname=None,
+                         pre=None, make_args=(), install_args=()):
+    """Cross-build one autotools package into {target}/usr and record its
+    manifest (per package, so each manifest lists only its own files).
+    Shared by the networking phases below."""
     before_snapshot = _snapshot_tree(target)
-    pkgs = ["network-manager", "libnm0", "wpasupplicant", "iw", "wireless-regdb"]
-    skip = ("/usr/share/doc/", "/usr/share/man/", "/usr/share/locale/",
-            "/usr/share/bash-completion/", "/usr/share/lintian/",
-            "/usr/share/info/", "/usr/share/gir-1.0/", "/usr/share/vala/")
+    tar = os.path.join(sources(target), tarname or os.path.basename(url))
+    download(url, tar)
+    sdir = os.path.join(BUILD_TMP, f"{name}-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+    if pre:
+        pre(sdir)
+    run(["./configure", f"--host={CROSS_TRIPLET}", "--prefix=/usr", "--libdir=/usr/lib",
+         "--sysconfdir=/etc", "--localstatedir=/var", "--disable-static", *args],
+        cwd=sdir, env=env)
+    run(["make", f"-j{nproc()}", *make_args], cwd=sdir, env=env)
+    run(["make", "install", f"DESTDIR={target}", *install_args], cwd=sdir, env=env)
+    for la in glob.glob(os.path.join(target, "usr", "lib", "*.la")):
+        os.remove(la)
+    _record_component_manifest(target, name, target, before_snapshot, pkg_version=ver)
+    log(f"{name} {ver} installed", color=GREEN)
 
-    def _usrmerge(p):
-        for old in ("/lib/", "/sbin/", "/bin/"):
-            if p.startswith(old):
-                return "/usr" + p
-        return p
 
-    listing = subprocess.run(["dpkg", "-L", *pkgs], capture_output=True, text=True, check=True).stdout
-    elf_sources = []
-    copied = 0
-    for src in listing.splitlines():
-        if not src.startswith("/") or src.startswith(skip):
-            continue
-        dst = os.path.join(target, _usrmerge(src).lstrip("/"))
-        if os.path.islink(src):
-            if not os.path.lexists(dst):
-                ensure(os.path.dirname(dst))
-                os.symlink(os.readlink(src), dst)
-        elif os.path.isfile(src):
-            if not os.path.exists(dst):
-                ensure(os.path.dirname(dst))
-                shutil.copy2(src, dst)
-                copied += 1
-            with open(src, "rb") as f:
-                if f.read(4) == b"\x7fELF":
-                    elf_sources.append(src)
-    log(f"networkmanager: copied {copied} package file(s).", color=GREEN)
+def phase_netlibs(target):
+    """Cross-build libnl3 and libndp (NetworkManager and iw need them).
+    These used to be copied out of the build container."""
+    log_phase("netlibs", "Cross-build libnl3 and libndp")
+    env = _cross_deps_env(target)
+    _cross_autotools_pkg(target, env, "libnl", "3.9.0",
+                         "https://github.com/thom311/libnl/releases/download/libnl3_9_0/libnl-3.9.0.tar.gz",
+                         args=["--disable-cli"])
+    _cross_autotools_pkg(target, env, "libndp", "1.9", "http://libndp.org/files/libndp-1.9.tar.gz")
 
-    multi = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-    ensure(multi)
-    libs_added = 0
-    for elf in elf_sources:
-        out = subprocess.run(["ldd", elf], capture_output=True, text=True).stdout
-        for line in out.splitlines():
-            m = re.match(r"\s*(\S+) => (/\S+) \(", line)
-            if not m:
-                continue
-            soname, path = m.group(1), m.group(2)
-            if os.path.exists(os.path.join(multi, soname)) or \
-               os.path.exists(os.path.join(target, "usr", "lib", soname)):
-                continue
-            real = os.path.realpath(path)
-            real_dst = os.path.join(multi, os.path.basename(real))
-            if not os.path.exists(real_dst):
-                shutil.copy2(real, real_dst)
-            if os.path.basename(real) != soname and not os.path.lexists(os.path.join(multi, soname)):
-                os.symlink(os.path.basename(real), os.path.join(multi, soname))
-            libs_added += 1
-    log(f"networkmanager: added {libs_added} missing shared librar(ies).", color=GREEN)
 
-    # Enable: NetworkManager (+ its dispatcher alias); wpa_supplicant is
-    # D-Bus-activated by NetworkManager, so only its D-Bus alias is needed.
+def phase_gnutls(target):
+    """Cross-build the gnutls chain (nettle, libtasn1, libunistring, libidn2,
+    p11-kit, gnutls). NetworkManager uses gnutls for certificate and key
+    handling."""
+    log_phase("gnutls", "Cross-build nettle, libtasn1, libunistring, libidn2, p11-kit, gnutls")
+    env = _cross_deps_env(target)
+    prefix = f"{target}/usr"
+    _cross_autotools_pkg(target, env, "nettle", "3.10",
+                         "https://ftp.gnu.org/gnu/nettle/nettle-3.10.tar.gz",
+                         args=["--disable-documentation"])
+    _cross_autotools_pkg(target, env, "libtasn1", "4.19.0",
+                         "https://ftp.gnu.org/gnu/libtasn1/libtasn1-4.19.0.tar.gz",
+                         args=["--disable-doc"])
+    _cross_autotools_pkg(target, env, "libunistring", "1.2",
+                         "https://ftp.gnu.org/gnu/libunistring/libunistring-1.2.tar.xz",
+                         args=["--disable-rpath"])
+    _cross_autotools_pkg(target, env, "libidn2", "2.3.7",
+                         "https://ftp.gnu.org/gnu/libidn/libidn2-2.3.7.tar.gz",
+                         args=["--disable-doc", "--disable-rpath", "--disable-gcc-warnings"])
+    # p11-kit is meson-based.
+    tar = os.path.join(sources(target), "p11-kit-0.25.5.tar.xz")
+    download("https://github.com/p11-glue/p11-kit/releases/download/0.25.5/p11-kit-0.25.5.tar.xz", tar)
+    sdir = os.path.join(BUILD_TMP, "p11-kit-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+    meson_install(sdir, prefix,
+                  extra_args=["-Dlibdir=lib", "-Dbash_completion=disabled", "-Dsystemd=disabled",
+                              "-Dman=false", "-Dtest=false", "-Dnls=false",
+                              "-Dtrust_paths=/etc/ssl/certs/ca-certificates.crt"],
+                  env=env, build_dir=os.path.join(BUILD_TMP, "p11-kit-build"),
+                  cross_file=_meson_cross_file(), pkg_name="p11-kit", pkg_version="0.25.5")
+    log("p11-kit 0.25.5 installed", color=GREEN)
+    _cross_autotools_pkg(target, env, "gnutls", "3.8.6",
+                         "https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.6.tar.xz",
+                         args=["--disable-doc", "--disable-tests", "--disable-guile",
+                               "--disable-cxx", "--disable-libdane", "--disable-rpath",
+                               "--without-tpm", "--without-tpm2", "--without-brotli",
+                               "--without-zstd",
+                               "--with-default-trust-store-file=/etc/ssl/certs/ca-certificates.crt"])
+
+
+def phase_iwd(target):
+    """Cross-build the Wi-Fi stack: ncurses, readline, ell, iwd and iw.
+
+    SmechOS uses IWD, not wpa_supplicant. IWD does its crypto through the
+    kernel (AF_ALG, keyring), so phase_kernel enables those options.
+    ncurses comes first: readline's pkg-config file requires it, and the
+    ncurses libraries in the root were container copies with no headers or
+    .pc files.
+    """
+    log_phase("iwd", "Cross-build ncurses, readline, ell, iwd and iw")
+    env = _cross_deps_env(target)
+    # ncurses: a wide-character build (like LFS), with the native tic and
+    # infocmp from the build container used to compile the terminfo database.
+    _host_tic = shutil.which("tic")
+    _host_infocmp = shutil.which("infocmp")
+    if not _host_tic or not _host_infocmp:
+        err("iwd: the build container has no native tic/infocmp for ncurses")
+    _cross_autotools_pkg(target, env, "ncurses", "6.5",
+                         "https://ftp.gnu.org/gnu/ncurses/ncurses-6.5.tar.gz",
+                         args=["--with-build-cc=gcc", f"--with-tic-path={_host_tic}",
+                               f"--with-infocmp-path={_host_infocmp}",
+                               "--with-shared", "--without-normal", "--without-debug",
+                               "--without-cxx-binding", "--without-ada",
+                               "--without-manpages", "--without-tests",
+                               "--enable-widec", "--enable-pc-files",
+                               "--with-pkg-config-libdir=/usr/lib/pkgconfig",
+                               "--disable-stripping"])
+    # readline asks for "ncurses"; the wide build installs "ncursesw".
+    for _n in ("ncurses", "form", "panel", "menu"):
+        _pc = os.path.join(target, "usr", "lib", "pkgconfig", f"{_n}.pc")
+        _wpc = f"{_n}w.pc"
+        if not os.path.lexists(_pc) and os.path.exists(os.path.join(os.path.dirname(_pc), _wpc)):
+            os.symlink(_wpc, _pc)
+    # SHLIB_LIBS: without it libreadline.so has no dependency on ncurses and
+    # anything linking readline fails with undefined tputs/tgetent/...
+    _cross_autotools_pkg(target, env, "readline", "8.2",
+                         "https://ftp.gnu.org/gnu/readline/readline-8.2.tar.gz",
+                         args=["--with-curses"], make_args=["SHLIB_LIBS=-lncursesw"])
+    _cross_autotools_pkg(target, env, "ell", "0.83",
+                         "https://mirrors.edge.kernel.org/pub/linux/libs/ell/ell-0.83.tar.xz")
+    _cross_autotools_pkg(target, env, "iwd", "3.12",
+                         "https://mirrors.edge.kernel.org/pub/linux/network/wireless/iwd-3.12.tar.xz",
+                         args=["--enable-external-ell", "--enable-systemd-service",
+                               "--enable-dbus-policy", "--disable-manual-pages",
+                               "--with-systemd-unitdir=/usr/lib/systemd/system",
+                               "--with-dbus-datadir=/usr/share"])
+    # iw: a plain Makefile, no configure script.
+    before_snapshot = _snapshot_tree(target)
+    tar = os.path.join(sources(target), "iw-6.9.tar.xz")
+    download("https://www.kernel.org/pub/software/network/iw/iw-6.9.tar.xz", tar)
+    sdir = os.path.join(BUILD_TMP, "iw-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+    run(["make", f"-j{nproc()}", f"CC={CROSS_TRIPLET}-gcc", "PKG_CONFIG=pkg-config"],
+        cwd=sdir, env=env)
+    run(["make", "install", f"DESTDIR={target}", "PREFIX=/usr", "SBINDIR=/usr/sbin",
+         "MANDIR=/usr/share/man", f"CC={CROSS_TRIPLET}-gcc"], cwd=sdir, env=env)
+    _record_component_manifest(target, "iw", target, before_snapshot, pkg_version="6.9")
+    log("iw 6.9 installed", color=GREEN)
+
+
+def phase_tui(target):
+    """Cross-build slang, popt and newt (nmtui and whiptail need them)."""
+    log_phase("tui", "Cross-build slang, popt and newt")
+    env = _cross_deps_env(target)
+    _cross_autotools_pkg(target, env, "slang", "2.3.3",
+                         "https://www.jedsoft.org/releases/slang/slang-2.3.3.tar.bz2",
+                         make_args=["-j1"], install_args=["-j1"])
+    _cross_autotools_pkg(target, env, "popt", "1.19",
+                         "http://ftp.rpm.org/popt/releases/popt-1.x/popt-1.19.tar.gz")
+    # The GitHub tag has no configure script; generate it.
+    _cross_autotools_pkg(target, env, "newt", "0.52.24",
+                         "https://github.com/mlichvar/newt/archive/refs/tags/r0-52-24.tar.gz",
+                         tarname="newt-r0-52-24.tar.gz",
+                         pre=lambda d: run(["autoreconf", "-fi"], cwd=d, env=env),
+                         args=["--without-python", "--without-tcl"])
+
+
+def phase_networkmanager(target):
+    """Cross-build NetworkManager 1.46.0 with the IWD Wi-Fi backend.
+
+    Replaces the old copy of Ubuntu's network-manager, wpasupplicant and iw
+    packages. SmechOS does not use wpa_supplicant. Needs phase_netlibs,
+    phase_gnutls, phase_iwd and phase_tui first.
+
+    Left out on purpose (each would need more cross-builds): the ppp, team,
+    Bluetooth DUN, ModemManager and netplan/ifupdown plugins.
+    """
+    log_phase("networkmanager", "Cross-build NetworkManager with the IWD backend")
+    env = _cross_deps_env(target)
+    prefix = f"{target}/usr"
+    ver = "1.46.0"
+    tar = os.path.join(sources(target), f"NetworkManager-{ver}.tar.xz")
+    download(f"https://download.gnome.org/sources/NetworkManager/1.46/NetworkManager-{ver}.tar.xz", tar)
+    sdir = os.path.join(BUILD_TMP, "NetworkManager-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+
+    # glib's code generators are scripts that meson runs on THIS container;
+    # stage the host copies temporarily, same as phase_gtk3.
+    staged = []
+    for tool in ("glib-genmarshal", "gdbus-codegen", "glib-mkenums", "glib-compile-resources"):
+        src_tool, dst_tool = f"/usr/bin/{tool}", os.path.join(prefix, "bin", tool)
+        if os.path.isfile(src_tool) and not os.path.lexists(dst_tool):
+            ensure(os.path.dirname(dst_tool))
+            shutil.copy2(src_tool, dst_tool)
+            os.chmod(dst_tool, 0o755)
+            staged.append(dst_tool)
+    try:
+        meson_install(
+            sdir, prefix,
+            extra_args=["-Dlibdir=lib", "-Dsysconfdir=/etc", "-Dlocalstatedir=/var",
+                        "-Dsystemdsystemunitdir=/usr/lib/systemd/system",
+                        "-Dudev_dir=/usr/lib/udev",
+                        "-Ddbus_conf_dir=/usr/share/dbus-1/system.d",
+                        "-Dsystem_ca_path=/etc/ssl/certs",
+                        "-Dwifi=true", "-Diwd=true", "-Dconfig_wifi_backend_default=iwd",
+                        "-Dnmtui=true", "-Dcrypto=gnutls",
+                        "-Dsession_tracking=systemd", "-Dsuspend_resume=systemd",
+                        "-Dsystemd_journal=true",
+                        "-Dpolkit=false", "-Dselinux=false", "-Dlibaudit=no",
+                        "-Dppp=false", "-Dteamdctl=false", "-Dbluez5_dun=false",
+                        "-Dmodem_manager=false", "-Dovs=false", "-Debpf=false",
+                        "-Dconcheck=false", "-Dlibpsl=false", "-Dnbft=false",
+                        "-Dfirewalld_zone=false", "-Dnm_cloud_setup=false",
+                        "-Dintrospection=false", "-Dvapi=false", "-Ddocs=false",
+                        "-Dtests=no", "-Dqt=false"],
+            env=env, build_dir=os.path.join(BUILD_TMP, "NetworkManager-build"),
+            cross_file=_meson_cross_file(),
+            pkg_name="networkmanager", pkg_version=ver)
+    finally:
+        for t in staged:
+            if os.path.lexists(t):
+                os.remove(t)
+
+    # Enable NetworkManager and IWD. NetworkManager talks to iwd over D-Bus.
     sysd_etc = os.path.join(target, "etc", "systemd", "system")
     for rel, tgt in (
         ("multi-user.target.wants/NetworkManager.service", "/usr/lib/systemd/system/NetworkManager.service"),
         ("dbus-org.freedesktop.nm-dispatcher.service", "/usr/lib/systemd/system/NetworkManager-dispatcher.service"),
-        ("dbus-fi.w1.wpa_supplicant1.service", "/usr/lib/systemd/system/wpa_supplicant.service"),
+        ("multi-user.target.wants/iwd.service", "/usr/lib/systemd/system/iwd.service"),
     ):
         link = os.path.join(sysd_etc, rel)
         if not os.path.lexists(link):
             ensure(os.path.dirname(link))
             os.symlink(tgt, link)
-    # No polkit in this image yet: with auth-polkit on, NetworkManager can't
-    # authorize a normal user adding a connection from the Plasma applet.
-    # Drop this once polkit lands.
+
+    # Polkit is not wired into NetworkManager yet: with auth-polkit on, it
+    # can't authorize a normal user adding a connection from the Plasma applet.
     nm_conf = os.path.join(target, "etc", "NetworkManager", "conf.d", "10-smechos.conf")
     if not os.path.exists(nm_conf):
         ensure(os.path.dirname(nm_conf))
         with open(nm_conf, "w") as f:
-            f.write("[main]\nauth-polkit=false\n")
+            f.write("[main]\nauth-polkit=false\n\n[device]\nwifi.backend=iwd\n")
+    log("networkmanager: built from source with the IWD backend.", color=GREEN)
 
-    # Ubuntu's unit sandboxes with ReadWritePaths=/usr/lib/netplan; netplan
-    # isn't installed, so the service fails with status 226/NAMESPACE.
-    nm_dropin = os.path.join(target, "etc", "systemd", "system",
-                             "NetworkManager.service.d", "10-smechos.conf")
-    if not os.path.exists(nm_dropin):
-        ensure(os.path.dirname(nm_dropin))
-        with open(nm_dropin, "w") as f:
-            f.write("[Service]\nReadWritePaths=\n")
-
-    # Ubuntu ships unmanaged-devices=*,except:type:wifi,... (ethernet is left
-    # to netplan). An empty file of the same name in /etc masks it.
-    nm_managed = os.path.join(target, "etc", "NetworkManager", "conf.d",
-                              "10-globally-managed-devices.conf")
-    if not os.path.exists(nm_managed):
-        open(nm_managed, "w").close()
-
-    # wpa_supplicant.service runs with GROUP=netdev; the group must exist.
-    sysusers = os.path.join(target, "usr", "lib", "sysusers.d", "smechos-netdev.conf")
-    if not os.path.exists(sysusers):
-        ensure(os.path.dirname(sysusers))
-        with open(sysusers, "w") as f:
-            f.write("g netdev -\n")
-    _record_component_manifest(target, "networkmanager", target, before_snapshot)
-    log("networkmanager: installed and enabled.", color=GREEN)
 
 def phase_polkit(target):
     """Cross-build duktape (polkit's JS rules engine) and polkit itself.
@@ -4954,6 +5111,9 @@ def _build_xkbregistry(target, profile="smechos-plasma-live"):
         "-Denable-xkbregistry=true",
         "-Denable-x11=true",
         "-Denable-wayland=true",
+        "-Dxkb-config-root=/usr/share/X11/xkb",
+        "-Dxkb-config-extra-path=/etc/xkb",
+        "-Dx-locale-root=/usr/share/X11/locale",
     ], env=_qt6_cross_env(target), pkg_name="xkbcommon", pkg_version=ver,
        cross_file=_meson_cross_file())
     _mark_done(profile, stamp)
@@ -8802,10 +8962,26 @@ def _bootstrap_glibc_runtime(target):
     # function's own docstring. The skip-if-present check above means this
     # loop never overwrites the glibc/libgcc_s/libstdc++ files just copied.
     host_multiarch = f"/usr/lib/{MULTIARCH_TRIPLET}"
+    # Families nothing in the image links against (multiarch-reach.py found
+    # no DT_NEEDED path to them, and the live ISO was boot-tested in QEMU
+    # without them: batch 1 and batch 2, 2026-10-29). Not copied in, so a
+    # from-scratch rebuild doesn't bring ~500 MB of container-only
+    # sanitizer/LLVM/science/HPC libraries back.
+    unneeded_container_libs = re.compile(
+        r"^lib(asan|tsan|lsan|ubsan|hwasan|LLVM|clang|amd|opencv|vtk|gdal|"
+        r"boost|hdf|proj|geos|xerces|gdcm|spatialite|mysqlclient|flite|"
+        r"gfortran|OpenEXR|poppler|"
+        r"mpi|mlx|rdmacm|ucm|ucp|ucs|uct|tbb|tcl8|tk8|vala|sphinxad|fftw|"
+        r"superlu|qhull|gphoto|sz\.|raw1394|sass|yajl|zvbi-chains|tiffxx|"
+        r"vpf|XNVCtrl)")
+    skipped_unneeded = 0
     for name in os.listdir(host_multiarch):
         src_path = os.path.join(host_multiarch, name)
         dst_path = os.path.join(dst_multiarch, name)
         if os.path.exists(dst_path) or os.path.islink(dst_path):
+            continue
+        if unneeded_container_libs.match(name):
+            skipped_unneeded += 1
             continue
         if os.path.islink(src_path):
             symlink(os.readlink(src_path), dst_path)
@@ -8850,7 +9026,8 @@ def _bootstrap_glibc_runtime(target):
         f"own glibc 2.41, {copied - cross_copied} more from the host container "
         f"for everything that toolchain doesn't build -- {copied} total "
         f"files/links added to {dst_multiarch}, existing target-built libs "
-        f"preserved).", color=GREEN)
+        f"preserved); {skipped_unneeded} unneeded container libs skipped.",
+        color=GREEN)
 
     # modprobe/insmod/rmmod/depmod/lsmod are all the same kmod multi-call
     # binary on the container -- copy that one file and recreate the same
@@ -10401,6 +10578,10 @@ def phase_calamares(target):
     # fewer QML module dependencies, same visual idea proven first as a
     # Pillow mockup before writing this.
     #
+    # NOTE (2026-10-27): the Firefox slide below now says Firefox is compiled
+    # from source; that is only true once Firefox-from-source lands (task #73),
+    # so it was written for the finished RC4. Until then phase_firefox
+    # downloads Mozilla's tarball. The original reasoning follows.
     # The Firefox slide says plainly that it's Mozilla's own build, not
     # SmechOS's -- phase_firefox (this file) genuinely just downloads the
     # official linux64 tarball today, confirmed by reading it. Compiling
@@ -10420,8 +10601,9 @@ def phase_calamares(target):
         ("Welcome", "Hi! I'm building SmechOS from real source -- nothing repackaged here."),
         ("The Toolchain", "Even my own toolchain is ours. glibc, compiled from scratch, just for me."),
         ("spk", "spk handles it all: installs, upgrades, and compiling straight from source."),
+        ("Desktop", "KDE Plasma, Dolphin, Konsole and Discover -- all built for SmechOS from source."),
         ("Open Standards", "No black boxes. Open standards, start to finish -- hardware and software."),
-        ("Firefox", "Firefox is in here too -- for now, Mozilla's own build. Compiling it ourselves is next."),
+        ("Firefox", "Firefox is compiled from source here too -- no prebuilt Mozilla binary."),
         ("Almost There", "Thanks for installing SmechOS! os.smech.xyz"),
     ]
     _slide_tpl = textwrap.dedent("""\
@@ -10507,6 +10689,34 @@ def phase_calamares(target):
             "        ")
         for _i, (_title, _line) in enumerate(slideshow_slides)
     )
+
+    # Finished pictures win over the text-built slides above: when
+    # config/branding/slides/slide-N.png exist (made by render-slideshow.py),
+    # every slide is just that image. SMECH_SLIDES_DIR points the build at a
+    # different set.
+    _slides_png_dir = os.environ.get("SMECH_SLIDES_DIR") or os.path.join(branding_src, "slides")
+    _slide_pngs = []
+    if os.path.isdir(_slides_png_dir):
+        _slide_pngs = sorted(
+            (fn for fn in os.listdir(_slides_png_dir) if re.fullmatch(r"slide-\d+\.png", fn)),
+            key=lambda fn: int(fn[len("slide-"):-len(".png")]))
+    if _slide_pngs:
+        for _fn in _slide_pngs:
+            shutil.copy2(os.path.join(_slides_png_dir, _fn), os.path.join(brand_dir, _fn))
+        _qml_slides = "\n".join(
+            textwrap.indent(textwrap.dedent(f"""\
+                Slide {{
+                    Image {{
+                        anchors.fill: parent
+                        source: "{_fn}"
+                        fillMode: Image.PreserveAspectFit
+                    }}
+                }}
+            """), "        ")
+            for _fn in _slide_pngs
+        )
+        log(f"Calamares slideshow: {len(_slide_pngs)} image slide(s) from {_slides_png_dir}",
+            color=GREEN)
 
     with open(os.path.join(brand_dir, "show.qml"), "w") as f:
         f.write(textwrap.dedent("""\
@@ -10603,8 +10813,533 @@ SLIDE_PLACEHOLDER
     os.symlink("/etc/systemd/system/smechos-calamares.service", _cal_link)
     log("Calamares installed.", color=GREEN)
 
+def phase_spk(target):
+    """Build spk from source for the SmechOS triple with the SmechOS Rust std.
+
+    The image used to download a prebuilt spk binary from the GitHub release,
+    built with an unknown toolchain and glibc. This builds the tagged source
+    with the same Rust target and cross gcc as the rest of the system, so it
+    links against SmechOS's own glibc. The release binary is only a fallback.
+    """
+    log_phase("spk", "Build spk from source for the SmechOS triple")
+    before_snapshot = _snapshot_tree(target)
+    src = sources(target)
+    ver = "2.5.0"
+    tar = os.path.join(src, f"spk-{ver}.tar.gz")
+    download(f"https://github.com/Smech-Labs/spk/archive/refs/tags/v{ver}.tar.gz", tar)
+    sdir = os.path.join(BUILD_TMP, "spk-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+
+    wrapper, spec_dir = _ensure_smechos_rust_std()
+    tc = CROSS_TOOLCHAIN_BIN
+    tv = CROSS_TRIPLET.upper().replace("-", "_")
+    env = dict(os.environ)
+    env["RUSTC"] = wrapper
+    env["RUSTC_BOOTSTRAP"] = "1"
+    env["RUST_TARGET_PATH"] = spec_dir
+    env["CARGO_TARGET_DIR"] = os.path.join(BUILD_TMP, "spk-target")
+    env["PATH"] = f"{tc}:{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
+    env[f"CARGO_TARGET_{tv}_LINKER"] = f"{tc}/{CROSS_TRIPLET}-gcc"
+    run(["cargo", "build", "--release", "--locked", "-Zjson-target-spec",
+         "--target", CROSS_TRIPLET], cwd=sdir, env=env)
+    built = os.path.join(BUILD_TMP, "spk-target", CROSS_TRIPLET, "release", "spk")
+    if not os.path.isfile(built):
+        raise SystemExit(f"spk build produced no binary at {built}")
+    dst = os.path.join(target, "usr", "bin", "spk")
+    ensure(os.path.dirname(dst))
+    shutil.copy2(built, dst)
+    os.chmod(dst, 0o755)
+    _record_component_manifest(target, "spk", target, before_snapshot, pkg_version=ver)
+    log(f"spk {ver} built from source for {CROSS_TRIPLET}", color=GREEN)
+
+
+def phase_alsa(target):
+    """Cross-build alsa-lib for the SmechOS triple.
+
+    The image carried only a copied-in libasound.so from the build container,
+    with no alsa.pc or headers, so Firefox's configure (which asks pkg-config
+    for alsa) could not find it. Building it from source gives the headers
+    and pkg-config file and replaces the copied library.
+    """
+    log_phase("alsa", "Cross-build alsa-lib")
+    before_snapshot = _snapshot_tree(target)
+    src = sources(target)
+    env = _cross_deps_env(target)
+    ver = "1.2.14"
+    tar = os.path.join(src, f"alsa-lib-{ver}.tar.bz2")
+    download(f"https://www.alsa-project.org/files/pub/lib/alsa-lib-{ver}.tar.bz2", tar)
+    sdir = os.path.join(BUILD_TMP, "alsa-lib-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+    run(["./configure", f"--host={CROSS_TRIPLET}", "--prefix=/usr", "--libdir=/usr/lib",
+         "--disable-static", "--disable-python", "--without-debug"], cwd=sdir, env=env)
+    run(["make", f"-j{os.cpu_count() or 4}"], cwd=sdir, env=env)
+    run(["make", "install", f"DESTDIR={target}"], cwd=sdir, env=env)
+    _record_component_manifest(target, "alsa-lib", target, before_snapshot, pkg_version=ver)
+    log(f"alsa-lib {ver} installed", color=GREEN)
+
+
+def phase_xsm(target):
+    """Cross-build libICE and libSM for the SmechOS triple.
+
+    Only copied-in libICE.so/libSM.so existed (no ice.pc or sm.pc), so
+    Firefox's configure, which asks pkg-config for both, could not find them.
+    """
+    log_phase("xsm", "Cross-build libICE and libSM")
+    before_snapshot = _snapshot_tree(target)
+    src = sources(target)
+    env = _cross_deps_env(target)
+    for name, ver in (("libICE", "1.1.2"), ("libSM", "1.2.5")):
+        tar = os.path.join(src, f"{name}-{ver}.tar.xz")
+        download(f"https://www.x.org/releases/individual/lib/{name}-{ver}.tar.xz", tar)
+        sdir = os.path.join(BUILD_TMP, f"{name}-src")
+        shutil.rmtree(sdir, ignore_errors=True)
+        extract(tar, sdir)
+        run(["./configure", f"--host={CROSS_TRIPLET}", "--prefix=/usr", "--libdir=/usr/lib",
+             "--disable-static", "--disable-docs", "--without-xmlto", "--without-fop"],
+            cwd=sdir, env=env)
+        run(["make", f"-j{os.cpu_count() or 4}"], cwd=sdir, env=env)
+        run(["make", "install", f"DESTDIR={target}"], cwd=sdir, env=env)
+        _record_component_manifest(target, name, target, before_snapshot, pkg_version=ver)
+        log(f"{name} {ver} installed", color=GREEN)
+
+
+def phase_gtk3(target):
+    """Cross-build the GTK3 stack (and what it needs) with the RC4 toolchain.
+
+    Firefox's Linux build needs gtk+-3.0 headers and libraries in the target
+    sysroot. The image only had Ubuntu's GTK3 runtime .so files copied in from
+    the build container, and no pkg-config files or headers at all, so there
+    was nothing a cross build could configure against. Building the stack from
+    source fixes that and replaces those copied libraries (pixman, cairo,
+    pango, gdk-pixbuf, atk/at-spi2, gtk3) with ones built against SmechOS's
+    own glibc.
+    """
+    log_phase("gtk3", "Cross-build GTK3 stack (pixman, cairo, pango, gdk-pixbuf, at-spi2, gtk3)")
+    before_snapshot = _snapshot_tree(target)
+    src    = sources(target)
+    prefix = f"{target}/usr"
+    env    = _cross_deps_env(target)
+
+    # --- Xorg client libraries GTK3's X11 backend needs and the image lacks. ---
+    _only = {n for n in os.environ.get("GTK3_ONLY", "").split(",") if n}
+    for name, ver in (("libXcomposite", "0.4.6"), ("libXdamage", "1.1.6"), ("libXcursor", "1.2.3")):
+        if _only and "xlibs" not in _only:
+            break
+        tar = os.path.join(src, f"{name}-{ver}.tar.xz")
+        download(f"https://www.x.org/releases/individual/lib/{name}-{ver}.tar.xz", tar)
+        sdir = os.path.join(BUILD_TMP, f"{name}-src")
+        shutil.rmtree(sdir, ignore_errors=True)
+        extract(tar, sdir)
+        run(["./configure", f"--host={CROSS_TRIPLET}", "--prefix=/usr", "--libdir=/usr/lib",
+             "--disable-static", "--disable-docs"], cwd=sdir, env=env)
+        run(["make", f"-j{os.cpu_count() or 4}"], cwd=sdir, env=env)
+        run(["make", "install", f"DESTDIR={target}"], cwd=sdir, env=env)
+        log(f"gtk3: {name} {ver} installed", color=GREEN)
+
+    # glib's code generators are architecture-independent scripts that the
+    # meson builds below run on THIS container; their pkg-config variables
+    # point into {target}/usr/bin, so stage the host copies temporarily.
+    _staged_tools = []
+    for _tool in ("glib-genmarshal", "gdbus-codegen", "glib-mkenums",
+                  "glib-compile-resources", "glib-compile-schemas",
+                  "gdk-pixbuf-csource"):
+        _src_tool = f"/usr/bin/{_tool}"
+        _dst_tool = os.path.join(prefix, "bin", _tool)
+        if os.path.isfile(_src_tool) and not os.path.lexists(_dst_tool):
+            ensure(os.path.dirname(_dst_tool))
+            shutil.copy2(_src_tool, _dst_tool)
+            os.chmod(_dst_tool, 0o755)
+            _staged_tools.append(_dst_tool)
+
+    # gio-2.0.pc (a Debian-built copy) names glib-compile-schemas under the
+    # multiarch libdir, where only a container host would have it.
+    _schemas_dst = os.path.join(prefix, "lib", "x86_64-linux-gnu", "glib-2.0", "glib-compile-schemas")
+    _schemas_dir_new = not os.path.isdir(os.path.dirname(_schemas_dst))
+    if not os.path.lexists(_schemas_dst) and os.path.isfile("/usr/bin/glib-compile-schemas"):
+        ensure(os.path.dirname(_schemas_dst))
+        shutil.copy2("/usr/bin/glib-compile-schemas", _schemas_dst)
+        os.chmod(_schemas_dst, 0o755)
+        _staged_tools.append(_schemas_dst)
+
+    # Some meson builds (gtk3's gio-2.0 tool lookups) take the generator paths
+    # straight from glib-2.0.pc / gio-2.0.pc, which may point at the Debian
+    # multiarch directory inside {target}. Stage a host copy wherever such a
+    # path is missing; removed with the rest below.
+    for _pcname in ("gio-2.0.pc", "glib-2.0.pc"):
+        for _pcdir in ("lib/pkgconfig", "lib/x86_64-linux-gnu/pkgconfig"):
+            _pc = os.path.join(prefix, _pcdir, _pcname)
+            if not os.path.isfile(_pc):
+                continue
+            with open(_pc) as _f:
+                for _line in _f:
+                    _m = re.match(r"\w+=(" + re.escape(target) + r"/\S+)\s*$", _line)
+                    if not _m or os.path.lexists(_m.group(1)):
+                        continue
+                    _base = os.path.basename(_m.group(1))
+                    for _cand in (f"/usr/bin/{_base}", f"/usr/lib/x86_64-linux-gnu/glib-2.0/{_base}"):
+                        if os.path.isfile(_cand):
+                            ensure(os.path.dirname(_m.group(1)))
+                            shutil.copy2(_cand, _m.group(1))
+                            os.chmod(_m.group(1), 0o755)
+                            _staged_tools.append(_m.group(1))
+                            break
+
+    # (name, version, url, meson args), in dependency order.
+    pkgs = [
+        ("pixman", "0.43.4", "https://cairographics.org/releases/pixman-0.43.4.tar.gz",
+         ["-Dtests=disabled", "-Ddemos=disabled", "-Dgtk=disabled", "-Dlibpng=disabled"]),
+        ("fribidi", "1.0.16",
+         "https://github.com/fribidi/fribidi/releases/download/v1.0.16/fribidi-1.0.16.tar.xz",
+         ["-Ddocs=false", "-Dtests=false", "-Dbin=false"]),
+        ("cairo", "1.18.2", "https://cairographics.org/releases/cairo-1.18.2.tar.xz",
+         ["-Dtests=disabled", "-Dxlib=enabled", "-Dxcb=enabled", "-Dfontconfig=enabled",
+          "-Dfreetype=enabled", "-Dpng=enabled", "-Dglib=enabled", "-Dzlib=enabled"]),
+        ("pango", "1.54.0", "https://download.gnome.org/sources/pango/1.54/pango-1.54.0.tar.xz",
+         ["-Dintrospection=disabled", "-Dbuild-testsuite=false", "-Dbuild-examples=false",
+          "-Dxft=disabled", "-Dfontconfig=enabled", "-Dcairo=enabled"]),
+        # gdk-pixbuf's meson.build requires shared-mime-info as a pkg-config dependency.
+        ("shared-mime-info", "2.4",
+         "https://gitlab.freedesktop.org/xdg/shared-mime-info/-/archive/2.4/shared-mime-info-2.4.tar.gz",
+         ["-Dupdate-mimedb=false", "-Dbuild-translations=false"]),
+        ("gdk-pixbuf", "2.42.12",
+         "https://download.gnome.org/sources/gdk-pixbuf/2.42/gdk-pixbuf-2.42.12.tar.xz",
+         ["-Dintrospection=disabled", "-Dman=false", "-Dgtk_doc=false", "-Dtests=false",
+          "-Dinstalled_tests=false", "-Dpng=enabled", "-Djpeg=enabled", "-Dtiff=disabled",
+          "-Dothers=disabled", "-Dbuiltin_loaders=png,jpeg"]),
+        ("at-spi2-core", "2.54.0",
+         "https://download.gnome.org/sources/at-spi2-core/2.54/at-spi2-core-2.54.0.tar.xz",
+         ["-Dintrospection=disabled", "-Ddocs=false", "-Dx11=disabled", "-Duse_systemd=false"]),
+        ("gtk3", "3.24.52", "https://download.gnome.org/sources/gtk/3.24/gtk-3.24.52.tar.xz",
+         ["-Dintrospection=false", "-Dx11_backend=true", "-Dwayland_backend=true",
+          "-Dbroadway_backend=false", "-Dprint_backends=file", "-Dcloudproviders=false",
+          "-Dcolord=no", "-Dtracker3=false", "-Dprofiler=false", "-Ddemos=false",
+          "-Dexamples=false", "-Dtests=false", "-Dgtk_doc=false", "-Dman=false",
+          "-Dxinerama=no"]),
+    ]
+    only = {n for n in os.environ.get("GTK3_ONLY", "").split(",") if n}
+    for name, ver, url, margs in pkgs:
+        if only and name not in only:
+            continue
+        tar = os.path.join(src, os.path.basename(url))
+        download(url, tar)
+        sdir = os.path.join(BUILD_TMP, f"{name}-src")
+        bdir = os.path.join(BUILD_TMP, f"{name}-build")
+        shutil.rmtree(sdir, ignore_errors=True)
+        shutil.rmtree(bdir, ignore_errors=True)
+        extract(tar, sdir)
+        meson_install(sdir, prefix, extra_args=margs + ["-Dlibdir=lib"],
+                      env=env, build_dir=bdir, cross_file=_meson_cross_file(),
+                      pkg_name=name, pkg_version=ver)
+        log(f"gtk3: {name} {ver} installed", color=GREEN)
+
+    for _t in _staged_tools:
+        os.remove(_t)
+    if _schemas_dir_new:
+        try:
+            os.rmdir(os.path.dirname(_schemas_dst))
+        except OSError:
+            pass
+    _record_component_manifest(target, "gtk3-xorg-libs", target, before_snapshot, pkg_version="1.0")
+    log("gtk3 stack installed", color=GREEN)
+
+def phase_rust(target):
+    """Build rustc, cargo and the Rust standard library from source for
+    {CROSS_TRIPLET}, with the crosstool-NG toolchain.
+
+    The generic x86_64-unknown-linux-gnu toolchain from rustup was not what
+    SmechOS wants: Rust is built for the OS's own triple, against its own
+    glibc, like everything else in RC4. config/rust/x86_64-smechos-linux-gnu.json
+    defines that target (vendor "smechos"); RUST_TARGET_PATH points bootstrap at
+    it. Stage 0 is the compiler pinned in the source's src/stage0, which
+    bootstrap downloads and hash-checks itself; it is a build tool and is not
+    installed. The result (rustc, cargo, librustc_driver, libstd and the
+    rustlib tree) lands in {target}/usr.
+
+    LLVM is built from the source tarball (no CI download); it is only the
+    X86 backend. Needs the memory of a normal LLVM build: expect hours.
+    """
+    import hashlib
+    log_phase("rust", f"Cross-build rustc + cargo + std for {CROSS_TRIPLET}")
+    before_snapshot = _snapshot_tree(target)
+    src = sources(target)
+    rv  = "1.99.1"
+    tar = os.path.join(src, f"rustc-{rv}-src.tar.xz")
+    url = f"https://static.rust-lang.org/dist/rustc-{rv}-src.tar.xz"
+    download(url, tar)
+    download(url + ".sha256", tar + ".sha256")
+    with open(tar + ".sha256") as f:
+        want = f.read().split()[0]
+    h = hashlib.sha256()
+    with open(tar, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    if h.hexdigest() != want:
+        raise SystemExit(f"rustc source checksum mismatch: {h.hexdigest()} != {want}")
+
+    rs_src = os.path.join(BUILD_TMP, "rust-src")
+    shutil.rmtree(rs_src, ignore_errors=True)
+    extract(tar, rs_src)
+
+    spec_dir = os.path.join(BUILD_TMP, "rust-targets")
+    ensure(spec_dir)
+    shutil.copy2(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "config", "rust", f"{CROSS_TRIPLET}.json"), spec_dir)
+
+    triple = CROSS_TRIPLET
+    tc = CROSS_TOOLCHAIN_BIN
+    jobs = os.environ.get("RUST_JOBS", "6")
+    with open(os.path.join(rs_src, "bootstrap.toml"), "w") as f:
+        f.write(textwrap.dedent(f"""\
+            [build]
+            build = "x86_64-unknown-linux-gnu"
+            host = ["{triple}"]
+            target = ["{triple}"]
+            jobs = {jobs}
+            extended = true
+            tools = ["cargo"]
+            docs = false
+            compiler-docs = false
+            vendor = true
+            locked-deps = true
+            submodules = false
+
+            [llvm]
+            download-ci-llvm = false
+            ninja = true
+            targets = "X86"
+            experimental-targets = ""
+            static-libstdcpp = true
+
+            [rust]
+            channel = "stable"
+            rpath = false
+            debug = false
+            codegen-backends = ["llvm"]
+            dist-src = false
+
+            [install]
+            prefix = "/usr"
+            sysconfdir = "/etc"
+
+            [target.{triple}]
+            cc = "{tc}/{triple}-gcc"
+            cxx = "{tc}/{triple}-g++"
+            ar = "{tc}/{triple}-ar"
+            ranlib = "{tc}/{triple}-ranlib"
+            linker = "{tc}/{triple}-gcc"
+        """))
+
+    env = dict(os.environ)
+    env["RUST_TARGET_PATH"] = spec_dir
+    env["RUSTC_BOOTSTRAP"] = "1"
+    env["PATH"] = f"{tc}:{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
+    env["DESTDIR"] = target
+    # cargo's openssl-sys must link the SmechOS sysroot's OpenSSL, not the host's
+    tv = triple.upper().replace("-", "_")
+    env[f"{tv}_OPENSSL_DIR"] = f"{target}/usr"
+    env[f"{tv}_OPENSSL_LIB_DIR"] = f"{target}/usr/lib/x86_64-linux-gnu"
+    env[f"{tv}_OPENSSL_INCLUDE_DIR"] = f"{target}/usr/include"
+    log(f"rust: building {rv} for {triple} with {jobs} jobs (LLVM first)")
+    run(["python3", "x.py", "install", "--stage", "2", "-j", jobs], cwd=rs_src, env=env)
+
+    _record_component_manifest(target, "rust", target, before_snapshot, pkg_version=rv)
+    log(f"rust {rv} installed for {triple}", color=GREEN)
+
+def _ensure_smechos_rust_std():
+    """Make the build container's rustc able to target the SmechOS triple.
+
+    Copies the target spec, creates the rustc wrapper (adds -Zunstable-options
+    for the custom target) and builds std for the triple with the container's
+    own rustc via -Zbuild-std. Used by Firefox and spk. Returns (wrapper path,
+    target spec directory).
+    """
+    spec_dir = os.path.join(BUILD_TMP, "rust-targets")
+    ensure(spec_dir)
+    shutil.copy2(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "config", "rust", f"{CROSS_TRIPLET}.json"), spec_dir)
+
+    # rustc refuses a custom JSON target without -Zunstable-options, and
+    # Firefox's configure and cargo both call rustc without it. Wrap rustc so
+    # the flag is added whenever the SmechOS triple is requested.
+    real_rustc = shutil.which("rustc")
+    wrapper = os.path.join(BUILD_TMP, "rustc-smechos")
+    with open(wrapper, "w") as f:
+        f.write("#!/bin/sh\n"
+                f"for a in \"$@\"; do\n"
+                f"  case \"$a\" in *{CROSS_TRIPLET}*) exec {real_rustc} -Zunstable-options \"$@\" ;; esac\n"
+                "done\n"
+                f"exec {real_rustc} \"$@\"\n")
+    os.chmod(wrapper, 0o755)
+
+    # The container's rustc builds the target code, so it needs a standard
+    # library for the SmechOS triple in its own sysroot. rustc refuses std
+    # crates compiled by a different rustc build (E0514, even for the same
+    # release), so the std that phase_rust built with its own source-built
+    # rustc cannot be copied in. Rebuild it from the same Rust source with the
+    # container's rustc via -Zbuild-std; it is still the SmechOS triple.
+    sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
+    dst = os.path.join(sysroot, "lib", "rustlib", CROSS_TRIPLET, "lib")
+    rs_lib = os.path.join(BUILD_TMP, "rust-src", "library")
+    if not os.path.isdir(rs_lib):
+        raise SystemExit(f"Rust source not found ({rs_lib}); run the rust phase first")
+    src_link = os.path.join(sysroot, "lib", "rustlib", "src", "rust")
+    ensure(src_link)
+    shutil.rmtree(os.path.join(src_link, "library"), ignore_errors=True)
+    shutil.copytree(rs_lib, os.path.join(src_link, "library"), symlinks=True)
+    stub = os.path.join(BUILD_TMP, "std-stub")
+    shutil.rmtree(stub, ignore_errors=True)
+    ensure(os.path.join(stub, "src"))
+    with open(os.path.join(stub, "Cargo.toml"), "w") as f:
+        f.write('[package]\nname = "std-stub"\nversion = "0.0.0"\nedition = "2021"\n'
+                '[lib]\npath = "src/lib.rs"\n')
+    with open(os.path.join(stub, "src", "lib.rs"), "w") as f:
+        f.write("pub fn f() {}\n")
+    std_env = dict(os.environ)
+    std_env["RUSTC_BOOTSTRAP"] = "1"
+    std_env["RUSTC"] = wrapper
+    std_env["CARGO_TARGET_DIR"] = os.path.join(BUILD_TMP, "std-target")
+    # Select the target by NAME (via RUST_TARGET_PATH), not by .json path: a path
+    # makes rustc record the triple with a hash suffix, and then the crates no
+    # longer match the plain name that Firefox's configure and cargo ask for.
+    std_env["RUST_TARGET_PATH"] = spec_dir
+    run(["cargo", "build", "--release", "-Zbuild-std=std,panic_abort", "-Zjson-target-spec",
+         "--target", CROSS_TRIPLET], cwd=stub, env=std_env)
+    deps = os.path.join(BUILD_TMP, "std-target", CROSS_TRIPLET, "release", "deps")
+    shutil.rmtree(os.path.join(sysroot, "lib", "rustlib", CROSS_TRIPLET), ignore_errors=True)
+    ensure(dst)
+    for f in glob.glob(os.path.join(deps, "lib*.rlib")) + glob.glob(os.path.join(deps, "lib*.rmeta")):
+        if "std_stub" in os.path.basename(f):
+            continue
+        shutil.copy2(f, dst)
+
+    return wrapper, spec_dir
+
+
+def _firefox_build_from_source(target):
+    """Build Firefox from the release source tarball, cross-compiled for
+    CROSS_TRIPLET, and return the path of the packaged .tar.xz.
+
+    Needs, in this order: phase_gtk3 (gtk+-3.0 and friends in the sysroot),
+    phase_rust (the Rust standard library for the SmechOS triple), and the
+    smechos-builder-ff image (rustc, cbindgen, nasm, node as build tools).
+    C and C++ are compiled with the crosstool-NG GCC against the target
+    sysroot; host tools (nsinstall, build-time generators) use the container
+    compiler. The packaged result is cached under the sources directory, so a
+    re-run of the phase does not rebuild it. SMECH_FIREFOX_CONFIGURE_ONLY=1
+    stops after `mach configure`, which is how cross-build problems are
+    found without a multi-hour compile.
+    """
+    ver     = os.environ.get("FIREFOX_VER", "159.0")
+    src     = sources(target)
+    cached  = os.path.join(src, f"firefox-{ver}-{CROSS_TRIPLET}.tar.xz")
+    if os.path.isfile(cached):
+        log(f"Firefox {ver}: reusing cached build {cached}")
+        return cached
+
+    prefix  = f"{target}/usr"
+    rustlib = os.path.join(prefix, "lib", "rustlib", CROSS_TRIPLET)
+    if not os.path.isdir(rustlib):
+        raise SystemExit(f"Firefox needs the Rust standard library for {CROSS_TRIPLET} "
+                         f"({rustlib}); run the rust phase first")
+    if not os.path.isfile(os.path.join(prefix, "lib", "pkgconfig", "gtk+-3.0.pc")):
+        raise SystemExit("Firefox needs gtk+-3.0 in the sysroot; run the gtk3 phase first")
+
+    tarball = os.path.join(src, f"firefox-{ver}.source.tar.xz")
+    download(f"https://archive.mozilla.org/pub/firefox/releases/{ver}/source/firefox-{ver}.source.tar.xz",
+             tarball)
+    ff_src = os.path.join(BUILD_TMP, "firefox-src")
+    objdir = os.path.join(BUILD_TMP, "firefox-obj")
+    shutil.rmtree(ff_src, ignore_errors=True)
+    extract(tarball, ff_src)
+
+    # Firefox picks its Rust target from `rustc --print target-list`, which has
+    # no entry for a custom JSON target, so it would fall back to the generic
+    # x86_64-unknown-linux-gnu. Teach rust.configure about the SmechOS triple so
+    # the Rust code (Stylo, WebRender, ...) is built for it too.
+    rc = os.path.join(ff_src, "build", "moz.configure", "rust.configure")
+    txt = open(rc).read()
+    anchor = ("def rust_target_triple(rustc, target, rust_supported_targets, arm_target):\n"
+              "    rustc_target = detect_rustc_target(target, arm_target, rust_supported_targets)\n")
+    if anchor not in txt:
+        raise SystemExit("Firefox rust.configure changed; update the SmechOS triple patch")
+    txt = txt.replace(anchor, anchor.replace(
+        "    rustc_target = detect_rustc_target(target, arm_target, rust_supported_targets)\n",
+        f"    rustc_target = detect_rustc_target(target, arm_target, rust_supported_targets)\n"
+        f"    if target.alias == \"{CROSS_TRIPLET}\":\n"
+        f"        rustc_target = \"{CROSS_TRIPLET}\"\n"), 1)
+    open(rc, "w").write(txt)
+
+    wrapper, spec_dir = _ensure_smechos_rust_std()
+
+    tc   = CROSS_TOOLCHAIN_BIN
+    jobs = os.environ.get("FIREFOX_JOBS", "6")
+    mozconfig = os.path.join(ff_src, "mozconfig.smechos")
+    with open(mozconfig, "w") as f:
+        f.write(textwrap.dedent(f"""\
+            export CROSS_COMPILE=1
+            ac_add_options --target={CROSS_TRIPLET}
+            ac_add_options --host=x86_64-pc-linux-gnu
+            # No --with-sysroot: the build root has no glibc headers/libs (they
+            # live in crosstool's own default sysroot, like every other phase).
+            # Headers from the build root come in through -isystem instead.
+            export CFLAGS="-isystem {prefix}/include -isystem {prefix}/include/x86_64-linux-gnu"
+            export CXXFLAGS="-isystem {prefix}/include -isystem {prefix}/include/x86_64-linux-gnu"
+            export CC="{tc}/{CROSS_TRIPLET}-gcc"
+            export CXX="{tc}/{CROSS_TRIPLET}-g++"
+            export AR="{tc}/{CROSS_TRIPLET}-ar"
+            export RANLIB="{tc}/{CROSS_TRIPLET}-ranlib"
+            export STRIP="{tc}/{CROSS_TRIPLET}-strip"
+            export HOST_CC=gcc
+            export HOST_CXX=g++
+            ac_add_options --enable-application=browser
+            ac_add_options --enable-release
+            ac_add_options --enable-optimize
+            ac_add_options --disable-debug
+            ac_add_options --disable-debug-symbols
+            ac_add_options --disable-tests
+            ac_add_options --disable-crashreporter
+            ac_add_options --disable-updater
+            ac_add_options --disable-bootstrap
+            ac_add_options --without-wasm-sandboxed-libraries
+            ac_add_options --enable-linker=bfd
+            ac_add_options --with-libclang-path=/usr/lib/llvm-18/lib
+            ac_add_options --with-clang-path=/usr/bin/clang-18
+            mk_add_options MOZ_OBJDIR={objdir}
+            mk_add_options MOZ_MAKE_FLAGS=-j{jobs}
+        """))
+
+    env = dict(os.environ)
+    env["MOZCONFIG"] = mozconfig
+    env["RUSTC"] = wrapper
+    env["RUST_TARGET_PATH"] = spec_dir
+    env["RUSTC_BOOTSTRAP"] = "1"
+    env["PATH"] = f"{tc}:{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
+    env["PKG_CONFIG_SYSROOT_DIR"] = target
+    env["PKG_CONFIG_LIBDIR"] = ":".join(f"{prefix}/{d}" for d in (
+        "lib/pkgconfig", "share/pkgconfig", "lib/x86_64-linux-gnu/pkgconfig"))
+    env["PKG_CONFIG_PATH"] = ""
+
+    run(["./mach", "--no-interactive", "configure"], cwd=ff_src, env=env)
+    if os.environ.get("SMECH_FIREFOX_CONFIGURE_ONLY") == "1":
+        raise SystemExit("SMECH_FIREFOX_CONFIGURE_ONLY=1: stopping after configure")
+    run(["./mach", "--no-interactive", "build"], cwd=ff_src, env=env)
+    run(["./mach", "--no-interactive", "package"], cwd=ff_src, env=env)
+
+    built = sorted(glob.glob(os.path.join(objdir, "dist", "firefox-*.tar.*")))
+    if not built:
+        raise SystemExit(f"mach package produced no tarball under {objdir}/dist")
+    shutil.copy2(built[-1], cached)
+    return cached
+
 def phase_firefox(target):
-    """Download and extract the official Mozilla Firefox linux64 tarball
+    """Build Firefox from source (cross-compiled; see _firefox_build_from_source)
+    and install it into /opt/firefox. SMECH_FIREFOX_BINARY=1 falls back to
+    downloading the official Mozilla Firefox linux64 tarball instead.
+
+    The notes below describe that official tarball, whose layout the packaged
+    source build reproduces: Install the official Mozilla Firefox linux64 tarball
     into /opt/firefox. Unlike Chrome's Debian-repackaged .deb, upstream
     Firefox ships no system .desktop entry or apt/cron artifacts to strip --
     confirmed via the real tarball listing (firefox-154.0.tar.xz): a single
@@ -10618,9 +11353,13 @@ def phase_firefox(target):
     # urlretrieve follows redirects automatically, and extract()'s `tar -xf`
     # auto-detects the compression format, so the exact upstream extension
     # (tar.xz today) doesn't need to be hardcoded here.
-    url = "https://download.mozilla.org/?product=firefox-latest&os=linux64&lang=en-US"
-    tarball = os.path.join(src, "firefox-latest-linux64.tar.xz")
-    download(url, tarball)
+    if os.environ.get("SMECH_FIREFOX_BINARY") == "1":
+        # Escape hatch: Mozilla's prebuilt tarball (not built from source).
+        url = "https://download.mozilla.org/?product=firefox-latest&os=linux64&lang=en-US"
+        tarball = os.path.join(src, "firefox-latest-linux64.tar.xz")
+        download(url, tarball)
+    else:
+        tarball = _firefox_build_from_source(target)
     log("Extracting Firefox tarball...")
     opt_dir = os.path.join(target, "opt", "firefox")
     shutil.rmtree(opt_dir, ignore_errors=True)
@@ -11104,9 +11843,83 @@ def phase_iso_shim(target):
         ],
         "SMECHVISOR_SHIM", target)
 
+def _debake_tree(target):
+    """Remove the build-root path that ended up inside runtime files.
+
+    Many phases install with --prefix={target}/usr, so the staging path is
+    compiled into binaries (RPATHs, default data and locale dirs, helper
+    paths) and into scripts (shebangs, prefix variables). The path does not
+    exist on the installed system, so e.g. libxkbcommon could not find its
+    keymaps and KWin exited. Fixing every build to use --prefix=/usr with
+    DESTDIR is the real cure; until then this pass cleans the result.
+
+    ELF files: the path is replaced by the same number of slashes, so every
+    string keeps its offset (tail-merged string literals stay valid) and
+    "////...//usr/share/X11/xkb" still resolves to /usr/share/X11/xkb.
+    Text files: the path is simply removed.
+    Build-time metadata (pkg-config, CMake, qmake, headers, SBOMs) keeps the
+    path on purpose: later cross-builds resolve libraries through it.
+    Idempotent.
+    """
+    prefix = target.rstrip("/").encode()
+    slashes = b"/" * len(prefix)
+    skip_dirs = ("usr/include", "usr/lib/pkgconfig", "usr/share/pkgconfig", "usr/lib/cmake",
+                 "usr/share/cmake", "usr/mkspecs", "usr/sbom", "usr/share/doc", "usr/share/man",
+                 "usr/share/info", "usr/lib/debug", "lib/modules", "usr/lib/modules",
+                 "lib/firmware", "usr/lib/firmware", "var/lib", "proc", "sys", "dev", "mnt")
+    skip_suffix = (".pc", ".cmake", ".la", ".prl", ".pri", ".spdx", ".h", ".hpp", ".a", ".o")
+    elf_n = txt_n = 0
+    for d, dirs, files in os.walk(target):
+        rd = os.path.relpath(d, target)
+        if rd.startswith(skip_dirs):
+            dirs[:] = []
+            continue
+        for f in files:
+            if f.endswith(skip_suffix):
+                continue
+            path = os.path.join(d, f)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            try:
+                if os.path.getsize(path) > 200_000_000:
+                    continue
+                with open(path, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                continue
+            if prefix not in data:
+                continue
+            is_elf = data[:4] == b"\x7fELF"
+            if is_elf:
+                new = data.replace(prefix, slashes)
+            elif b"\x00" not in data[:4096]:
+                new = data.replace(prefix, b"")
+            else:
+                continue
+            mode = os.stat(path).st_mode
+            os.chmod(path, mode | 0o200)
+            with open(path, "r+b") as fh:
+                fh.write(new)
+                fh.truncate(len(new))
+            os.chmod(path, mode)
+            if is_elf:
+                elf_n += 1
+            else:
+                txt_n += 1
+    log(f"debake: removed the build path from {elf_n} binaries and {txt_n} text files.",
+        color=GREEN)
+
+
+def phase_debake(target):
+    """Strip the build-root path out of runtime files (see _debake_tree)."""
+    log_phase("debake", "Remove the build path baked into runtime binaries and scripts")
+    _debake_tree(target)
+
+
 def phase_iso_live_smechos(target):
     """Build a SmechOS KDE Plasma live ISO (squashfs + overlayfs + Calamares)."""
     log_phase("iso-live", "Build SmechOS KDE Plasma live ISO")
+    _debake_tree(target)
     # NOT /tmp: this build always runs inside an ephemeral `podman run --rm`
     # container whose /tmp is discarded the instant it exits -- same bug
     # class already fixed once for phase_bundle_packages's output path.
@@ -11266,8 +12079,17 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("cross-deps",         phase_cross_deps,             "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd/kmod/pam/xkbcommon from it too"),
     ("systemd",         phase_systemd,                   "Install systemd from Debian packages"),
     ("dbus-systemd",    phase_dbus_systemd,              "Rebuild dbus with systemd support"),
-    ("networkmanager",  phase_networkmanager,            "Install NetworkManager + wpa_supplicant + iw"),
+    ("netlibs",        phase_netlibs,                   "Cross-build libnl3 and libndp"),
+    ("gnutls",         phase_gnutls,                    "Cross-build the gnutls chain"),
+    ("iwd",            phase_iwd,                       "Cross-build ncurses, readline, ell, iwd and iw"),
+    ("tui",            phase_tui,                       "Cross-build slang, popt and newt"),
+    ("networkmanager", phase_networkmanager,            "Cross-build NetworkManager with the IWD backend"),
     ("polkit",          phase_polkit,                    "Cross-build duktape + polkit"),
+    ("rust",            phase_rust,                      "Cross-build rustc + cargo + std for the SmechOS triple"),
+    ("spk",             phase_spk,                       "Build spk from source for the SmechOS triple"),
+    ("alsa",            phase_alsa,                      "Cross-build alsa-lib"),
+    ("xsm",             phase_xsm,                       "Cross-build libICE and libSM"),
+    ("gtk3",            phase_gtk3,                      "Cross-build GTK3 stack (cairo, pango, gtk3)"),
     ("systemd-config",  phase_systemd_configure,         "Configure baseline systemd state"),
     ("locale",          phase_locale,                    "Generate en_US.UTF-8 locale"),
     ("grub",            phase_grub,                      "Compile GRUB 2.12 EFI + BIOS"),
@@ -11298,6 +12120,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("calamares",       phase_calamares,                 "Build Calamares graphical installer"),
     ("firefox",         phase_firefox,                   "Install Mozilla Firefox stable"),
     ("live-initramfs",  phase_live_initramfs,            "Build busybox live initramfs"),
+    ("debake",          phase_debake,                    "Remove the build path baked into runtime files"),
     ("bundle",          phase_bundle_packages,           "Bundle output into spk-installable .tar.xz packages"),
     ("bundle-spkg",     phase_bundle_spkg_packages,      "Emit per-component .spkg packages from recorded manifests"),
 ]
