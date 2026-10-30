@@ -1919,7 +1919,8 @@ def phase_kernel(target):
     # notes), and gcc -Wno-error=<X> is a hard configure-time error if
     # warning X doesn't exist in the compiler at all -- not silently
     # ignored the way -Wno-<X> would be. Inside this container the bare
-    # `gcc` this build resolves is Ubuntu 24.04's default (GCC 13), so
+    # `gcc` this build resolved (on the builder image of that time) was
+    # Ubuntu 24.04's default (GCC 13), so
     # unconditionally passing this flag was breaking the very first
     # compile (scripts/mod/empty.o) with "no option
     # '-Wunterminated-string-initialization'" -- gate it on the real
@@ -3196,7 +3197,7 @@ def phase_networkmanager(target):
                         "-Dpolkit=false", "-Dselinux=false", "-Dlibaudit=no",
                         "-Dppp=false", "-Dteamdctl=false", "-Dbluez5_dun=false",
                         "-Dmodem_manager=false", "-Dovs=false", "-Debpf=false",
-                        "-Dconcheck=false", "-Dlibpsl=false", "-Dnbft=false",
+                        "-Dconcheck=false", "-Dlibpsl=false",
                         "-Dfirewalld_zone=false", "-Dnm_cloud_setup=false",
                         "-Dintrospection=false", "-Dvapi=false", "-Ddocs=false",
                         "-Dtests=no", "-Dqt=false"],
@@ -7915,7 +7916,9 @@ def phase_plasma_discover(target):
     # so even though the host's libcurl4-openssl-dev is installed (pulled
     # in transitively by libarchive-dev, see Dockerfile), pkg-config never
     # sees its .pc file. The target rootfs already has a *runtime* libcurl
-    # (libcurl-gnutls-flavored, copied in by an earlier package) at the
+    # (libcurl-gnutls-flavored, copied in by an earlier package; since
+    # 2026-10-30 the gnutls it links against is the cross-built one from
+    # phase_gnutls, libcurl itself is still a container copy) at the
     # real arch-specific path -- confirmed via `ls` on a live build -- so
     # this only needs the missing .pc + header half of the usual pattern,
     # not the .so (copying the host's openssl-flavored .so over an
@@ -9762,6 +9765,9 @@ def phase_systemd(target):
          # feature (hexdump's color-highlighted output) on one program,
          # not a program disappearing -- a much narrower, safe scope
          # decision, same as --disable-nls/--without-python above.
+         # Update 2026-10-30: ncurses 6.5 (wide build, with tinfo) is now
+         # cross-built by phase_iwd, but that phase runs after systemd, so
+         # this option stays off.
          "--without-tinfo",
          "--without-python", "--disable-nls"], cwd=bd, env=cross_env)
     run(["make", "-j", nproc()], cwd=bd, env=cross_env)
@@ -9842,6 +9848,9 @@ def phase_systemd(target):
             # file or directory" once the build got far enough (ninja
             # step 419/2576 on the smechos-rc4-minimal profile) to reach
             # it. Not in this chain either -- same call as openssl.
+            # Update 2026-10-30: gnutls 3.8.6 is now cross-built by
+            # phase_gnutls, but that phase runs after systemd, so this
+            # stays disabled.
             "-Dgnutls=disabled",
             # Same pattern again: "pwquality.h: No such file or
             # directory" (ninja step 494/2576). Password-quality checking
