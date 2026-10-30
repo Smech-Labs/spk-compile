@@ -7,19 +7,29 @@ only live in one person's head, they aren't rules, they're mood.
 
 ## 1. Roles
 
-- **Founder.** Holds permanent top-tier veto authority (see §2) while
-  active in the project. There is exactly one Founder at a time.
+Every role is said with "Smech Labs" in front and has a short form: Smech
+Labs Founder (SLF), Smech Labs Steward Founder (SLSF), Smech Labs
+Contributor (SLC), Smech Labs Packager (SLP), Smech Labs Developer (SLD)
+and Smech Labs Admin (SLA).
+
+- **Founder (SLF).** The role itself never changes; it can only be
+  stewarded. Whoever stewards it is a **Smech Labs Steward Founder
+  (SLSF)** and holds permanent top-tier veto authority (see §2) while
+  active in the project. There is exactly one Founder seat at a time.
 - **Pseudo-Founder (pool).** A standing pool of 6-8 Trusted Maintainers
   the Founder designates as succession-eligible (see §3). Each holds
   ordinary Trusted Maintainer veto weight (40) — membership in the pool
   is an eligibility to be *elected* Founder after a succession trigger,
   not a power in itself, and confers nothing until that vote happens.
-- **Trusted Maintainer.** A contributor the Founder has explicitly granted
-  veto authority to (see §2, §5). Not an elected position, not inherited,
-  not permanent by default. The Pseudo-Founder pool is drawn from Trusted
-  Maintainers (§3).
-- **Contributor.** Anyone submitting code, packages, documentation, or
-  other project work. No tier of contribution, including Trusted
+- **Trusted Maintainer (SLD).** A Smech Labs Developer: a contributor who
+  has met the Developer thresholds (see §5) and so holds veto authority
+  (see §2). Earned, not granted at anyone's discretion, and not
+  inherited. Lost only through misconduct (§9). The Pseudo-Founder pool
+  is drawn from Trusted Maintainers (§3).
+- **Packager (SLP) and Admin (SLA).** Roles about upload rights and
+  infrastructure rather than policy (see §8).
+- **Contributor (SLC).** Anyone submitting code, packages, documentation,
+  or other project work. No tier of contribution, including Trusted
   Maintainer or Pseudo-Founder, requires identity disclosure (see §4).
   See [`CONTRIBUTORS.md`](CONTRIBUTORS.md) for who currently holds each
   role, and [`CREDITS.md`](CREDITS.md) for upstream projects and other
@@ -50,8 +60,9 @@ policy decisions:
 - The Founder maintains a standing pool of **6-8 Trusted Maintainers**
   designated as Pseudo-Founders — eligible to be elected Founder after a
   succession trigger, and nothing more until then. Pool membership is
-  revocable and reassignable at the Founder's discretion, the same as any
-  other Trusted Maintainer status, and pool members hold ordinary
+  revocable and reassignable at the Founder's discretion (the designation
+  only; the underlying Trusted Maintainer status is earned, §5), and pool
+  members hold ordinary
   Trusted Maintainer veto weight (40) for as long as the Founder remains
   active.
 - **Succession triggers on either of two events:** the Founder's death,
@@ -98,16 +109,26 @@ convenience for a small project:
   Structural controls address that failure mode directly; identity
   verification would not have.
 
-## 5. Trusted Maintainer Assignment
+## 5. Trusted Maintainer (SLD) Assignment
 
-- Granted solely at the Founder's discretion. This includes the
-  Pseudo-Founder designation (§3), which is a Trusted Maintainer status
-  plus a standing succession designation, not a separate grant process.
-- Revocable solely at the Founder's discretion.
+- Earned by meeting every Developer threshold:
+  - at least 8 months of contribution history;
+  - at least 4 advocates;
+  - approval from 10 existing SLDs, or from 20 SLPs;
+  - a video call proving that a human is behind the contributor's GPG
+    keys. The call never asks for a name or an ID (§4).
+- A Smech Labs Developer gets full upload rights to the repositories, the
+  benefits of a Packager (§8), and a full inbox (a real mailbox, not an
+  alias).
+- The Pseudo-Founder designation (§3) stays at the Founder's discretion,
+  chosen from among SLDs. It is a Trusted Maintainer status plus a
+  standing succession designation, not a separate grant process. The
+  Founder should document *why* it was given, so the reasoning isn't lost
+  if the Founder is later unavailable to explain it.
+- Trusted Maintainer status can be lost only through misconduct (§9).
 - No identity disclosure is required to receive or hold this role (§4).
-- The Founder should document *why* veto authority was granted when
-  assigning it, so the reasoning isn't lost if the Founder is later
-  unavailable to explain it.
+- [OPEN] How the first SLDs and SLPs are appointed, since the approval
+  thresholds can't be met on day one.
 
 ## 6. Release & Code Safeguards (Structural, Identity-Independent)
 
@@ -133,7 +154,37 @@ require a vote at all — normal maintainer review and merge, subject to
 the safeguards in §6. The veto structure in §2 exists for policy-level
 disagreements, not routine development.
 
-## 8. Amending This Document
+## 8. Packagers (SLP) and Admins (SLA)
+
+- **Packager (SLP).** Requires at least 3 months of contribution history
+  and at least 2 advocates. A Packager has limited upload rights to the
+  repositories (an SLD can change what is allowed), can create top-level
+  group namespaces, and can run CI/CD pipelines.
+- **Admin (SLA).** Handles infrastructure: Smech Labs Redodo, sites, email
+  inboxes and the like. The most skilled SLDs in this area are put into an
+  internal election, and the one with the most votes becomes an SLA and
+  joins the admin group.
+- The safeguards in §6 apply to both roles. Admin access to
+  infrastructure does not exempt anyone from multi-signature thresholds
+  or separation of duties.
+- An SLC needs one full week of contribution history.
+
+## 9. Losing and Regaining Roles
+
+- A role is lost only through misconduct. [OPEN] What counts as
+  misconduct.
+- Inactivity never costs anyone a role, however long it lasts.
+- A role lost this way can be regained through an appeal, if the appeal is
+  approved. [OPEN] Who decides appeals.
+
+## 10. Leaving
+
+- **Informal leaving** (the person just stops contributing): their data is
+  kept.
+- **Formal leaving** (the person says they are leaving): they get 120 days
+  to migrate their data. After that, their data is scrubbed.
+
+## 11. Amending This Document
 
 Changes to this document are themselves policy decisions and subject to
 the veto weights in §2.
