@@ -5,7 +5,8 @@ repository is MIT, like the code (see LICENSE).
 
 | File | Origin | License |
 |---|---|---|
-| `logos/plasma.png`, `dolphin.png`, `konsole.png`, `discover.png` | KDE Breeze icons, rendered to 256x256 with rsvg-convert (see `logos/README`) | LGPL-3.0-or-later |
+| `logos/dolphin.png` | Dolphin's own `org.kde.dolphin` icon (2025 redesign) from the Plasma 6.8 build, rendered to 256x256 with rsvg-convert | LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL |
+| `logos/plasma.png`, `konsole.png`, `discover.png` | KDE Breeze icons, rendered to 256x256 with rsvg-convert (see `logos/README`) | LGPL-3.0-or-later |
 | `logos/firefox.png` | Firefox logo from the Firefox 159.0 source (`browser/branding/official`) | Mozilla trademark, not MIT; used to name the application. Status under Mozilla's trademark policy is unconfirmed |
 | `logos/spk.svg`, `logos/spk.png` | Smech Labs; gear-tooth ring from smechlabs-site/logo.svg | MIT |
 | `smechos-logo.png`, `smechos-logo.txt` | SmechOS logo supplied by the maintainer; background removed and converted to a 256x256 PNG and to ASCII art | MIT |

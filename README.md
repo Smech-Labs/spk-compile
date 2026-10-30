@@ -528,8 +528,9 @@ several are labelled `good first issue`.
 MIT — see [LICENSE](LICENSE), except:
 
 - `iso-builder/` is GPL-2.0-or-later, as described in [iso-builder/NOTICE.md](iso-builder/NOTICE.md).
-- The Breeze icons in `config/branding/logos/` (plasma, dolphin, konsole,
-  discover) are LGPL-3.0-or-later (KDE).
+- The KDE icons in `config/branding/logos/` (plasma, dolphin, konsole,
+  discover) are LGPL-3.0 (Breeze: LGPL-3.0-or-later; Dolphin:
+  LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL).
 - `config/branding/logos/firefox.png` is the Mozilla-trademarked Firefox logo, shown
   only to name the application; it is not covered by the MIT license.
 - Images and artwork are MIT too, except the Breeze icons above and the Firefox logo. Origins are

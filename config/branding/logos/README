@@ -6,7 +6,8 @@ firefox.png   Firefox logo, browser/branding/official/default256.png from the
 plasma.png, dolphin.png, konsole.png, discover.png
               Breeze icons (KDE, LGPL-3.0-or-later), rendered to 256x256 with
               rsvg-convert from breeze-dark start-here-kde-plasma,
-              breeze system-file-manager, utilities-terminal, plasmadiscover.
+              Dolphin's own org.kde.dolphin icon (the 2025 redesign, from the
+              Plasma 6.8 / KF 6.31 build; LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL), utilities-terminal, plasmadiscover.
 spk.svg, spk.png
               The spk (Smech Package Keeper) logo, in the Smech Labs
               family: the gear-tooth ring from smechlabs-site/logo.svg in
