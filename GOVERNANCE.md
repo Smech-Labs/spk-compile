@@ -119,7 +119,8 @@ convenience for a small project:
     keys. The call never asks for a name or an ID (§4).
 - A Smech Labs Developer gets full upload rights to the repositories, the
   benefits of a Packager (§8), and a full inbox (a real mailbox, not an
-  alias).
+  alias). Every SLD gets a full inbox, permanently: this does not change
+  as the project grows, and an alias is never substituted for it.
 - The Pseudo-Founder designation (§3) stays at the Founder's discretion,
   chosen from among SLDs. It is a Trusted Maintainer status plus a
   standing succession designation, not a separate grant process. The

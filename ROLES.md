@@ -61,7 +61,8 @@ granted at anyone's discretion.
 - **Rights:**
   - Full upload rights to the repositories.
   - Everything an SLP has.
-  - A full inbox: a real mailbox, not an alias.
+  - A full inbox: a real mailbox, not an alias. This is permanent: it does
+    not change as the project grows.
   - Trusted Maintainer veto weight (40) under `GOVERNANCE.md`.
 
 ### Smech Labs Founder (SLF) and Steward Founder (SLSF)
