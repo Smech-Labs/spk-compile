@@ -6320,7 +6320,12 @@ FLATPAK_FWUPD_CROSS = [
                    "--without-libmount", "--without-selinux", "--without-avahi",
                    "--without-dracut", "--without-mkinitcpio", "--without-composefs",
                    "--disable-man", "--disable-gtk-doc", "--disable-introspection",
-                   "--disable-installed-tests"]),
+                   "--disable-installed-tests",
+                   # AM_PATH_GLIB_2_0 would compile a test against the cross
+                   # glib headers and RUN it on the build machine, where it
+                   # loads the container's glib 2.80.0 and reports a version
+                   # mismatch ("GLib not found"). Meaningless in a cross build.
+                   "--disable-glibtest"]),
     ("flatpak", "1.16.1", "https://github.com/flatpak/flatpak/releases/download/1.16.1/flatpak-1.16.1.tar.xz",
      "meson", ["-Dgir=disabled", "-Dgtkdoc=disabled", "-Ddocbook_docs=disabled", "-Dman=disabled",
                "-Ddconf=disabled", "-Dmalcontent=disabled", "-Dselinux_module=disabled",
