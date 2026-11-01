@@ -414,7 +414,9 @@ QT6_MINOR    = ".".join(QT6_VER.split(".")[:2])
 # download.qt.io is IPv4-only with no reachable NAT64 path from the build
 # host; ftp.fau.de mirrors the same tree over genuine dual-stack IPv6.
 QT6_BASE_URL = f"https://ftp.fau.de/qtproject/official_releases/qt/{QT6_MINOR}/{QT6_VER}/submodules"
-MESA_URL     = f"https://mesa.freedesktop.org/archive/mesa-{MESA_VER}.tar.xz"
+# archive.mesa3d.org directly: mesa.freedesktop.org/archive 308-redirects via
+# plain-HTTP http://mesa3d.org/ before reaching HTTPS.
+MESA_URL     = f"https://archive.mesa3d.org/mesa-{MESA_VER}.tar.xz"
 LIBGLVND_URL = f"https://gitlab.freedesktop.org/glvnd/libglvnd/-/archive/v{LIBGLVND_VER}/libglvnd-v{LIBGLVND_VER}.tar.gz"
 WAYLAND_PROTO_URL = f"https://gitlab.freedesktop.org/wayland/wayland-protocols/-/archive/{WAYLAND_PROTO_VER}/wayland-protocols-{WAYLAND_PROTO_VER}.tar.gz"
 WAYLAND_URL       = f"https://gitlab.freedesktop.org/wayland/wayland/-/archive/{WAYLAND_VER}/wayland-{WAYLAND_VER}.tar.gz"
