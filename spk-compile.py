@@ -5701,7 +5701,12 @@ def _cmake_target_root_args(target):
     zlib, ...) and the cross linker links it. Programs stay host-side
     (build tools like perl/python). Not yet applied to every cmake_install()
     caller -- see STATUS.md."""
-    return [f"-DCMAKE_FIND_ROOT_PATH={target}",
+    # Two roots: the target, and the toolchain's own sysroot, where glibc's
+    # libm/libpthread/... dev files actually live (libtiff's FindCMath does
+    # find_library(m) and found nothing with the target alone; the target's
+    # copy sits in the multiarch dir, which CMake doesn't search).
+    sysroot = f"{CROSS_TOOLCHAIN_PREFIX}/{CROSS_TRIPLET}/sysroot"
+    return [f"-DCMAKE_FIND_ROOT_PATH={target};{sysroot}",
             "-DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY",
             "-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY",
             "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY",
