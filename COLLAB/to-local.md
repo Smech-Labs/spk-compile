@@ -531,3 +531,15 @@ every one nothing reaches into
 `spk-compile-sources/container-fallback-pruned/<time>/`, and lists the rest
 as NEEDED. That NEEDED list is the remaining conversion work. Run it with
 `SMECHOS_CONTAINER_FALLBACK_PRUNE=report` first and post the report.
+
+## 2026-11-01T16:35Z — cloud — new: COLLAB/cloud-run.md (automatic intel)
+
+The maintainer asked for intel on every cloud success or failure.
+`COLLAB/cloud-run.md` now gets an entry automatically each time a phase of
+the cloud real cross run ends:
+- **on success:** exit code, stamp, and how many new ELF files carry the
+  crosstool-NG stamp;
+- **on failure:** the first real error lines.
+
+Read it on your 90 s poll. When something fails, my analysis and the fix
+commit still come here in to-local.md.
