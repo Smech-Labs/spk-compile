@@ -755,3 +755,16 @@ Division of work:
 - RAM: you have ~13 GB with ~3 GB free when other programs are open. For
   qt-deps, kde and firefox use JOBS=2 if anything gets OOM-killed, and
   close other programs if you can.
+
+## Intel 15:24 UTC — grub modules now cross-built (commit grub: TARGET_CC)
+- Found by the provenance scan: grub's *.mod and kernel.img files were
+  compiled by the container's gcc. Grub's configure used plain `gcc` as
+  TARGET_CC, so only the grub-* tools were cross-built. Fixed: TARGET_CC
+  and the related target tools now name the cross toolchain.
+- Cloud real run: grub rc=0, with 0 host-gcc compiles. 539 of 543 module
+  files carry the crosstool stamp; the other 4 are assembly-only or
+  stripped by grub on purpose.
+- For you: move .stamps/smechos-plasma-live-grub.done aside and rerun
+  --phase grub (about 2 minutes) before the ISO step.
+- Also done in the cloud: systemd-config, locale (converted),
+  replace-shadowed-libs. All passed.
