@@ -27,11 +27,15 @@ def mklib(out, soname, versions, comment, work):
     m = os.path.join(work, "x.map")
     with open(c, "w") as f:
         for i, v in enumerate(versions):
-            f.write(f"int f{i}(void){{return {i};}}\n")
+            if not v.endswith("!"):
+                f.write(f"int f{i}(void){{return {i};}}\n")
     with open(m, "w") as f:
         prev = None
         for i, v in enumerate(versions):
-            f.write(f"{v} {{ global: f{i}; " + ("local: *; " if i == 0 else "") +
+            empty = v.endswith("!")
+            v = v.rstrip("!")
+            body = "" if empty else f"global: f{i}; "
+            f.write(f"{v} {{ {body}" + ("local: *; " if i == 0 else "") +
                     "}" + (f" {prev}" if prev else "") + ";\n")
             prev = v
     subprocess.run(["gcc", "-shared", "-fPIC", "-o", out, c, f"-Wl,-soname,{soname}",
@@ -98,6 +102,11 @@ class ReplaceShadowedLibs(unittest.TestCase):
         L(os.path.join(self.top, "libnolink.so.1.10.0"), "libnolink.so.1", ["NL_1"], CROSS)
         L(os.path.join(self.multi, "libnolink.so.1.2.0"), "libnolink.so.1", ["NL_1"], None)
         os.symlink("libnolink.so.1.2.0", os.path.join(self.multi, "libnolink.so.1"))
+        # 1g. the ncurses case: the container copy has an EMPTY version node
+        # (NCURSES6_TINFO_6.4.current) the cross build lacks -> still replaced.
+        L(os.path.join(self.top, "libncw.so.6.5"), "libncw.so.6", ["NCW_6", "NCW_6.5.current!"], CROSS)
+        L(os.path.join(self.multi, "libncw.so.6.4"), "libncw.so.6", ["NCW_6", "NCW_6.4.current!"], None)
+        os.symlink("libncw.so.6.4", os.path.join(self.multi, "libncw.so.6"))
         # 2. ABI downgrade: container defines BAR_3 that the cross build lacks.
         L(os.path.join(self.top, "libbar.so.2.0.0"), "libbar.so.2", ["BAR_1"], CROSS)
         L(os.path.join(self.multi, "libbar.so.2.5.0"), "libbar.so.2", ["BAR_1", "BAR_3"], None)
@@ -140,7 +149,7 @@ class ReplaceShadowedLibs(unittest.TestCase):
         before = sorted(os.listdir(self.multi))
         replaced, kept = spk._replace_shadowed_container_libs(self.target, apply=False)
         self.assertEqual(sorted(r[0] for r in replaced),
-                         ["libdbus-1.so.3", "libdrmx.so.2", "libfoo.so.1", "libinv.so.3", "libnolink.so.1"])
+                         ["libdbus-1.so.3", "libdrmx.so.2", "libfoo.so.1", "libinv.so.3", "libncw.so.6", "libnolink.so.1"])
         self.assertEqual(sorted(os.listdir(self.multi)), before)
 
     def test_env_disable(self):
@@ -154,7 +163,7 @@ class ReplaceShadowedLibs(unittest.TestCase):
 
         replaced, kept = spk._replace_shadowed_container_libs(self.target)
         self.assertEqual(sorted(r[0] for r in replaced),
-                         ["libdbus-1.so.3", "libdrmx.so.2", "libfoo.so.1", "libinv.so.3", "libnolink.so.1"])
+                         ["libdbus-1.so.3", "libdrmx.so.2", "libfoo.so.1", "libinv.so.3", "libncw.so.6", "libnolink.so.1"])
         self.assertEqual([k[0] for k in kept], ["libbar.so.2"])
         self.assertIn("BAR_3", kept[0][3])
 

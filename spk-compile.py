@@ -3184,7 +3184,13 @@ def phase_iwd(target):
                                "--without-manpages", "--without-tests",
                                "--enable-widec", "--enable-pc-files",
                                "--with-pkg-config-libdir=/usr/lib/pkgconfig",
-                               "--disable-stripping"])
+                               "--disable-stripping",
+                               # Same symbol versions as the container's Debian
+                               # ncurses (NCURSESW6_*, NCURSES6_TINFO_*,
+                               # NCURSES6_TIC_*): without them the cross build
+                               # defined none, so replace-shadowed-libs had to keep
+                               # the container copies (local agent's R1 report).
+                               "--with-versioned-syms"])
     # readline asks for "ncurses"; the wide build installs "ncursesw".
     for _n in ("ncurses", "form", "panel", "menu"):
         _pc = os.path.join(target, "usr", "lib", "pkgconfig", f"{_n}.pc")
@@ -9629,6 +9635,24 @@ def _elf_soname_and_verdefs(path):
     return soname, verdefs
 
 
+def _elf_nonempty_verdefs(path):
+    """Version-definition names that at least one defined dynamic symbol
+    carries. An empty node (Debian's libncursesw has NCURSES6_TINFO_6.4.current
+    with no symbols, because those live in its separate libtinfo) cannot be
+    required by any consumer: a binary's version needs only name the versions
+    of symbols it actually uses."""
+    out = subprocess.run([_readelf_bin(), "-W", "--dyn-syms", path],
+                         capture_output=True, text=True).stdout
+    used = set()
+    for line in out.splitlines():
+        f = line.split()
+        if len(f) >= 8 and f[6] != "UND":
+            m = re.search(r"@@?([^@\s]+)$", f[7])
+            if m:
+                used.add(m.group(1))
+    return used
+
+
 def _replace_shadowed_container_libs(target, apply=None):
     """Make every cross-built shared library win over a container copy that
     carries the same SONAME.
@@ -9714,6 +9738,7 @@ def _replace_shadowed_container_libs(target, apply=None):
         # package's binaries bind to them -- exactly the dbus case this
         # function exists for, so they never count as an ABI downgrade.
         _s, old_vd = _elf_soname_and_verdefs(old_real)
+        old_vd &= _elf_nonempty_verdefs(old_real)
         return sorted(v for v in old_vd - new_vd if "PRIVATE" not in v.upper())
 
     def _victims(d, soname):
