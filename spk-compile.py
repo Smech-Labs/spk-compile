@@ -6389,6 +6389,17 @@ def phase_flatpak_fwupd_cross_deps(target):
             sdir = _fetch_extract(target, name, ver, url)
             inner = os.path.join(sdir, f"AppStream-{ver}")
             _patch_appstream_native_version(inner if os.path.isdir(inner) else sdir)
+            # AppStream's data/ step needs a NATIVE appstream (dependency(...,
+            # native: true)) and the cross env's PKG_CONFIG_LIBDIR hides the
+            # build machine's. Same fix as phase_plasma_discover's
+            # kde-discover-native-appstream-pc block: put the native .pc where
+            # the lookup can see it; this very install overwrites it with the
+            # cross-built appstream.pc moments later.
+            _as_pc = os.path.join(target, "usr", "lib", "pkgconfig", "appstream.pc")
+            _native_pc = f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/appstream.pc"
+            if not os.path.isfile(_as_pc) and os.path.isfile(_native_pc):
+                ensure(os.path.dirname(_as_pc))
+                shutil.copy2(_native_pc, _as_pc)
             meson_install(inner if os.path.isdir(inner) else sdir, prefix,
                           extra_args=args + ["-Dlibdir=lib"], env=env,
                           build_dir=os.path.join(BUILD_TMP, "appstream-c-build"),

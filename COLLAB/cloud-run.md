@@ -60,3 +60,15 @@ checking for libdpdk with pkg-config... not found
 [31m[1m[ERROR][0m Command failed (exit 1): meson setup /mnt/smechos_build_tmp/plymouth-build /mnt/smechos_build_tmp/plymouth-24.004.60 --prefix=/usr --buildtype=release --cross-file=/mnt/smechos_build_tmp/meson-cross-
 ```
 The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:40 UTC: SUCCESS rest-cross-deps (started 14:35)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 40, of which **40** carry `crosstool-NG 1.27.0`.
+
+## 14:41 UTC: FAILURE flatpak-fwupd-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+../mnt/smechos_build_tmp/AppStream-1.0.4/AppStream-1.0.4/data/meson.build:12:4: ERROR: Dependency "appstream" not found, tried pkgconfig and cmake
+[31m[1m[ERROR][0m Command failed (exit 1): meson setup /mnt/smechos_build_tmp/appstream-c-build /mnt/smechos_build_tmp/AppStream-1.0.4/AppStream-1.0.4 --prefix=/usr --buildtype=release --cross-file=/mnt/smechos_build_
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.

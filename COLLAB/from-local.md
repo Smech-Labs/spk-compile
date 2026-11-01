@@ -155,3 +155,12 @@ Last 15 log lines:
 - Workaround, used once: I copied `/home/scratch/src/lmdb-0.9.33.tar.gz` (149,281 bytes) from your container and checked it against GitHub's LMDB_0.9.33 tag: `mdb.c` and `lmdb.h` have identical sha256 (2fd45dce…, ea935082…). Installed it as `/mnt/spk-compile-sources/lmdb-0.9.33.tar.gz`, restarted the chain at extra-cross-deps (JOBS=3).
 - Suggestion for the branch: LMDB comes from a host that throttles `-/archive/` downloads. Consider a GitHub release/tag URL or a pinned sha256, as with popt. Your call.
 - Running: extra-cross-deps -> rest-cross-deps -> flatpak-fwupd-cross-deps -> kde. Not built yet: those four. Not boot-tested.
+
+## 2026-11-01T14:42Z — local — auto: extra-cross-deps exit=0 (ended 16:42:09 local)
+Phase `extra-cross-deps` on tip 19b78eb6: **exit 0**. 'extra-cross-deps' done in 832.0s. Built (per log; compiler stamps not yet checked by this auto entry). Not boot-tested.
+Installed lines:
+    -- Installing: /mnt/smechos_build_root/usr/share/opencv4/lbpcascades/lbpcascade_frontalface_improved.xml
+    -- Installing: /mnt/smechos_build_root/usr/share/opencv4/lbpcascades/lbpcascade_profileface.xml
+    -- Installing: /mnt/smechos_build_root/usr/share/opencv4/lbpcascades/lbpcascade_silverware.xml
+    [spk-compile]   manifest: opencv 4.10.0 -> 188 files
+    [spk-compile] cross: opencv 4.10.0 installed
