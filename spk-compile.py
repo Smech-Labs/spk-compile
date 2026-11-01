@@ -843,6 +843,12 @@ def _cross_exe_wrapper():
     os.chmod(path, 0o755)
     return path
 
+# Bump when _meson_cross_file()'s content changes, so a cached file from an
+# older revision in the bind-mounted BUILD_TMP is regenerated.
+_MESON_CROSS_FILE_REV = "meson-cross-file-rev: 2 (host glib tools pinned)"
+_HOST_GLIB_TOOLS = ("glib-compile-resources", "glib-compile-schemas", "glib-mkenums",
+                    "glib-genmarshal", "gdbus-codegen", "gio-querymodules")
+
 def _meson_cross_file():
     """Generate (once per process) a Meson cross-file pointing at the
     RC4/FNDE cross-toolchain (CROSS_TRIPLET), for meson-based phases
@@ -881,14 +887,26 @@ def _meson_cross_file():
         with open(path) as f:
             cached_txt = f.read()
         if (f"llvm-config = '{CROSS_LLVM_CONFIG}'" in cached_txt
-                and os.path.isfile(CROSS_LLVM_CONFIG)):
+                and os.path.isfile(CROSS_LLVM_CONFIG)
+                and _MESON_CROSS_FILE_REV in cached_txt):
             return path
         log(f"Stale {path} (doesn't match this process's CROSS_LLVM_CONFIG "
             f"= {CROSS_LLVM_CONFIG}, or that file doesn't exist here) "
             "-- regenerating.", color=YELLOW)
     ensure(BUILD_TMP)
     wrapper = _cross_exe_wrapper()
+    # Build-time glib tools: always the build machine's own. Meson's gnome
+    # module (find_tool) checks the machine file's [binaries] BEFORE the
+    # gio-2.0/glib-2.0 pkg-config variables, which point at the TARGET's
+    # {target}/usr/bin once glib is cross-built (phase_glib) -- running
+    # those target ELF tools on the build machine would be exactly the
+    # implicit, unwrapped target execution _cross_exe_wrapper() exists to
+    # rule out. Host glib is 2.80.x, same series as phase_glib's, so the
+    # resource/schema formats match. Missing tools are simply left out.
+    glib_tools = ("\n" + " " * 12).join(
+        f"{t} = '{shutil.which(t)}'" for t in _HOST_GLIB_TOOLS if shutil.which(t))
     with open(path, "w") as f:
+        f.write(f"# {_MESON_CROSS_FILE_REV}\n")
         f.write(textwrap.dedent(f"""\
             [binaries]
             c = '{CROSS_TRIPLET}-gcc'
@@ -899,6 +917,7 @@ def _meson_cross_file():
             pkg-config = 'pkg-config'
             llvm-config = '{CROSS_LLVM_CONFIG}'
             exe_wrapper = '{wrapper}'
+            {glib_tools}
 
             [host_machine]
             system = 'linux'
@@ -3032,6 +3051,59 @@ def _cross_autotools_pkg(target, env, name, ver, url, args=(), tarname=None,
         os.remove(la)
     _record_component_manifest(target, name, target, before_snapshot, pkg_version=ver)
     log(f"{name} {ver} installed", color=GREEN)
+
+
+GLIB_VER = "2.80.5"
+GLIB_URL = f"https://download.gnome.org/sources/glib/{GLIB_VER.rsplit('.', 1)[0]}/glib-{GLIB_VER}.tar.xz"
+GLIB_MESON_ARGS = [
+    "-Dtests=false", "-Dinstalled_tests=false", "-Dintrospection=disabled",
+    "-Ddocumentation=false", "-Dman-pages=disabled", "-Dnls=disabled",
+    "-Dselinux=disabled", "-Dsysprof=disabled", "-Dlibelf=disabled",
+    "-Ddtrace=false", "-Dsystemtap=false", "-Doss_fuzz=disabled",
+    "-Dglib_debug=disabled", "-Dxattr=true",
+    # util-linux (phase_systemd) installs with --prefix={target}/usr, so its
+    # mount.pc carries the staging path; with PKG_CONFIG_SYSROOT_DIR that
+    # would double-prefix. GIO falls back to parsing /proc/self/mountinfo,
+    # and Solid uses libmount directly, so nothing in the desktop loses it.
+    "-Dlibmount=disabled",
+]
+
+
+def phase_glib(target):
+    """Cross-build glib (glib, gobject, gio, gmodule, gthread) for the RC4
+    triple. Until now every glib consumer -- NetworkManager, polkit, gtk3,
+    KDE, Discover, Calamares -- built and ran against the Debian glib that
+    _bootstrap_glibc_runtime copies from the build container, with
+    glib-2.0.pc/gio-2.0.pc copied in from the container too (phase_kde's
+    libsecret block, the staging hacks in phase_polkit/phase_gtk3).
+
+    2.80.x on purpose: the container's own glib is 2.80.0 (Ubuntu 24.04),
+    so every consumer built against those headers keeps the same ABI, and
+    the build machine's glib-compile-resources/-schemas -- pinned in
+    _meson_cross_file() -- write the same formats. glib 2.82+ also needs
+    meson >= 1.4 and the image has 1.3.2.
+
+    Installs into {target}/usr/lib (-Dlibdir=lib). The Debian libglib-2.0
+    copy in the multiarch dir is replaced by phase replace-shadowed-libs;
+    glib uses no symbol versioning, so that swap is never blocked.
+    """
+    log_phase("glib", f"Cross-build glib {GLIB_VER}")
+    env = _cross_deps_env(target)
+    prefix = f"{target}/usr"
+    tar = os.path.join(sources(target), os.path.basename(GLIB_URL))
+    download(GLIB_URL, tar)
+    sdir = os.path.join(BUILD_TMP, "glib-src")
+    bdir = os.path.join(BUILD_TMP, "glib-build")
+    shutil.rmtree(sdir, ignore_errors=True)
+    shutil.rmtree(bdir, ignore_errors=True)
+    extract(tar, sdir)
+    meson_install(sdir, prefix, extra_args=GLIB_MESON_ARGS + ["-Dlibdir=lib"],
+                  env=env, build_dir=bdir, cross_file=_meson_cross_file(),
+                  pkg_name="glib", pkg_version=GLIB_VER)
+    _require_cross_pkgconfig(target, ("glib-2.0", "gobject-2.0", "gio-2.0",
+                                      "gio-unix-2.0", "gmodule-2.0"),
+                             "glib's meson install did not produce its .pc files")
+    log(f"glib {GLIB_VER} installed", color=GREEN)
 
 
 def phase_netlibs(target):
@@ -5311,6 +5383,16 @@ KWIN_CROSS_DEPS = [
     ("libepoxy", "1.5.10",
      "https://download.gnome.org/sources/libepoxy/1.5/libepoxy-1.5.10.tar.xz",
      "meson", ["-Ddocs=false", "-Dtests=false", "-Dglx=yes", "-Degl=yes", "-Dx11=true"]),
+    # gudev needs glib (phase glib) + libudev (phase systemd); libwacom needs
+    # gudev + libevdev (cross-deps). udev-dir is explicit so libwacom does
+    # not have to find udev.pc.
+    ("libgudev", "238",
+     "https://download.gnome.org/sources/libgudev/238/libgudev-238.tar.xz",
+     "meson", ["-Dtests=disabled", "-Dintrospection=disabled", "-Dvapi=disabled",
+               "-Dgtk_doc=false"]),
+    ("libwacom", "2.13.0",
+     "https://github.com/linuxwacom/libwacom/releases/download/libwacom-2.13.0/libwacom-2.13.0.tar.xz",
+     "meson", ["-Dtests=disabled", "-Ddocumentation=disabled", "-Dudev-dir=/usr/lib/udev"]),
 ]
 
 
@@ -5329,7 +5411,7 @@ def phase_kwin_cross_deps(target):
 
     KWIN_CROSS_ONLY=lcms2,libXi limits a run to the named packages.
     """
-    log_phase("kwin-cross-deps", "Cross-build lcms2, libxcvt, libXi, libXtst, libxkbfile, libepoxy")
+    log_phase("kwin-cross-deps", "Cross-build lcms2, libxcvt, libXi, libXtst, libxkbfile, libepoxy, libgudev, libwacom")
     env = _cross_deps_env(target)
     prefix = f"{target}/usr"
     only = {n for n in os.environ.get("KWIN_CROSS_ONLY", "").split(",") if n}
@@ -5351,7 +5433,8 @@ def phase_kwin_cross_deps(target):
                       pkg_name=name, pkg_version=ver)
         log(f"kwin-cross-deps: {name} {ver} installed", color=GREEN)
     if not only:
-        _require_cross_pkgconfig(target, ("lcms2", "libxcvt", "xi", "xtst", "xkbfile", "epoxy"),
+        _require_cross_pkgconfig(target, ("lcms2", "libxcvt", "xi", "xtst", "xkbfile", "epoxy",
+                                          "gudev-1.0", "libwacom"),
                                  "kwin-cross-deps did not install everything it builds")
 
 
@@ -5583,68 +5666,13 @@ def phase_kde(target):
     # KWin/Plasma's X11 and colour-management libraries are cross-built by
     # the kwin-cross-deps phase (and libXcursor by gtk3). Until RC4 this spot
     # copied each one's headers, .pc file and sometimes .so out of the build
-    # container (six stamp-guarded blocks, one per bug hit: libxcvt, epoxy +
-    # lcms2 headers, XInput2, XTest, Xcursor, xkbfile). Those container .pc
+    # container (eight stamp-guarded blocks, one per bug hit: libxcvt, epoxy +
+    # lcms2 headers, XInput2, XTest, Xcursor, xkbfile, libwacom, gudev). Those container .pc
     # files point at usr/lib/x86_64-linux-gnu, so kwin linked the container's
     # libraries even after cross-converting. Fail loudly instead of copying.
     _require_cross_pkgconfig(target, ("libxcvt", "epoxy", "lcms2", "xi", "xtst",
-                                      "xcursor", "xkbfile"),
+                                      "xcursor", "xkbfile", "gudev-1.0", "libwacom"),
                              "run --phase kwin-cross-deps (and gtk3 for xcursor)")
-    # plasma-desktop's CMakeLists.txt (line ~170) does a hard
-    # pkg_check_modules(... REQUIRED libwacom) -- unlike the gaps above,
-    # libwacom was never copied into the target sysroot AT ALL (not even
-    # the runtime .so), because the only package that previously wanted it
-    # (wacomtablet) was deliberately skipped earlier in this same list
-    # specifically for lacking libwacom-dev -- except libwacom-dev *is*
-    # already apt-installed in this image (Dockerfile line ~37, pulled in
-    # for xserver-xorg-input-wacom), so plasma-desktop's own hard
-    # requirement is really just another never-copied-to-target gap, not a
-    # genuinely missing host package.
-    _libwacom_stamp = "kde-plasma-desktop-libwacom"
-    if not _phase_done(_profile, _libwacom_stamp):
-        _wacom_arch_libdir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-        ensure(_wacom_arch_libdir)
-        for _f in glob.glob(f"/usr/lib/{MULTIARCH_TRIPLET}/libwacom.so*"):
-            _dst = os.path.join(_wacom_arch_libdir, os.path.basename(_f))
-            if not os.path.lexists(_dst):
-                shutil.copy2(_f, _dst, follow_symlinks=False)
-        _symlink_arch_libs(target)
-        _dst_wacom_hdr = os.path.join(target, "usr", "include", "libwacom-1.0")
-        if not os.path.isdir(_dst_wacom_hdr):
-            shutil.copytree("/usr/include/libwacom-1.0", _dst_wacom_hdr)
-        _dst_wacom_pc = os.path.join(target, "usr", "lib", "pkgconfig", "libwacom.pc")
-        if not os.path.isfile(_dst_wacom_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/libwacom.pc", _dst_wacom_pc)
-        _mark_done(_profile, _libwacom_stamp)
-        log("Copied libwacom lib/headers/.pc into target rootfs", color=GREEN)
-
-    # libwacom.pc itself Requires: gudev-1.0 -- pkg_check_modules checks the
-    # whole Requires chain, not just the top-level module, so this has to
-    # come along too. Separate stamp from _libwacom_stamp above: that one
-    # was already marked done by the first pass at this fix (before gudev's
-    # absence was discovered), so folding this into it would just get
-    # skipped on any machine that already ran that pass once.
-    # gudev-1.0.pc's own Requires (glib-2.0, gobject-2.0) and
-    # Requires.private (libudev) were both already present in target from
-    # earlier phases -- confirmed directly -- only gudev itself was the gap.
-    _gudev_stamp = "kde-plasma-desktop-gudev"
-    if not _phase_done(_profile, _gudev_stamp):
-        _gudev_arch_libdir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-        ensure(_gudev_arch_libdir)
-        for _f in glob.glob(f"/usr/lib/{MULTIARCH_TRIPLET}/libgudev-1.0.so*"):
-            _dst = os.path.join(_gudev_arch_libdir, os.path.basename(_f))
-            if not os.path.lexists(_dst):
-                shutil.copy2(_f, _dst, follow_symlinks=False)
-        _symlink_arch_libs(target)
-        _dst_gudev_hdr = os.path.join(target, "usr", "include", "gudev-1.0")
-        if not os.path.isdir(_dst_gudev_hdr):
-            shutil.copytree("/usr/include/gudev-1.0", _dst_gudev_hdr)
-        _dst_gudev_pc = os.path.join(target, "usr", "lib", "pkgconfig", "gudev-1.0.pc")
-        if not os.path.isfile(_dst_gudev_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/gudev-1.0.pc", _dst_gudev_pc)
-        _mark_done(_profile, _gudev_stamp)
-        log("Copied gudev-1.0 lib/headers/.pc into target rootfs", color=GREEN)
-
     # plasma-desktop's ConfigureChecks.cmake:5 looks up pkg-config variable
     # xkb_base from xkeyboard-config.pc to locate XKB layout data -- this
     # .pc ships under /usr/share/pkgconfig (xkb-data is an arch-independent
@@ -12326,6 +12354,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("cross-deps",         phase_cross_deps,             "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd/kmod/pam/xkbcommon from it too"),
     ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("dbus-systemd",    phase_dbus_systemd,              "Rebuild dbus with systemd support"),
+    ("glib",           phase_glib,                      f"Cross-build glib {GLIB_VER}"),
     ("netlibs",        phase_netlibs,                   "Cross-build libnl3 and libndp"),
     ("gnutls",         phase_gnutls,                    "Cross-build the gnutls chain"),
     ("iwd",            phase_iwd,                       "Cross-build ncurses, readline, ell, iwd and iw"),
@@ -12355,7 +12384,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("mesa",            phase_mesa,                      "Compile Mesa stack"),
     ("qt-deps",         phase_qt_deps,                   "Compile Qt6 modules"),
     # libeis skipped: gitlab releases require auth; not in kwin's REQUIRED list (EIS feature optional)
-    ("kwin-cross-deps",    phase_kwin_cross_deps,        "Cross-build lcms2, libxcvt, libXi, libXtst, libxkbfile, libepoxy"),
+    ("kwin-cross-deps",    phase_kwin_cross_deps,        "Cross-build lcms2, libxcvt, libXi, libXtst, libxkbfile, libepoxy, libgudev, libwacom"),
     ("kde",                phase_kde,                    "Compile KDE Frameworks + Plasma"),
     ("plasma-configure",phase_plasma_configure,          "Configure display manager (PLM, fallback SDDM)"),
     ("kwin-deps",       phase_kwin_deps,                 "Copy KWin dependencies"),
