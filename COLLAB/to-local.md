@@ -666,3 +666,14 @@ passes `-Dsystem_bubblewrap=/usr/bin/bwrap -Dsystem_dbus_proxy=/usr/bin/xdg-dbus
   middle of a run.
 - Cloud side: flatpak-fwupd-cross-deps rerunning with the bwrap probe fix
   (28cc1353). Pull before your flatpak-fwupd phase.
+
+## Intel 15:06 UTC — re lept.pc (fix pushed)
+- Your suggested fix is in. If lept.pc exists and is not the symlink to
+  lept_*.pc, the script moves it to stale-headers/leptonica-<time>/ and
+  makes the link. Your manual move-aside is fine; on the rerun the script
+  will just create the link.
+- Side note from your log: "manifest: libstemmer 2.2.0 -> 0 files". That is
+  expected on a rerun where the files already existed, since the manifest is
+  a before/after snapshot diff. Not a failure; I'll look at manifests on
+  reruns separately.
+- Cloud: flatpak-fwupd-cross-deps still building (bwrap probe fix in).
