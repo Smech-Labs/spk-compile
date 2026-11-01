@@ -5438,6 +5438,143 @@ def phase_kwin_cross_deps(target):
                                  "kwin-cross-deps did not install everything it builds")
 
 
+OPENSSL_VER = "3.0.16"
+OPENSSL_URL = f"https://github.com/openssl/openssl/releases/download/openssl-{OPENSSL_VER}/openssl-{OPENSSL_VER}.tar.gz"
+BZIP2_VER = "1.0.8"
+BZIP2_URL = f"https://sourceware.org/pub/bzip2/bzip2-{BZIP2_VER}.tar.gz"
+
+
+def _cross_openssl(target, env):
+    """OpenSSL 3.0 LTS (same series and sonames, libssl.so.3/libcrypto.so.3,
+    as the container's 3.0.13 that phase_kde used to copy in). Configure
+    reads CC/AR/RANLIB from _cross_deps_env. install_sw + install_ssldirs
+    skip the man pages."""
+    before = _snapshot_tree(target)
+    tar = os.path.join(sources(target), os.path.basename(OPENSSL_URL))
+    download(OPENSSL_URL, tar)
+    sdir = os.path.join(BUILD_TMP, "openssl-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+    run(["./Configure", "linux-x86_64", "--prefix=/usr", "--libdir=lib",
+         "--openssldir=/etc/ssl", "shared", "no-tests"], cwd=sdir, env=env)
+    run(["make", f"-j{nproc()}"], cwd=sdir, env=env)
+    run(["make", f"DESTDIR={target}", "install_sw", "install_ssldirs"], cwd=sdir, env=env)
+    _record_component_manifest(target, "openssl", target, before, pkg_version=OPENSSL_VER)
+    log(f"desktop-cross-deps: openssl {OPENSSL_VER} installed", color=GREEN)
+
+
+def _cross_bzip2(target, env):
+    """bzip2 has no configure and no .pc: build the shared library with its
+    own Makefile-libbz2_so (SONAME libbz2.so.1.0, same as Debian's), install
+    by hand, and write a bzip2.pc so _require_cross_pkgconfig() can check it."""
+    before = _snapshot_tree(target)
+    tar = os.path.join(sources(target), os.path.basename(BZIP2_URL))
+    download(BZIP2_URL, tar)
+    sdir = os.path.join(BUILD_TMP, "bzip2-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+    run(["make", "-f", "Makefile-libbz2_so", f"CC={env['CC']}",
+         "CFLAGS=-fpic -fPIC -Wall -Winline -O2 -g -D_FILE_OFFSET_BITS=64"], cwd=sdir, env=env)
+    libdir = os.path.join(target, "usr", "lib")
+    ensure(libdir)
+    real = f"libbz2.so.{BZIP2_VER}"
+    shutil.copy2(os.path.join(sdir, real), os.path.join(libdir, real))
+    for link in ("libbz2.so.1.0", "libbz2.so.1", "libbz2.so"):
+        p = os.path.join(libdir, link)
+        if os.path.lexists(p):
+            os.remove(p)
+        os.symlink(real, p)
+    ensure(os.path.join(target, "usr", "include"))
+    shutil.copy2(os.path.join(sdir, "bzlib.h"), os.path.join(target, "usr", "include", "bzlib.h"))
+    pcdir = os.path.join(libdir, "pkgconfig")
+    ensure(pcdir)
+    with open(os.path.join(pcdir, "bzip2.pc"), "w") as f:
+        f.write(f"prefix=/usr\nexec_prefix=${{prefix}}\nlibdir=${{exec_prefix}}/lib\n"
+                f"includedir=${{prefix}}/include\n\nName: bzip2\n"
+                f"Description: Lossless, block-sorting data compression library\n"
+                f"Version: {BZIP2_VER}\nLibs: -L${{libdir}} -lbz2\nCflags: -I${{includedir}}\n")
+    _record_component_manifest(target, "bzip2", target, before, pkg_version=BZIP2_VER)
+    log(f"desktop-cross-deps: bzip2 {BZIP2_VER} installed", color=GREEN)
+
+
+# (name, version, url, build system, extra args), after openssl + bzip2.
+DESKTOP_CROSS_DEPS = [
+    ("hunspell", "1.7.2",
+     "https://github.com/hunspell/hunspell/releases/download/v1.7.2/hunspell-1.7.2.tar.gz",
+     "autotools", ["--disable-nls", "--without-ui", "--without-readline"]),
+    ("libical", "3.0.18",
+     "https://github.com/libical/libical/releases/download/v3.0.18/libical-3.0.18.tar.gz",
+     "cmake", ["-DICAL_GLIB=False", "-DGOBJECT_INTROSPECTION=False", "-DICAL_GLIB_VAPI=False",
+               "-DICAL_BUILD_DOCS=False", "-DLIBICAL_BUILD_TESTING=False", "-DSHARED_ONLY=True"]),
+    ("libsecret", "0.21.4",
+     "https://download.gnome.org/sources/libsecret/0.21/libsecret-0.21.4.tar.xz",
+     "meson", ["-Dcrypto=gnutls", "-Dgtk_doc=false", "-Dintrospection=false", "-Dvapi=false",
+               "-Dmanpage=false", "-Dbash_completion=disabled", "-Dtpm2=false", "-Dpam=false"]),
+    ("libva", "2.22.0",
+     "https://github.com/intel/libva/releases/download/2.22.0/libva-2.22.0.tar.bz2",
+     "meson", ["-Dwith_x11=yes", "-Dwith_glx=no", "-Dwith_wayland=yes", "-Denable_docs=false"]),
+    ("zxing-cpp", "2.2.1",
+     "https://github.com/zxing-cpp/zxing-cpp/archive/refs/tags/v2.2.1.tar.gz",
+     "cmake", ["-DBUILD_EXAMPLES=OFF", "-DBUILD_BLACKBOX_TESTS=OFF", "-DBUILD_UNIT_TESTS=OFF",
+               "-DBUILD_PYTHON_MODULE=OFF", "-DBUILD_C_API=OFF",
+               "-DBUILD_READERS=ON", "-DBUILD_WRITERS=ON"]),
+]
+
+
+def phase_desktop_cross_deps(target):
+    """Cross-build the libraries phase_kde's runtime-copy loop used to take
+    from the build container: openssl, bzip2 (karchive), hunspell (sonnet),
+    libical (kcalendarcore), libsecret (kwallet / plasma), libva (kpipewire,
+    ffmpeg consumers) and zxing-cpp (prison). libnm (NetworkManager phase)
+    and libxcb-xtest (cross-deps' libxcb, XTest is on by default) were
+    already cross-built, and are dropped from that loop too.
+
+    Placed before mesa/qt-deps so the Qt and Mesa builds find these instead
+    of the container headers they copied in until now. Still copied from
+    the container (STATUS.md): ffmpeg, freerdp/winpr, opencv, libmm-glib.
+
+    DESKTOP_CROSS_ONLY=libva,zxing-cpp (or openssl, bzip2) limits a run.
+    """
+    log_phase("desktop-cross-deps",
+              "Cross-build openssl, bzip2, hunspell, libical, libsecret, libva, zxing-cpp")
+    env = _cross_deps_env(target)
+    prefix = f"{target}/usr"
+    only = {n for n in os.environ.get("DESKTOP_CROSS_ONLY", "").split(",") if n}
+    if not only or "openssl" in only:
+        _cross_openssl(target, env)
+    if not only or "bzip2" in only:
+        _cross_bzip2(target, env)
+    for name, ver, url, kind, args in DESKTOP_CROSS_DEPS:
+        if only and name not in only:
+            continue
+        if kind == "autotools":
+            _cross_autotools_pkg(target, env, name, ver, url, args=args,
+                                 tarname=f"{name}-{ver}.tar.gz" if url.endswith(".tar.gz") else None)
+            continue
+        tar = os.path.join(sources(target), f"{name}-{ver}" + url[url.index(".tar"):])
+        download(url, tar)
+        sdir = os.path.join(BUILD_TMP, f"{name}-src")
+        bdir = os.path.join(BUILD_TMP, f"{name}-build")
+        shutil.rmtree(sdir, ignore_errors=True)
+        shutil.rmtree(bdir, ignore_errors=True)
+        extract(tar, sdir)
+        if kind == "meson":
+            meson_install(sdir, prefix, extra_args=args + ["-Dlibdir=lib"], env=env,
+                          build_dir=bdir, cross_file=_meson_cross_file(),
+                          pkg_name=name, pkg_version=ver)
+        else:
+            cmake_install(sdir, prefix, extra_args=args + ["-DCMAKE_INSTALL_LIBDIR=lib"],
+                          env=env, build_dir=bdir, pkg_name=name, pkg_version=ver, cross=True)
+        log(f"desktop-cross-deps: {name} {ver} installed", color=GREEN)
+    if not only:
+        _require_cross_pkgconfig(target, DESKTOP_CROSS_PC, "desktop-cross-deps did not install everything")
+
+
+# What phase_kde now requires to be cross-built instead of copying it.
+DESKTOP_CROSS_PC = ("libssl", "libcrypto", "bzip2", "hunspell", "libical", "libsecret-1",
+                    "libva", "zxing", "libnm", "xcb-xtest")
+
+
 def phase_kde(target):
     log_phase("kde", f"Compile KDE Frameworks {KF6_VER} + Plasma {PLASMA_VER}")
     _symlink_arch_libs(target)
@@ -5469,32 +5606,24 @@ def phase_kde(target):
     # were present. Both need their real, ABI-matched runtime .so copied
     # into the target once -- same as phase_xwayland_deps already does for
     # binaries the target rootfs never had either.
+    # openssl, bzip2, hunspell, libical, libsecret, libva and zxing-cpp are
+    # cross-built by desktop-cross-deps; libnm by the networkmanager phase and
+    # libxcb-xtest by cross-deps' libxcb. What is left here is still copied
+    # from the build container: see STATUS.md (ffmpeg, freerdp, opencv and
+    # libmm-glib serve optional features -- krdp, kpipewire recording,
+    # spectacle, ModemManager-qt).
+    _require_cross_pkgconfig(target, DESKTOP_CROSS_PC, "run --phase desktop-cross-deps")
     for libname, glob_pat in ((n, f"/usr/lib/{MULTIARCH_TRIPLET}/{pat}") for n, pat in (
-                               ("libical", "libical*.so*"),
-                               ("libhunspell", "libhunspell*.so*"),
-                               ("libsecret", "libsecret*.so*"),
-                               ("libnm", "libnm.so*"),
                                ("libmm-glib", "libmm-glib.so*"),
-                               ("libxcb-xtest", "libxcb-xtest.so*"),
                                ("libavcodec", "libavcodec.so*"),
                                ("libavutil", "libavutil.so*"),
                                ("libavformat", "libavformat.so*"),
                                ("libavfilter", "libavfilter.so*"),
                                ("libswscale", "libswscale.so*"),
-                               ("libva", "libva*.so*"),
                                ("libfreerdp", "libfreerdp*.so*"),
                                ("libwinpr", "libwinpr*.so*"),
                                ("libopencv_core", "libopencv_core.so*"),
-                               ("libopencv_imgproc", "libopencv_imgproc.so*"),
-                               ("libZXing", "libZXing.so*"),
-                               # karchive hard-needs both for its 7z (AES,
-                               # OpenSSL) and .bz2 filters -- same "never
-                               # cross-built, genuinely absent" gap as the
-                               # others above, confirmed via the same fatal
-                               # "No such file or directory" compile errors.
-                               ("libssl", "libssl.so*"),
-                               ("libcrypto", "libcrypto.so*"),
-                               ("libbz2", "libbz2.so*"))):
+                               ("libopencv_imgproc", "libopencv_imgproc.so*"))):
         stamp = f"kde-{libname}-runtime"
         if _phase_done(_profile, stamp):
             continue
@@ -5778,30 +5907,11 @@ def phase_kde(target):
         _mark_done(_profile, _qrencode_dmtx_hdr_stamp)
         log("Copied qrencode.h + dmtx.h headers into target rootfs", color=GREEN)
 
-    _libnm_pc_stamp = "kde-libnm-pc"
-    if not _phase_done(_profile, _libnm_pc_stamp):
-        # networkmanager-qt's own CMakeLists.txt makes two independent
-        # pkg_search_module(... REQUIRED ...) calls: libnm>=1.4.0 and
-        # gio-2.0. gio-2.0's .pc was already covered by the libsecret-pc
-        # fix above, but libnm-dev was never installed in this image at
-        # all -- unlike every other fix in this phase, even the
-        # container's own /usr has no libnm.pc or libnm/ headers until
-        # this apt-get runs (the runtime libnm.so is already present in
-        # target from an earlier phase; only the dev headers/.pc are
-        # missing).
-        if not _in_matching_build_image():
-            err("kde-libnm-pc fix requires running inside the Ubuntu-24.04 "
-                "build image (see _in_matching_build_image) to apt-get "
-                "install libnm-dev.")
-        run(["apt-get", "update", "-qq"])
-        run(["apt-get", "install", "-y", "-qq", "libnm-dev"])
-        _libnm_hdr_dst = os.path.join(target, "usr", "include", "libnm")
-        if not os.path.isdir(_libnm_hdr_dst):
-            shutil.copytree("/usr/include/libnm", _libnm_hdr_dst)
-        _libnm_pc_dst = os.path.join(target, "usr", "lib", "pkgconfig", "libnm.pc")
-        shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/libnm.pc", _libnm_pc_dst)
-        _mark_done(_profile, _libnm_pc_stamp)
-        log("Installed libnm-dev; copied libnm headers/.pc into target rootfs", color=GREEN)
+    # networkmanager-qt's pkg_search_module(libnm) used to be satisfied here by
+    # apt-installing libnm-dev INTO THE BUILD CONTAINER mid-build and
+    # overwriting the cross-built libnm.pc with Ubuntu's, so NetworkManager-qt
+    # linked the container's libnm. The networkmanager phase cross-builds
+    # libnm (-Dlibdir=lib); _require_cross_pkgconfig() above checks it.
 
     _modemmanager_pc_stamp = "kde-modemmanager-pc"
     if not _phase_done(_profile, _modemmanager_pc_stamp):
@@ -12381,6 +12491,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("wayland-protocols",  phase_wayland_protocols,      f"Build wayland-protocols {WAYLAND_PROTO_VER}"),
     ("libinput",           phase_libinput,               f"Build libinput {LIBINPUT_VER}"),
     ("libglvnd",       phase_libglvnd,                  "Cross-build libglvnd (GL/EGL/GLX dispatch)"),
+    ("desktop-cross-deps", phase_desktop_cross_deps,     "Cross-build openssl, bzip2, hunspell, libical, libsecret, libva, zxing-cpp"),
     ("mesa",            phase_mesa,                      "Compile Mesa stack"),
     ("qt-deps",         phase_qt_deps,                   "Compile Qt6 modules"),
     # libeis skipped: gitlab releases require auth; not in kwin's REQUIRED list (EIS feature optional)
