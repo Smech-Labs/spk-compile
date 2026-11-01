@@ -1,0 +1,178 @@
+# Cloud real cross run: automatic per-phase intel
+
+RC4 toolchain, fresh scratch root, `spk-compile.py` phases in profile order.
+Written by a watcher in the cloud container on every phase success or failure;
+the cloud agent adds analysis and fixes in to-local.md.
+
+## Results up to 14:10 UTC (before the watcher started)
+- **Passed**, output checked for the crosstool-NG stamp: userland-glibc etc cmake-bootstrap cross-deps systemd dbus-systemd glib netlibs gnutls iwd tui networkmanager polkit alsa xsm image-cross-deps wayland wayland-protocols libglvnd gtk3 libinput desktop-cross-deps 
+- **Failures so far and their fixes** (on the branch): cross-deps (xorgproto 405: x.org plain-HTTP redirect → `6275f07`/`445b185a`); netlibs (libndp plain HTTP → `b02a9489`); gnutls (no GMP → `11c273d0`); tui (slang png.h → `407c9829`; popt autopoint → `b4629093`); image-cross-deps (libtiff libm, cmake root → `491925f0`); gtk3 (libepoxy, wayland order → `d4080ada`; libXi → `855da00a`; libdbus rpath-link → `77c6de03`).
+
+## 14:11 UTC: SUCCESS media-cross-deps (started 14:05)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 27, of which **27** carry `crosstool-NG 1.27.0`.
+
+## 14:15 UTC: SUCCESS icu (started 14:11)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 22, of which **21** carry `crosstool-NG 1.27.0`.
+
+## 14:15 UTC: SUCCESS kwin-cross-deps (started 14:15)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 18, of which **18** carry `crosstool-NG 1.27.0`.
+
+## 14:19 UTC: FAILURE extra-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+Package xorg-macros was not found in the pkg-config search path.
+Package 'xorg-macros', required by 'virtual:world', not found
+[0m[1m[spk-compile][0m $ /usr/local/bin/cmake /mnt/smechos_build_tmp/libarchive-3.7.7 -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DCMAKE_SKIP_BUILD_RPATH=FALSE -DCMAKE_BUILD_WITH_INSTALL_RPATH=FAL
+-- Looking for 3 include files sys/types.h, ..., attr/xattr.h - not found
+-- Looking for 4 include files sys/types.h, ..., copyfile.h - not found
+-- Looking for 4 include files sys/types.h, ..., direct.h - not found
+-- Looking for 6 include files sys/types.h, ..., ext2fs/ext2_fs.h - not found
+-- Looking for 10 include files sys/types.h, ..., io.h - not found
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:26 UTC: SUCCESS extra-cross-deps (started 14:21)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 31, of which **31** carry `crosstool-NG 1.27.0`.
+
+## 14:28 UTC: FAILURE rest-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+-- Looking for direct.h - not found
+-- Looking for io.h - not found
+-- Looking for sqlite3_close in sqlite3 - not found
+configure: error: Unable to find libltdl.
+[31m[1m[ERROR][0m Command failed (exit 1): ./configure --host=x86_64-smechos-linux-gnu --prefix=/usr --libdir=/usr/lib --sysconfdir=/etc --localstatedir=/var --disable-static --disable-oss --disable-gstreamer --disabl
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:34 UTC: FAILURE rest-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+-- Looking for direct.h - not found
+-- Looking for io.h - not found
+-- Looking for sqlite3_close in sqlite3 - not found
+checking for libdpdk with pkg-config... not found
+../mnt/smechos_build_tmp/plymouth-24.004.60/meson.build:40:23: ERROR: Dependency "xkeyboard-config" not found, tried pkgconfig
+[31m[1m[ERROR][0m Command failed (exit 1): meson setup /mnt/smechos_build_tmp/plymouth-build /mnt/smechos_build_tmp/plymouth-24.004.60 --prefix=/usr --buildtype=release --cross-file=/mnt/smechos_build_tmp/meson-cross-
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:40 UTC: SUCCESS rest-cross-deps (started 14:35)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 40, of which **40** carry `crosstool-NG 1.27.0`.
+
+## 14:41 UTC: FAILURE flatpak-fwupd-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+../mnt/smechos_build_tmp/AppStream-1.0.4/AppStream-1.0.4/data/meson.build:12:4: ERROR: Dependency "appstream" not found, tried pkgconfig and cmake
+[31m[1m[ERROR][0m Command failed (exit 1): meson setup /mnt/smechos_build_tmp/appstream-c-build /mnt/smechos_build_tmp/AppStream-1.0.4/AppStream-1.0.4 --prefix=/usr --buildtype=release --cross-file=/mnt/smechos_build_
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:44 UTC: FAILURE flatpak-fwupd-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+configure: error: GLib not found
+[31m[1m[ERROR][0m Command failed (exit 1): ./configure --host=x86_64-smechos-linux-gnu --prefix=/usr --libdir=/usr/lib --sysconfdir=/etc --localstatedir=/var --disable-static --with-curl --without-soup --without-soup3
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:47 UTC: FAILURE flatpak-fwupd-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+configure: error: Package requirements (e2p) were not met:
+Package 'e2p', required by 'virtual:world', not found
+[31m[1m[ERROR][0m Command failed (exit 1): ./configure --host=x86_64-smechos-linux-gnu --prefix=/usr --libdir=/usr/lib --sysconfdir=/etc --localstatedir=/var --disable-static --with-curl --without-soup --without-soup3
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:51 UTC: FAILURE flatpak-fwupd-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+make[1]: [Makefile:379: libext2fs.dvi] Error 1 (ignored)
+  because gtk-doc >= 1.15 is not found.
+../mnt/smechos_build_tmp/flatpak-1.16.1/meson.build:266:2: ERROR: Problem encountered: python3 "pyparsing" module is required
+[31m[1m[ERROR][0m Command failed (exit 1): meson setup /mnt/smechos_build_tmp/flatpak-build /mnt/smechos_build_tmp/flatpak-1.16.1 --prefix=/usr --buildtype=release --cross-file=/mnt/smechos_build_tmp/meson-cross-smech
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:55 UTC: FAILURE flatpak-fwupd-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+make[1]: [Makefile:379: libext2fs.dvi] Error 1 (ignored)
+  because gtk-doc >= 1.15 is not found.
+../mnt/smechos_build_tmp/flatpak-1.16.1/meson.build:463:2: ERROR: Git command failed: ['/usr/bin/git', 'fetch', '--depth', '1', 'origin', '9ca3b05ec787acfb4b17bed37db5719fa777834f']
+[31m[1m[ERROR][0m Command failed (exit 1): meson setup /mnt/smechos_build_tmp/flatpak-build /mnt/smechos_build_tmp/flatpak-1.16.1 --prefix=/usr --buildtype=release --cross-file=/mnt/smechos_build_tmp/meson-cross-smech
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:59 UTC: FAILURE flatpak-fwupd-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+make[1]: [Makefile:379: libext2fs.dvi] Error 1 (ignored)
+  because gtk-doc >= 1.15 is not found.
+../mnt/smechos_build_tmp/flatpak-1.16.1/meson.build:302:6: ERROR: Problem encountered: system_bubblewrap must be version >= 0.10.0 (found: 0.9.0)
+[31m[1m[ERROR][0m Command failed (exit 1): meson setup /mnt/smechos_build_tmp/flatpak-build /mnt/smechos_build_tmp/flatpak-1.16.1 --prefix=/usr --buildtype=release --cross-file=/mnt/smechos_build_tmp/meson-cross-smech
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 15:06 UTC: SUCCESS flatpak-fwupd-cross-deps (started 15:03)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 56, of which **56** carry `crosstool-NG 1.27.0`.
+
+## 15:13 UTC: SUCCESS systemd-config (started 15:13)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 15:13 UTC: FAILURE locale (rc=1, nostamp)
+First real errors from the log:
+```
+[31m[1m[ERROR][0m Command failed (exit 100): apt-get update -qq
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 15:16 UTC: SUCCESS locale (started 15:16)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 15:19 UTC: SUCCESS grub (started 15:16)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 23, of which **23** carry `crosstool-NG 1.27.0`.
+
+## 15:19 UTC: SUCCESS replace-shadowed-libs (started 15:19)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 15:23 UTC: SUCCESS grub (started 15:21)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 23, of which **23** carry `crosstool-NG 1.27.0`.
+
+## 15:43 UTC: SUCCESS kernel (started 15:25)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 15:45 UTC: SUCCESS firmware (started 15:43)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 15:47 UTC: SUCCESS python (started 15:45)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 3, of which **3** carry `crosstool-NG 1.27.0`.
+
+## 15:49 UTC: FAILURE llvm-bootstrap (rc=1, nostamp)
+First real errors from the log:
+```
+-- Looking for valgrind/valgrind.h - not found
+-- Looking for CrashReporterClient.h - not found
+-- Looking for pfm_initialize in pfm - not found
+-- Performing Test C_SUPPORTS_WERROR_UNGUARDED_AVAILABILITY_NEW
+-- Performing Test C_SUPPORTS_WERROR_UNGUARDED_AVAILABILITY_NEW - Failed
+-- Looking for __unw_add_dynamic_fde - not found
+-- Looking for mallctl - not found
+-- Looking for malloc_zone_statistics - not found
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.

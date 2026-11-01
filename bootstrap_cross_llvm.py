@@ -29,14 +29,25 @@ Flag that honestly rather than claiming it's proven.
 import os, subprocess, sys, multiprocessing
 
 CROSS_TRIPLET = "x86_64-smechos-linux-gnu"
-CROSS_TOOLCHAIN_BIN = os.path.expanduser(f"~/x-tools/{CROSS_TRIPLET}/bin")
+# Same variable spk-compile.py reads (the cloud container keeps it in /opt).
+CROSS_TOOLCHAIN_BIN = os.path.join(
+    os.environ.get("SMECHOS_TOOLCHAIN_PREFIX", os.path.expanduser(f"~/x-tools/{CROSS_TRIPLET}")),
+    "bin")
 
 LLVM_TAG = "llvmorg-20.1.2"
-LLVM_URL = f"https://github.com/llvm/llvm-project/archive/refs/tags/{LLVM_TAG}.tar.gz"
+# The release tarball, not GitHub's /archive/ snapshot: it has a detached
+# signature (verified 2026-11-01 with LLVM's release-keys.asc, "Good
+# signature from Tom Stellard", key 474E22316ABF4785A88C6E8EA2C794A986419D8A)
+# and a fixed hash.
+LLVM_URL = ("https://github.com/llvm/llvm-project/releases/download/"
+            f"{LLVM_TAG}/llvm-project-20.1.2.src.tar.xz")
+LLVM_SHA256 = "f0a4a240aabc9b056142d14d5478bb6d962aeac549cbd75b809f5499240a8b38"
 
-SPIRV_TRANSLATOR_BRANCH = "llvm_release_200"
-SPIRV_TRANSLATOR_URL = (f"https://github.com/KhronosGroup/SPIRV-LLVM-Translator/"
-                         f"archive/refs/heads/{SPIRV_TRANSLATOR_BRANCH}.tar.gz")
+# Pinned tag on KhronosGroup's llvm_release_200 branch (the branch head was
+# this exact commit on 2026-11-01); the commit is checked after the clone.
+SPIRV_TRANSLATOR_BRANCH = "v20.1.19"
+SPIRV_TRANSLATOR_COMMIT = "33bd8b8a3b8e243f54fc6b472ebdf718480d4374"
+SPIRV_TRANSLATOR_URL = "https://github.com/KhronosGroup/SPIRV-LLVM-Translator.git"
 
 WORKDIR = os.environ.get("SMECHOS_LLVM_WORKDIR",
                           os.path.expanduser("~/smechos-work/llvm-cross-workdir"))
@@ -57,14 +68,42 @@ def run(cmd, cwd=None):
     subprocess.run(cmd, cwd=cwd, check=True)
 
 
-def fetch_and_extract(url, dest_dir, strip_name):
-    os.makedirs(os.path.dirname(dest_dir), exist_ok=True)
-    tarball = dest_dir + ".tar.gz"
+def _sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fetch_llvm():
+    """Release tarball -> LLVM_SRC, SHA-256 checked before extracting."""
+    os.makedirs(WORKDIR, exist_ok=True)
+    tarball = os.path.join(WORKDIR, os.path.basename(LLVM_URL))
     if not os.path.exists(tarball):
-        run(["curl", "-L", "-o", tarball, url])
-    if not os.path.isdir(dest_dir):
-        extract_to = os.path.dirname(dest_dir)
-        run(["tar", "xf", tarball, "-C", extract_to])
+        run(["curl", "-fL", "-o", tarball, LLVM_URL])
+    got = _sha256(tarball)
+    if got != LLVM_SHA256:
+        sys.exit(f"{tarball}: SHA-256 {got} != {LLVM_SHA256}")
+    if not os.path.isdir(LLVM_SRC):
+        tmp = LLVM_SRC + ".extract"
+        os.makedirs(tmp, exist_ok=True)
+        run(["tar", "xf", tarball, "-C", tmp, "--strip-components=1"])
+        os.rename(tmp, LLVM_SRC)
+
+
+def fetch_spirv_translator():
+    """Shallow clone of the pinned tag; the commit must match."""
+    if not os.path.isdir(SPIRV_SRC):
+        os.makedirs(SPIRV_WORKDIR, exist_ok=True)
+        run(["git", "clone", "--depth", "1", "--branch", SPIRV_TRANSLATOR_BRANCH,
+             SPIRV_TRANSLATOR_URL, SPIRV_SRC])
+    head = subprocess.run(["git", "-C", SPIRV_SRC, "rev-parse", "HEAD"],
+                          capture_output=True, text=True, check=True).stdout.strip()
+    if head != SPIRV_TRANSLATOR_COMMIT:
+        sys.exit(f"SPIRV-LLVM-Translator {SPIRV_TRANSLATOR_BRANCH} is {head}, "
+                 f"expected {SPIRV_TRANSLATOR_COMMIT}")
 
 
 def write_toolchain_file():
@@ -132,7 +171,13 @@ def stage2_cross_llvm_clang():
          "-DLLVM_ENABLE_RTTI=ON",
          f"-DCLANG_TABLEGEN={clang_tblgen}",
          f"-DCLANG_TABLEGEN_EXE={clang_tblgen}"], cwd=WORKDIR)
-    run(["ninja", "-C", CROSS_BUILD])
+    # SMECHOS_LLVM_NINJA_TARGETS="..." builds only those targets (and what
+    # they depend on) instead of everything -- every LLVM tool is statically
+    # linked here, so "all" needs far more disk than Mesa uses. The cloud
+    # run passes: llvm-config lib/all clang clang-libraries tools/libclc/all
+    # (ninja directory targets; there is no "libclc" or "llvm-libraries").
+    targets = os.environ.get("SMECHOS_LLVM_NINJA_TARGETS", "").split()
+    run(["ninja", "-C", CROSS_BUILD, *targets])
 
 
 def stage3_spirv_translator():
@@ -197,10 +242,10 @@ def main():
           "intended before continuing.")
 
     write_toolchain_file()
-    fetch_and_extract(LLVM_URL, LLVM_SRC, LLVM_TAG)
+    fetch_llvm()
     stage1_native_tblgen()
     stage2_cross_llvm_clang()
-    fetch_and_extract(SPIRV_TRANSLATOR_URL, SPIRV_SRC, SPIRV_TRANSLATOR_BRANCH)
+    fetch_spirv_translator()
     stage3_spirv_translator()
     fix_spirv_pc_and_headers()
 

@@ -1,0 +1,10 @@
+# Paths that stay internal (GitLab only) and are never exported to the public
+# GitHub repo by tools/export-public.sh. rsync --exclude-from syntax: a
+# trailing / matches a directory.
+COLLAB/
+CLOUD_SESSION_BRIEF.md
+STATUS.md
+Dockerfile.unstable
+ROLES.md
+tools/export-public.sh
+.public-exclude

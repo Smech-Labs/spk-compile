@@ -66,6 +66,83 @@ The brief's summary predates a lot of work already on `main`:
 | 12 | `container-fallback`: DT_NEEDED walk; unused container copies **moved** to a backup dir (default), Chrome moved out | yes (39d23ed) | n/a | no | `tests/test_container_fallback.py` |
 | 13 | grub keeps `.comment` (no `-fno-ident`, no `-R .comment`); Firefox = latest release (product-details), existing source cross build | yes (39d23ed) | **no** | no | grub-2.12 sources checked; latest = 159.0 resolved |
 
+
+## Real cross run in the cloud container (RC4 toolchain, fresh scratch root)
+
+Since 2026-11-01 the cloud container has had the real toolchain (sent over the
+tunnel, SHA-256 verified). It runs the actual `spk-compile.py` phases, in
+profile order, into an empty build root, so it finds what a long-lived root
+hides. **Completed 2026-11-01 15:06 UTC, every phase rc=0 and stamped:**
+userland-glibc, etc, cmake-bootstrap, cross-deps (82/82 libs), systemd,
+dbus-systemd, glib, netlibs, gnutls, iwd (ncurses with 30 version nodes),
+tui, networkmanager, polkit, alsa, xsm, wayland, wayland-protocols,
+libglvnd, image-cross-deps, gtk3, libinput, desktop-cross-deps,
+media-cross-deps, icu, kwin-cross-deps, extra-cross-deps, rest-cross-deps,
+flatpak-fwupd-cross-deps. Not in this run: rust, spk, systemd-config,
+locale, grub, mesa, qt-deps, kde and everything after it (the laptop runs
+those; it has mesa, and is on its way to kde).
+
+Provenance after the run (ELF `.comment` has "crosstool-NG"): 2366 ELF
+files under usr/{bin,sbin,lib,libexec}, 1213 cross-built. 1150 of the
+other 1153 are `_bootstrap_glibc_runtime`'s container copies in
+usr/lib/x86_64-linux-gnu, which `replace-shadowed-libs` and
+`container-fallback` (not yet run here) swap or move out. The remaining
+three: `usr/sbin/ldconfig` and `usr/lib/dbus-1.0/dbus-daemon-launch-helper`
+were container copies (fixed in 06612d2, see table), and
+`libicudata.so.74.2` is cross-built but data-only, so it has no
+`.comment`. The flatpak/ostree/fwupd stack checked one by one: flatpak,
+ostree, bwrap, xdg-dbus-proxy, fwupdmgr, fwupd, libflatpak, libostree,
+libfwupd, libjcat, libusb, libappstream, libxmlb, libgpgme, libfuse3,
+mke2fs, libext2fs are all cross-built.
+Nothing from this run has been boot-tested.
+
+**Continued 2026-11-01 15:13–15:50 UTC, all rc=0 and stamped:**
+systemd-config, locale (converted: no Ubuntu packages; en_US.UTF-8 compiled
+with the toolchain's glibc 2.41 localedef, checked in a chroot), grub
+(rebuilt with TARGET_CC: 539 of 543 module files cross-stamped, the rest
+assembly-only or stripped by grub), replace-shadowed-libs, kernel (Linux
+6.12.16, modules cross-stamped), firmware, python. Now running: the LLVM
+20.1.2 bootstrap for mesa (signed release tarball, SPIRV translator pinned
+to v20.1.19), then mesa. Still to build in the cloud: rust, spk, qt-deps,
+kde and the later phases, then bundle-spkg.
+
+Deliverable (the maintainer's request): one zip of every .spkg needed to
+build a SmechOS ISO, picked up by the local agent over the tunnel, which
+then builds the SquashFS and ISO and boot-tests it. bundle-spkg now also
+packages every path no component manifest owns as `smechos-base-files`
+(a dry run found 6032, including the cross-deps runtime libraries and
+/etc), so an image made only from the packages is complete.
+Cloud disk is ~14 GB free; `SMECHOS_CLEAN_BUILD_TMP=1` drops finished
+build dirs. Firefox from source may not fit.
+
+Fixes it forced, all now in `spk-compile.py`:
+
+| Problem | Why the old root hid it | Fix |
+|---|---|---|
+| X.org tarballs via a plain-HTTP redirect | the redirect works, unencrypted | `download()` goes to https://xorg.freedesktop.org directly |
+| libndp over plain HTTP | works, unencrypted | upstream GitHub tag over HTTPS (+ autoreconf) |
+| popt over plain HTTP | works, unencrypted | Debian release tarball over HTTPS, SHA-256 from the signed .dsc (`_require_sha256`) |
+| gnutls needs GMP, built only in the KDE Gear section | GMP left from an earlier run | GMP built first in phase_gnutls |
+| slang auto-detected optional modules (png.h) | png files in the root | `--without-png/pcre/onig/z` |
+| CMake could not find libm | sysroot outside CMAKE_FIND_ROOT_PATH | toolchain sysroot added to the find root |
+| gtk3 needed epoxy, Wayland and libXi first | left from earlier runs | built in the right order |
+| cross libdbus linked the container libdbus | multiarch copy present | rpath-link of the multiarch dir in both cross envs |
+| OpenCV could not find zlib.h | headers in default paths | `_cross_deps_env` sets CXXFLAGS too |
+| libltdl, xkeyboard-config, AppStream's native appstream.pc, ostree glibtest, e2fsprogs before ostree, pyparsing for flatpak | present in the old root or the container | built or provided in the phase |
+| flatpak git-fetched bubblewrap/xdg-dbus-proxy wraps | n/a (new) | both cross-built from release tarballs; `--wrap-mode=nodownload` |
+| flatpak probed the container's bwrap 0.9.0 with --version | n/a (new) | probe skipped (`_patch_flatpak_system_exe_check`); target has 0.11.0 |
+| ldconfig was the container's glibc 2.39 binary | nothing checked it | from the toolchain sysroot (glibc 2.41); ISO cache made with it |
+| container dbus launch helper at the Debian path | unused, unnoticed | no longer copied; leftover moved aside |
+
+Found by the local agent on its long-lived root (a fresh root cannot hit
+these): an old libpcap pcap.h shadowing the new source, and Ubuntu's
+regular-file lept.pc. Both are now moved to `spk-compile-sources/stale-headers/`
+before the build (`STALE_HEADER_PATHS`, leptonica branch).
+
+Session-only workarounds (not in the script): GitHub `/archive/` tarballs are
+seeded from `git archive` of the same tags, because the cloud session's proxy
+blocks that endpoint.
+
 ## Phases still to verify on a real build
 
 Needs a real build root and toolchain (the local agent):
@@ -82,23 +159,23 @@ Needs a real build root and toolchain (the local agent):
   kpipewire and spectacle rebuilt against them.
 - R6: `image-cross-deps`, `extra-cross-deps`, `xwayland-deps`, `kwin-deps`, then
   the KDE consumers and Mesa (with the maintainer's patch), then boot.
-- **Still copied from the build container** (recounted after 3f57cd4):
-  - `phase_kde`, 14 blocks. Already no-ops once the cross builds exist:
-    bzip2/openssl headers, libical header, qrencode/dmtx (dmtx still the
-    container's), libsecret .pc chain (still adds libgcrypt/gpg-error/selinux
-    .pc and headers). Feature libraries not yet cross-built: ICU (headers +
-    .pc; the runtime libicu is a container copy, and Qt/KWin link it), boost
-    (headers only), pcap + lm-sensors, libcanberra, tesseract + leptonica
-    (spectacle OCR), libpulse, plymouth, flatpak + ostree. Data only:
-    gsettings schemas, xkeyboard-config.
-  - `phase_plasma_discover`: 10 (AppStream's libstemmer, libyaml, and .pc/headers).
-  - `phase_qt_deps` (openssl headers into a Qt-only dir), `phase_mesa` (va
-    headers, now a no-op), `phase_calamares` (2), `phase_locale` (locale data
-    via podman/apt), `phase_gtk3` (host glib tools for the build, not shipped).
-  - `_bootstrap_glibc_runtime`'s fallback copy of the container's multiarch dir
-    still runs. `replace-shadowed-libs` swaps in every cross build. Shrinking
-    the fallback itself to an allow-list comes after a boot shows what is
-    still needed.
+- **Still copied from the build container** (recounted at 06612d2). ICU,
+  pcap, lm-sensors, libcanberra, tesseract/leptonica, libpulse, plymouth,
+  flatpak/ostree, libstemmer, libyaml, dmtx and the phase_kde runtime libs
+  are now cross-built by their phases; those copy blocks are gone and the
+  phases check with `_require_cross_pkgconfig`. Left:
+  - headers or data, nothing executable: boost headers (phase_kde),
+    `/usr/include/va` (phase_mesa, no-op once libva is cross-built),
+    xkeyboard-config .pc + data and gsettings schemas (phase_kde, both only
+    if the cross-built ones are missing), parted headers + .pc (phase_calamares).
+  - build-time tools, not shipped: host glib-compile-schemas (phase_gtk3),
+    native appstream.pc for AppStream's own build lookup (phase_plasma_discover).
+  - bootstrap stand-ins that later phases overwrite with cross builds:
+    kmod, dbus-daemon/dbus-send/dbus-uuidgen (`_bootstrap_glibc_runtime`).
+  - `_bootstrap_glibc_runtime`'s fallback copy of the container's multiarch
+    dir. `replace-shadowed-libs` swaps in every cross build;
+    `container-fallback` moves copies nothing needs. What is left after
+    that (the NEEDED list, R7 step 5) decides the final allow-list.
 - **Global CMake leak:** `SMECHOS_CMAKE_FIND_ROOT=1` is implemented, off by
   default. Turn it on for a full KDE rebuild on the local machine (R7) and fix
   what breaks, then make it the default.
