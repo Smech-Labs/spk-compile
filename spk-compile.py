@@ -2192,7 +2192,17 @@ def phase_grub(target):
              f"--target={tgt_arch}",
              "--disable-werror",
              "--disable-nls",
-             "grub_cv_cc_fno_ident=no"],
+             "grub_cv_cc_fno_ident=no",
+             # The modules/kernel images are built with TARGET_CC, which
+             # configure looks up with the (GRUB) target prefix -- empty
+             # here, so it took the build container's plain `gcc` and every
+             # shipped *.mod/kernel.img said "GCC: (Ubuntu ...)". Use the
+             # RC4 toolchain for them too (freestanding; -m32 for i386-pc).
+             f"TARGET_CC={CROSS_TRIPLET}-gcc",
+             f"TARGET_OBJCOPY={CROSS_TRIPLET}-objcopy",
+             f"TARGET_STRIP={CROSS_TRIPLET}-strip",
+             f"TARGET_NM={CROSS_TRIPLET}-nm",
+             f"TARGET_RANLIB={CROSS_TRIPLET}-ranlib"],
             cwd=bd, env=env)
         run(["make", "-j", nproc()], cwd=bd, env=env)
         run(["make", "install"], cwd=bd, env=env, sudo=(os.geteuid() != 0))
