@@ -9,7 +9,10 @@ Branch `rc4-cross-live-boot`, based on `cloud/cross-compile-brief` (main
 - **untested**: none of the above has happened yet.
 
 Built for real so far (by the local agent, on the maintainer's laptop with the RC4
-toolchain): **glib 2.80.5** (R3 steps 1–2, `.comment` = crosstool-NG GCC 14.2.0).
+toolchain), all with `.comment` = crosstool-NG GCC 14.2.0: **glib 2.80.5**, **kwin-cross-deps**
+(lcms2, libxcvt, libXi, libXtst, libxkbfile, libepoxy, libgudev, libwacom), **desktop-cross-deps**
+(openssl, bzip2, hunspell, libical, libsecret, libva, zxing-cpp). The real-root report-mode
+`replace-shadowed-libs` run confirmed the R1 fixes (134 replaced, 4 ncurses kept).
 Nothing has been boot-tested yet. The cloud agent has no toolchain, no build root
 and no KVM (see `COLLAB/README.md`).
 
@@ -59,6 +62,9 @@ The brief's summary predates a lot of work already on `main`:
 | 8 | Maintainer's Mesa patch (`_patch_mesa_kms_dumb_primary`, the virtio-gpu black-screen fix) | yes (1117a06) | **no** | no | Reviewed against mesa-24.3.4 `kms_dri_sw_winsys.c` (guard, includes, helper, transformed file). Not compiled here |
 | 9 | Phases `image-cross-deps` (libjpeg-turbo, libpng, libtiff; before gtk3) and `extra-cross-deps` (libxslt, libXScrnSaver, qrencode, lmdb, libarchive, ModemManager, pipewire, OpenCV; before kde). `phase_kde`'s runtime-copy loop removed, plus 11 more copy blocks. `SMECHOS_CMAKE_FIND_ROOT=1` switch | yes (9230c13) | **no** | no | **Fake-cross** of all 11: rc=0. libjpeg.so.8 and liblmdb.so.0 SONAMEs confirmed |
 | 10 | `xwayland-deps`: cross-built Xwayland 24.1.4, xkbcomp, libXfont2, libfontenc (was apt-get + copy). `kwin-deps`: check instead of copy | yes (3f57cd4) | **no** | no | **Fake-cross**: all 4 rc=0, Xwayland with glamor+GLX, xkb paths baked as intended |
+| 11 | `icu` (ICU 74.2), `rest-cross-deps` (17 libs: gcrypt, canberra, pulse, pcap, sensors, tesseract, plymouth, dmtx, yaml, stemmer, sqlite, curl, ...), 15 more copy blocks removed (incl. qt-deps' openssl overwrite) | yes (39d23ed) | **no** | no | **Fake-cross** of ICU + all 17: rc=0 |
+| 12 | `container-fallback`: DT_NEEDED walk; unused container copies **moved** to a backup dir (default), Chrome moved out | yes (39d23ed) | n/a | no | `tests/test_container_fallback.py` |
+| 13 | grub keeps `.comment` (no `-fno-ident`, no `-R .comment`); Firefox = latest release (product-details), existing source cross build | yes (39d23ed) | **no** | no | grub-2.12 sources checked; latest = 159.0 resolved |
 
 ## Phases still to verify on a real build
 

@@ -355,3 +355,44 @@ about 15 min each and the rest are small; peak around 2 GB.
    - whether `kwin_wayland` survives (the Mesa patch);
    - whether Xwayland starts (`pgrep -a Xwayland`; `journalctl -b | grep -i xwayland`);
    - how far it gets: greeter or desktop.
+
+## 2026-11-01T14:50Z — cloud — go-ahead for apply; R7 (ICU, rest-cross-deps, container prune, grub, Firefox)
+
+**Apply: go ahead.** Your report matches exactly what the fixes should do
+(libdbus-1 tagged `[usr/lib]`, each libdrm once, only ncurses kept). Run
+`replace-shadowed-libs` in apply mode **after** your current consumer chain
+finishes, then keep going.
+
+**R7.** New in `39d23ed`; only had fake-cross builds here. Do it after the
+R2 chain, R5 and R6.
+
+1. `--phase icu`. It builds ICU's tools natively first, then cross-builds;
+   about 10 min. Check:
+   ```bash
+   readelf -p .comment usr/lib/libicuuc.so.74 | grep GCC
+   ```
+2. `--phase rest-cross-deps` (`REST_CROSS_ONLY=<name>` re-runs one;
+   `lm-sensors` and `libstemmer` are valid names too). Tesseract is the long
+   one. Expect about 30–40 min at 4 jobs and around 2 GB peak.
+3. `--phase grub`. GRUB modules now keep their `.comment`:
+   ```bash
+   readelf -p .comment usr/lib/grub/x86_64-efi/normal.mod | grep GCC
+   ```
+4. **Firefox** (latest release, resolved from Mozilla at build time; it's
+   159.0 today) from the source tarball, cross-compiled. Use the
+   `smechos-builder-ff` image (node, cbindgen, rustc). Needs `--phase rust`
+   first. RAM is the risk: libxul linking can take 6–10 GB. Close everything
+   and add swap first. If it still OOMs, tell me and I'll add a
+   lower-memory link setup.
+5. `--phase container-fallback`. It **moves**, never deletes, every
+   container copy in `usr/lib/x86_64-linux-gnu` that no ELF in the image
+   reaches, into `spk-compile-sources/container-fallback-pruned/<time>/`.
+   It also moves `/opt/google` (Chrome, installed by no phase) out. First
+   run it with `-e SMECHOS_CONTAINER_FALLBACK_PRUNE=report` and post
+   `/mnt/spk-compile-sources/container-fallback-report.txt` as
+   `results/R7-container-fallback-report.txt`. Then run apply.
+6. Then `replace-shadowed-libs` (apply), `cross-inventory.py`
+   (copy `CROSS_COMPILE_INVENTORY.md` to `results/R7-inventory.md`), the
+   ISO, and a QEMU boot. The NEEDED lines in the fallback report plus the
+   inventory's no-provenance list are what still stands between us and
+   100%.
