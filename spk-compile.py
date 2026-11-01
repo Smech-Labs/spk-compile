@@ -6334,6 +6334,18 @@ FLATPAK_FWUPD_CROSS = [
                    # loads the container's glib 2.80.0 and reports a version
                    # mismatch ("GLib not found"). Meaningless in a cross build.
                    "--disable-glibtest"]),
+    # bubblewrap + xdg-dbus-proxy: flatpak's release tarball carries them only
+    # as git wraps (pinned commits fetched during meson setup -- failed in the
+    # real cross run, and an unpinned network fetch mid-build anyway). Build
+    # the same versions the wraps pin from their release tarballs, and point
+    # flatpak at them (system_bubblewrap / system_dbus_proxy).
+    ("bubblewrap", "0.11.0",
+     "https://github.com/containers/bubblewrap/releases/download/v0.11.0/bubblewrap-0.11.0.tar.xz",
+     "meson", ["-Dbash_completion=disabled", "-Dzsh_completion=disabled", "-Dman=disabled",
+               "-Dselinux=disabled", "-Dtests=false"]),
+    ("xdg-dbus-proxy", "0.1.6",
+     "https://github.com/flatpak/xdg-dbus-proxy/releases/download/0.1.6/xdg-dbus-proxy-0.1.6.tar.xz",
+     "meson", ["-Dman=disabled", "-Dtests=false", "-Dinstalled_tests=false"]),
     ("flatpak", "1.16.1", "https://github.com/flatpak/flatpak/releases/download/1.16.1/flatpak-1.16.1.tar.xz",
      "meson", ["-Dgir=disabled", "-Dgtkdoc=disabled", "-Ddocbook_docs=disabled", "-Dman=disabled",
                "-Ddconf=disabled", "-Dmalcontent=disabled", "-Dselinux_module=disabled",
@@ -6342,7 +6354,11 @@ FLATPAK_FWUPD_CROSS = [
                "-Dhttp_backend=curl", "-Dtests=false", "-Dinstalled_tests=false",
                # Otherwise meson looks for fusermount3 on the BUILD machine's
                # PATH; the cross-built one is {target}/usr/bin/fusermount3.
-               "-Dsystem_fusermount=/usr/bin/fusermount3"]),
+               "-Dsystem_fusermount=/usr/bin/fusermount3",
+               "-Dsystem_bubblewrap=/usr/bin/bwrap",
+               "-Dsystem_dbus_proxy=/usr/bin/xdg-dbus-proxy",
+               # Never fetch subprojects mid-build; fail instead.
+               "--wrap-mode=nodownload"]),
     ("libusb", "1.0.27", "https://github.com/libusb/libusb/releases/download/v1.0.27/libusb-1.0.27.tar.bz2",
      "autotools", []),
     ("libjcat", "0.2.3", "https://github.com/hughsie/libjcat/releases/download/0.2.3/libjcat-0.2.3.tar.xz",
