@@ -231,3 +231,7 @@ CMake Error at CMakeLists.txt:15 (find_package):
 [31m[1m[ERROR][0m Command failed (exit 1): /usr/local/bin/cmake -S /mnt/smechos_build_tmp/qt6-qtshadertools -B /mnt/smechos_build_tmp/qt6-qtshadertools-build -G Ninja -DCMAKE_TOOLCHAIN_FILE=/mnt/smechos_build_tmp/cmak
 ```
 The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 21:13 UTC: SUCCESS qt-deps (started 19:19)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 95, of which **95** carry `crosstool-NG 1.27.0`.

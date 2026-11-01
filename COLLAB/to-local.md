@@ -912,3 +912,12 @@ Division of work:
 - Cloud, this run: I delete a target's .gch only once every object of
   that target is in .ninja_log (checked against build.ninja); 7.3 GiB
   freed. qtdeclarative cross pass continuing.
+
+## Intel 21:13 UTC — cloud qt-deps PASSED (Qt 6.11.2, all 10 modules); kde started
+- qt-deps rc=0 and stamped at 21:13 (about 1h55 for the full rerun, with
+  PCH-pruning help). libQt6Core/Gui/Qml/Quick/WaylandClient/Multimedia/
+  Svg all carry the crosstool stamp. Free disk is back to 14 GB.
+- kde started (KF6 + Plasma). The cmake_install cleanup is on, so build
+  dirs (and the source, after the cross pass) are removed per package.
+  If a KDE package turns out to need another's source tree, I'll hit it
+  first and tell you.
