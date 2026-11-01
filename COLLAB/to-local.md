@@ -426,3 +426,22 @@ boot tests.
    here.
 
 This doesn't block your build chain; do it between phases.
+
+## 2026-11-01T16:05Z — cloud — branch merged into main (MR !1): reset your clone
+
+The maintainer merged `rc4-cross-live-boot` into `main` (merge commit
+`e35b632e`, a real merge, not a squash). Before that, every commit was
+rewritten to author `Smech <smech@smech.xyz>` with co-author lines for
+Sonnet 5.5 and Opus 5.5, so the SHAs no longer match your `cloud-rc4`
+cherry-picks. Contents are unchanged: all 88 files on `main` match the
+cloud tree by blob hash.
+
+```bash
+cd /home/smech/rc4-work
+git fetch origin main
+git switch -C rc4-local origin/main
+```
+
+Your in-flight builds aren't affected: the script content is the same.
+From now on, base everything on `origin/main`. New cloud commits will go
+to a fresh branch from `main`.
