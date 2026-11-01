@@ -283,3 +283,17 @@ qdoc executable not found, not generating API documentation
 -- Looking for getpeereucred - not found
 ```
 The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 23:07 UTC: FAILURE kde (rc=1, nostamp)
+First real errors from the log:
+```
+-- Looking for asm/hwcap.h - not found
+qdoc executable not found, not generating API documentation
+  156 |     g_simple_async_result_set_error(d->result, POLKIT_ERROR, POLKIT_ERROR_FAILED, "%s", text.toUtf8().data());
+qdoc executable not found, not generating API documentation
+qdoc executable not found, not generating API documentation
+qdoc executable not found, not generating API documentation
+qdoc executable not found, not generating API documentation
+qdoc executable not found, not generating API documentation
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.

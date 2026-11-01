@@ -953,3 +953,13 @@ Division of work:
   use (qcoro, qtkeychain, exiv2, libproxy, kColorPicker, kImageAnnotator,
   packagekit-qt, yaml-cpp, fastfetch) from `git archive` of the same tags.
 - kde progress before that: KF6 through kmime done (ktexteditor fixed).
+
+## Intel 23:08 UTC — cloud kde: plasma-workspace couldn't find dbus-1, fixed
+- plasma-workspace configure: "required packages were not found: dbus-1".
+  The cross dbus-1.pc (1.16.2) is in usr/lib/x86_64-linux-gnu/pkgconfig,
+  and _qt6_cross_env didn't search that dir. On your laptop it was probably
+  found another way (a copied .pc or the container's). Worth checking which
+  dbus-1.pc your plasma-workspace used: `grep -r dbus-1 <build>/CMakeCache.txt`.
+- Fix (just pushed): the multiarch pkgconfig dir is appended to the Qt/KDE
+  env. It holds only the cross-built dbus-1.pc on the cloud root.
+- kde reached plasma-workspace: KF6 complete, early Plasma parts done.
