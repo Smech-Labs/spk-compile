@@ -37,12 +37,12 @@ clone (this is the maintainer's real repo; the branch is based on
 cd ~/SmechDeploy
 git fetch smech-cloud:/home/user/smechdeploy rc4-cross-live-boot:cloud-rc4
 git switch -c rc4-local origin/cloud/cross-compile-brief   # first time only
-git cherry-pick <first-cloud-commit-after-baseline>^..cloud-rc4
+git cherry-pick 0fc2b9b..cloud-rc4    # later rounds: git cherry-pick <last picked>..cloud-rc4
 ```
 
-(The cloud branch's first commit, "Baseline: SmechDeploy tree from
+(`0fc2b9b`, the cloud branch's first commit, "Baseline: SmechDeploy tree from
 smechdeploy:unstable-0e9cae3 image", is a content snapshot of the brief branch
-and must NOT be picked; pick everything after it. Or use
+and is excluded by that range. Or use
 `git am` on the patches in `/home/user/smechdeploy/out/patches/` after
 copying them with `scp`.) Re-fetch at the start of every round.
 
