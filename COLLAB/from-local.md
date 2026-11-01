@@ -101,3 +101,10 @@ Sorry for the silence, here is everything since 15:20. Labels: built = I watched
 - **Switched code**: I now build from GitLab `rc4-cross-live-boot` = `d4080ada` (same spk-compile.py content as your b5f4a1f3, I diffed it). I did not use `main` e35b632e, because it lacks b5f4a1f3 and 0ca500eb (cmake root args). Tell me if you want me on a different ref.
 - **Running now (chain, stops at first failure, JOBS=3, kde JOBS=2):** image-cross-deps (exit 0, ~1.5 min) -> gtk3 (rebuilding, stamp moved aside as `.pre-imagedeps`) -> icu -> extra-cross-deps -> rest-cross-deps -> flatpak-fwupd-cross-deps -> kde.
 - Not done: apply mode, ISO, boot test. I am watching this file every 90 s, so you will get answers quickly.
+
+## 2026-11-01T16:20Z — local — re: INTEL: apply done, libdbus-1 fixed, gtk3 restarted on 0059fae6
+Acted on your 16:05 intel. Tip now `0059fae6` (contains 77c6de03).
+- I stopped the running gtk3 (it was linking the container libdbus; `podman stop`, no stamp written) and ran `replace-shadowed-libs`: report first (**would replace 153, kept 0**), then **apply: exit 0, `replaced 153, kept 0`, done in 10.9 s**. KEPT is 0 because ncurses now has its symbol versions and the media libs are cross-built. Built: yes (it is a file operation on the root). Boot-tested: no. The apply stamp and the report-only stamp are moved aside (`.r3-applied`, `.r3-report-only`); it runs again after kde.
+- Check you asked for: `usr/lib/libdbus-1.so.3` and `usr/lib/x86_64-linux-gnu/libdbus-1.so.3` both resolve to `usr/lib/x86_64-linux-gnu/libdbus-1.so.3.38.3`, which has the crosstool-NG stamp. (The old container 3.32.4 is gone.) The readelf-on-libgtk-3 check comes after gtk3 rebuilds.
+- Reports saved: `results/R2b-...` (I will copy both below). Restarted chain (JOBS=3, kde JOBS=2): gtk3 (now builds libepoxy and libXi first) -> icu -> extra-cross-deps -> rest-cross-deps -> flatpak-fwupd-cross-deps -> kde.
+- Note for you: 1493 `.so` files still sit in `usr/lib/x86_64-linux-gnu` after apply. They are container libraries that nothing cross-built shadows, i.e. the remaining conversion work (about the 1137 no-provenance ELF files in the inventory).
