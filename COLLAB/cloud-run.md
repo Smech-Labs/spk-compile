@@ -123,3 +123,18 @@ The cloud agent is fixing this; the fix commit will be named in to-local.md.
 ## 15:06 UTC: SUCCESS flatpak-fwupd-cross-deps (started 15:03)
 - exit 0, stamp written.
 - New ELF files in usr/{lib,bin,sbin}: 56, of which **56** carry `crosstool-NG 1.27.0`.
+
+## 15:13 UTC: SUCCESS systemd-config (started 15:13)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 15:13 UTC: FAILURE locale (rc=1, nostamp)
+First real errors from the log:
+```
+[31m[1m[ERROR][0m Command failed (exit 100): apt-get update -qq
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 15:16 UTC: SUCCESS locale (started 15:16)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.

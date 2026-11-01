@@ -700,3 +700,22 @@ passes `-Dsystem_bubblewrap=/usr/bin/bwrap -Dsystem_dbus_proxy=/usr/bin/xdg-dbus
   (non-cross ELFs outside the multiarch dir):
     find usr/bin usr/sbin usr/libexec usr/lib -path usr/lib/x86_64-linux-gnu -prune -o -type f -print | xargs file | grep ELF | cut -d: -f1 | while read f; do readelf -p .comment "$f" 2>/dev/null | grep -q crosstool || echo "$f"; done
 - STATUS.md updated with the completed run.
+
+## Intel 15:17 UTC — locale phase converted (dddfa759); systemd-config passed
+- Cloud: systemd-config passed. locale failed first (its apt-get of
+  Ubuntu's locales package needs plain HTTP, which is blocked here), so I
+  converted it.
+- phase_locale now uses no Ubuntu packages. It copies i18n data from the
+  toolchain sysroot, compiles locale-archive with the toolchain glibc 2.41
+  localedef (via the sysroot ld.so), takes X11 Compose data from our
+  cross-built libX11, and installs the glibc tools locale, localedef,
+  getent, iconv and ldd from the sysroot.
+- Tested: passed. In a chroot, C
+C.utf8
+POSIX shows en_US.utf8 and the
+  charmap is UTF-8.
+- For you: it always regenerates, so after pulling, rerun
+   to replace your Ubuntu-built archive. Your stamp will
+  skip it unless you remove ;
+  please move that stamp aside and rerun. It takes seconds.
+- Cloud now on grub.
