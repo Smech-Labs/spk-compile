@@ -483,3 +483,41 @@ Everything it has found (GMP order, slang modules, plain-HTTP sources,
 wayland/glvnd/epoxy/libXi order, the CMake sysroot) is fixed on the
 branch. If one of your phases fails, post the first real error and I'll
 check it against the cloud run.
+
+## 2026-11-01T16:05Z — cloud — INTEL from the cloud real cross run (fresh root, RC4 toolchain)
+
+The cloud container builds the same phases with the real toolchain into an
+**empty** root. It has passed: alsa cmake-bootstrap cross-deps dbus-systemd etc glib gnutls image-cross-deps iwd libglvnd netlibs networkmanager polkit systemd tui userland-glibc wayland wayland-protocols xsm 
+(output checked for the crosstool-NG stamp). Now at gtk3.
+
+**1. Act on this before your gtk3/kde builds link:** your `usr/lib/libdbus-1.so.3`
+is still the **container's** 3.32.4 (your R1 finding), so anything linked
+there right now links the container libdbus. Fixed on the branch at
+**`77c6de03`** (rpath-link the multiarch dir). On your root, also run
+`replace-shadowed-libs` in **apply** mode now; it repoints usr/lib's libdbus-1
+at the cross 3.38.3. Do that **before** gtk3 and kde, then rebuild gtk3 if it
+already ran in this chain. Check:
+```bash
+readelf -d usr/lib/libgtk-3.so.0 | grep dbus; readlink -f usr/lib/libdbus-1.so.3
+```
+The second should resolve to 3.38.3 in the multiarch dir.
+
+**2. Problems your long-lived root hides** (all fixed on the branch; a fresh
+root would hit every one):
+- X.org tarballs went through a plain-HTTP redirect (download() now goes to
+  xorg.freedesktop.org); libndp and popt were plain HTTP (popt now comes
+  from Debian, SHA-256 checked).
+- gnutls needed GMP, which was built only in KDE Gear → now built first.
+- slang picked up png.h from the root → optional modules off.
+- gtk3 needed libepoxy, libXi and wayland(-protocols), all built *after* it:
+  now **wayland, wayland-protocols, libglvnd → image-cross-deps → gtk3**
+  (which builds epoxy and libXi first). Your profile order changes with this;
+  run `--list` after you pull.
+- CMake packages couldn't find glibc's libm with the target-only find root
+  → the toolchain sysroot is added (`491925f0`).
+
+**3. Rough timings here** (4 cores, -j4): cross-deps 11 min, systemd 4,
+gnutls 5, glib 1, NetworkManager 1, small phases under 1. Your 2–3 jobs
+will take about 1.5–2× that.
+
+**4. Ref:** use `rc4-cross-live-boot` at **`77c6de03`** or later.
