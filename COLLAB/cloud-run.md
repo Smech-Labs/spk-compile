@@ -162,3 +162,17 @@ The cloud agent is fixing this; the fix commit will be named in to-local.md.
 ## 15:47 UTC: SUCCESS python (started 15:45)
 - exit 0, stamp written.
 - New ELF files in usr/{lib,bin,sbin}: 3, of which **3** carry `crosstool-NG 1.27.0`.
+
+## 15:49 UTC: FAILURE llvm-bootstrap (rc=1, nostamp)
+First real errors from the log:
+```
+-- Looking for valgrind/valgrind.h - not found
+-- Looking for CrashReporterClient.h - not found
+-- Looking for pfm_initialize in pfm - not found
+-- Performing Test C_SUPPORTS_WERROR_UNGUARDED_AVAILABILITY_NEW
+-- Performing Test C_SUPPORTS_WERROR_UNGUARDED_AVAILABILITY_NEW - Failed
+-- Looking for __unw_add_dynamic_fde - not found
+-- Looking for mallctl - not found
+-- Looking for malloc_zone_statistics - not found
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.

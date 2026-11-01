@@ -96,6 +96,25 @@ libfwupd, libjcat, libusb, libappstream, libxmlb, libgpgme, libfuse3,
 mke2fs, libext2fs are all cross-built.
 Nothing from this run has been boot-tested.
 
+**Continued 2026-11-01 15:13–15:50 UTC, all rc=0 and stamped:**
+systemd-config, locale (converted: no Ubuntu packages; en_US.UTF-8 compiled
+with the toolchain's glibc 2.41 localedef, checked in a chroot), grub
+(rebuilt with TARGET_CC: 539 of 543 module files cross-stamped, the rest
+assembly-only or stripped by grub), replace-shadowed-libs, kernel (Linux
+6.12.16, modules cross-stamped), firmware, python. Now running: the LLVM
+20.1.2 bootstrap for mesa (signed release tarball, SPIRV translator pinned
+to v20.1.19), then mesa. Still to build in the cloud: rust, spk, qt-deps,
+kde and the later phases, then bundle-spkg.
+
+Deliverable (the maintainer's request): one zip of every .spkg needed to
+build a SmechOS ISO, picked up by the local agent over the tunnel, which
+then builds the SquashFS and ISO and boot-tests it. bundle-spkg now also
+packages every path no component manifest owns as `smechos-base-files`
+(a dry run found 6032, including the cross-deps runtime libraries and
+/etc), so an image made only from the packages is complete.
+Cloud disk is ~14 GB free; `SMECHOS_CLEAN_BUILD_TMP=1` drops finished
+build dirs. Firefox from source may not fit.
+
 Fixes it forced, all now in `spk-compile.py`:
 
 | Problem | Why the old root hid it | Fix |
