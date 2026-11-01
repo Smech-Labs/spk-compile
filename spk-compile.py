@@ -2145,13 +2145,27 @@ def phase_grub(target):
         # GRUB 2.12 bug: extra_deps.lst is a required prerequisite but is
         # neither generated nor shipped in the tarball — create it empty.
         open(os.path.join(bd, "grub-core", "extra_deps.lst"), "w").close()
+        # Keep the compiler's .comment stamp in GRUB's modules. They are built
+        # with the cross gcc, but configure adds -fno-ident to TARGET_CFLAGS
+        # and genmod.sh strips with -R .comment, so cross-inventory.py could
+        # not see any provenance (538 "no-provenance" files, the second
+        # largest group after the container fallback). Costs a few dozen
+        # bytes per module.
+        _genmod = os.path.join(bd, "grub-core", "genmod.sh.in")
+        with open(_genmod) as _f:
+            _txt = _f.read()
+        if " -R .comment" not in _txt:
+            err("grub: genmod.sh.in no longer strips .comment where expected")
+        with open(_genmod, "w") as _f:
+            _f.write(_txt.replace(" -R .comment", ""))
         run(["./configure",
              f"--prefix={prefix}",
              f"--host={CROSS_TRIPLET}",
              f"--with-platform={platform}",
              f"--target={tgt_arch}",
              "--disable-werror",
-             "--disable-nls"],
+             "--disable-nls",
+             "grub_cv_cc_fno_ident=no"],
             cwd=bd, env=env)
         run(["make", "-j", nproc()], cwd=bd, env=env)
         run(["make", "install"], cwd=bd, env=env, sudo=(os.geteuid() != 0))
@@ -2201,41 +2215,9 @@ def phase_qt_deps(target):
     QT_HOST_PATH pointing back at that host_install.
     """
     log_phase("qt-deps", f"Compile Qt6 {QT6_VER} modules (cross: {CROSS_TRIPLET})")
-    # Ordering bug (RC4/FNDE, found on a genuinely-fresh target rootfs that
-    # reaches qt-deps before ever reaching phase_kde): qtbase's cross
-    # configure below forces -DFEATURE_openssl_linked=ON, but the actual
-    # libssl/libcrypto .so's + openssl/ headers only get copied into
-    # {target}/usr by phase_kde's own runtime-.so-copy loop ("kde-libssl-
-    # runtime" / "kde-bzip2-openssl-headers" stamps), which runs AFTER
-    # qt-deps in the phase order. On a machine that already has an older
-    # target rootfs lying around (phase_kde ran at least once before), this
-    # is invisible -- the files are already there from a previous pass. On
-    # a true from-scratch build it's a hard qtbase configure failure:
-    # "Feature openssl_linked: Forcing to ON breaks its condition" with
-    # TEST_opensslv11/TEST_opensslv30 both FALSE. Duplicate just the
-    # openssl piece here, early, with its own stamp -- cheap, idempotent,
-    # and makes phase_qt_deps self-sufficient regardless of phase_kde
-    # having run yet. phase_kde's own copy later is a harmless no-op repeat.
-    _qtdeps_openssl_stamp = "qtdeps-openssl-early"
-    if not _phase_done("smechos-plasma-live", _qtdeps_openssl_stamp):
-        _qtdeps_arch_libdir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-        ensure(_qtdeps_arch_libdir)
-        for _glob_pat in ("libssl.so*", "libcrypto.so*"):
-            for _f in glob.glob(f"/usr/lib/{MULTIARCH_TRIPLET}/{_glob_pat}"):
-                _dst = os.path.join(_qtdeps_arch_libdir, os.path.basename(_f))
-                if os.path.lexists(_dst):
-                    os.remove(_dst)
-                shutil.copy2(_f, _dst, follow_symlinks=False)
-        _symlink_arch_libs(target)
-        _qtdeps_openssl_include = os.path.join(target, "usr", "include", "openssl")
-        if not os.path.isdir(_qtdeps_openssl_include):
-            shutil.copytree("/usr/include/openssl", _qtdeps_openssl_include)
-        for _fname in ("opensslconf.h", "configuration.h"):
-            _dst = os.path.join(_qtdeps_openssl_include, _fname)
-            if not os.path.isfile(_dst):
-                shutil.copy2(f"/usr/include/{MULTIARCH_TRIPLET}/openssl/{_fname}", _dst)
-        _mark_done("smechos-plasma-live", _qtdeps_openssl_stamp)
-        log("Copied openssl runtime/headers into target rootfs early (qt-deps)", color=GREEN)
+    # Removed container copy (qtdeps-openssl-early) -- now cross-built: openssl: desktop-cross-deps, which runs before qt-deps.
+
+    _require_cross_pkgconfig(target, ("libssl", "libcrypto"), "run --phase desktop-cross-deps")
     src = sources(target)
     prefix = f"{target}/usr"
     host_install = os.path.join(BUILD_TMP, "qt6-host-install")
@@ -5736,7 +5718,10 @@ def _host_nasm():
 def _fetch_extract(target, name, ver, url):
     tar = os.path.join(sources(target), f"{name}-{ver}" + url[url.index(".tar"):])
     download(url, tar)
-    sdir = os.path.join(BUILD_TMP, f"{name}-src")
+    # <name>-<version>: some builds derive their version from the source
+    # directory's name when they are not in a git checkout (plymouth's
+    # scripts/generate-version.sh) -- "<name>-src" would make it "src".
+    sdir = os.path.join(BUILD_TMP, f"{name}-{ver}")
     shutil.rmtree(sdir, ignore_errors=True)
     extract(tar, sdir)
     return sdir
@@ -5991,6 +5976,203 @@ EXTRA_CROSS_PC = ("libxslt", "libexslt", "xscrnsaver", "libqrencode", "lmdb", "l
                   "ModemManager", "mm-glib", "libpipewire-0.3", "libspa-0.2", "opencv4")
 
 
+ICU_VER = "74.2"
+ICU_URL = "https://github.com/unicode-org/icu/releases/download/release-74-2/icu4c-74_2-src.tgz"
+
+
+def _host_env():
+    """Plain build-machine environment (container gcc, no cross flags)."""
+    e = {k: v for k, v in os.environ.items()
+         if k not in ("CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "PKG_CONFIG_LIBDIR",
+                      "PKG_CONFIG_PATH", "PKG_CONFIG_SYSROOT_DIR")}
+    e["CC"], e["CXX"] = _detect_gcc()
+    return e
+
+
+def phase_icu(target):
+    """Cross-build ICU 74.2 -- Ubuntu 24.04's version, so libicuuc.so.74 and
+    friends keep their SONAMEs and nothing already linked against the
+    container's copy (Qt, KWin, libxml2 users) has to be rebuilt. ICU's cross
+    build needs a native build of its own tools first (--with-cross-build);
+    that one lives in BUILD_TMP and is never installed. phase_kde copied the
+    container's unicode/ headers and icu-*.pc files until now."""
+    log_phase("icu", f"Cross-build ICU {ICU_VER}")
+    before = _snapshot_tree(target)
+    env = _cross_deps_env(target)
+    tar = os.path.join(sources(target), os.path.basename(ICU_URL))
+    download(ICU_URL, tar)
+    sdir = os.path.join(BUILD_TMP, "icu-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+    native = os.path.join(BUILD_TMP, "icu-native")
+    shutil.rmtree(native, ignore_errors=True)
+    ensure(native)
+    common = ["--disable-tests", "--disable-samples", "--disable-extras"]
+    run([os.path.join(sdir, "source", "configure")] + common, cwd=native, env=_host_env())
+    run(["make", f"-j{nproc()}"], cwd=native, env=_host_env())
+    cross = os.path.join(BUILD_TMP, "icu-cross")
+    shutil.rmtree(cross, ignore_errors=True)
+    ensure(cross)
+    run([os.path.join(sdir, "source", "configure"), f"--host={CROSS_TRIPLET}",
+         f"--with-cross-build={native}", "--prefix=/usr", "--libdir=/usr/lib",
+         "--disable-static"] + common, cwd=cross, env=env)
+    run(["make", f"-j{nproc()}"], cwd=cross, env=env)
+    run(["make", "install", f"DESTDIR={target}"], cwd=cross, env=env)
+    _record_component_manifest(target, "icu", target, before, pkg_version=ICU_VER)
+    _require_cross_pkgconfig(target, ("icu-uc", "icu-i18n", "icu-io"), "ICU install incomplete")
+    log(f"ICU {ICU_VER} installed", color=GREEN)
+
+
+REST_CROSS_DEPS = [
+    # kwallet
+    ("libgpg-error", "1.50", "https://gnupg.org/ftp/gcrypt/libgpg-error/libgpg-error-1.50.tar.bz2",
+     "autotools", ["--disable-doc", "--disable-tests", "--disable-nls", "--disable-languages"]),
+    ("libgcrypt", "1.11.0", "https://gnupg.org/ftp/gcrypt/libgcrypt/libgcrypt-1.11.0.tar.bz2",
+     "autotools", ["--disable-doc"]),
+    # libcanberra (KNotifications sounds) needs vorbisfile
+    ("libogg", "1.3.5", "https://github.com/xiph/ogg/releases/download/v1.3.5/libogg-1.3.5.tar.xz",
+     "autotools", []),
+    ("libvorbis", "1.3.7", "https://github.com/xiph/vorbis/releases/download/v1.3.7/libvorbis-1.3.7.tar.xz",
+     "autotools", []),
+    # libpulse's common library needs libsndfile
+    ("libsndfile", "1.2.2", "https://github.com/libsndfile/libsndfile/releases/download/1.2.2/libsndfile-1.2.2.tar.xz",
+     "cmake", ["-DBUILD_SHARED_LIBS=ON", "-DBUILD_PROGRAMS=OFF", "-DBUILD_EXAMPLES=OFF",
+               "-DBUILD_TESTING=OFF", "-DENABLE_EXTERNAL_LIBS=OFF", "-DENABLE_MPEG=OFF",
+               "-DINSTALL_MANPAGES=OFF", "-DENABLE_CPACK=OFF"]),
+    ("pulseaudio", "17.0", "https://www.freedesktop.org/software/pulseaudio/releases/pulseaudio-17.0.tar.xz",
+     "meson", ["--auto-features=disabled", "-Ddaemon=false", "-Dclient=true", "-Ddoxygen=false",
+               "-Dman=false", "-Dtests=false", "-Ddatabase=simple", "-Dglib=enabled",
+               "-Ddbus=enabled", "-Dbashcompletiondir=no", "-Dzshcompletiondir=no"]),
+    ("libcanberra", "0.30", "https://0pointer.de/lennart/projects/libcanberra/libcanberra-0.30.tar.xz",
+     "autotools", ["--disable-oss", "--disable-gstreamer", "--disable-gtk", "--disable-gtk3",
+                   "--disable-tdb", "--disable-lynx", "--enable-alsa", "--enable-pulse",
+                   "--enable-null", "--with-builtin=dso"]),
+    # ksystemstats
+    ("libpcap", "1.10.5", "https://www.tcpdump.org/release/libpcap-1.10.5.tar.xz",
+     "autotools", ["--with-pcap=linux", "--without-libnl", "--disable-dbus", "--disable-rdma",
+                   "--disable-bluetooth", "--disable-usb"]),
+    # spectacle OCR
+    ("leptonica", "1.84.1", "https://github.com/DanBloomberg/leptonica/releases/download/1.84.1/leptonica-1.84.1.tar.gz",
+     "cmake", ["-DBUILD_SHARED_LIBS=ON", "-DSW_BUILD=OFF", "-DBUILD_PROG=OFF", "-DENABLE_GIF=OFF",
+               "-DENABLE_WEBP=OFF", "-DENABLE_OPENJPEG=OFF", "-DENABLE_PNG=ON", "-DENABLE_JPEG=ON",
+               "-DENABLE_TIFF=ON", "-DENABLE_ZLIB=ON"]),
+    ("tesseract", "5.4.1", "https://github.com/tesseract-ocr/tesseract/archive/refs/tags/5.4.1.tar.gz",
+     "cmake", ["-DBUILD_SHARED_LIBS=ON", "-DBUILD_TRAINING_TOOLS=OFF", "-DBUILD_TESTS=OFF",
+               "-DGRAPHICS_DISABLED=ON", "-DDISABLE_CURL=ON", "-DDISABLE_ARCHIVE=OFF",
+               "-DDISABLE_TIFF=OFF", "-DENABLE_NATIVE=OFF", "-DOPENMP_BUILD=OFF", "-DSW_BUILD=OFF",
+               "-DENABLE_LTO=OFF"]),
+    # plymouth KCM: library + daemon, NO systemd units (the live boot path is
+    # not changed here)
+    ("plymouth", "24.004.60", "https://www.freedesktop.org/software/plymouth/releases/plymouth-24.004.60.tar.xz",
+     "meson", ["-Dgtk=disabled", "-Ddocs=false", "-Dudev=enabled", "-Dpango=enabled",
+               "-Dfreetype=enabled", "-Ddrm=true", "-Dsystemd-integration=false",
+               "-Dupstart-monitoring=false", "-Drelease-file=/etc/os-release"]),
+    # prison
+    ("libdmtx", "0.7.8", "https://github.com/dmtx/libdmtx/archive/refs/tags/v0.7.8.tar.gz",
+     "cmake", ["-DDMTX_SHARED=ON", "-DDMTX_STATIC=OFF", "-DBUILD_TESTING=OFF"]),
+    # Discover (AppStream)
+    ("yaml", "0.2.5", "https://github.com/yaml/libyaml/releases/download/0.2.5/yaml-0.2.5.tar.gz",
+     "autotools", []),
+    ("sqlite", "3.46.1", "https://www.sqlite.org/2024/sqlite-autoconf-3460100.tar.gz",
+     "autotools", ["--enable-threadsafe"]),
+    ("curl", "8.10.1", "https://curl.se/download/curl-8.10.1.tar.xz",
+     "autotools", ["--with-openssl", "--without-libpsl", "--without-nghttp2", "--without-brotli",
+                   "--without-libssh2", "--without-librtmp", "--disable-ldap", "--disable-ldaps",
+                   "--disable-manual", "--with-ca-bundle=/etc/ssl/certs/ca-certificates.crt",
+                   "--with-ca-path=/etc/ssl/certs"]),
+]
+
+LMSENSORS_VER = "3.6.0"
+LMSENSORS_URL = "https://github.com/lm-sensors/lm-sensors/archive/refs/tags/V3-6-0.tar.gz"
+SNOWBALL_VER = "2.2.0"
+SNOWBALL_URL = "https://github.com/snowballstem/snowball/archive/refs/tags/v2.2.0.tar.gz"
+
+
+def _cross_lmsensors(target, env):
+    before = _snapshot_tree(target)
+    sdir = _fetch_extract(target, "lm-sensors", LMSENSORS_VER, LMSENSORS_URL)
+    mk = ["PREFIX=/usr", "LIBDIR=/usr/lib", f"CC={env['CC']}", f"AR={env['AR']}",
+          "BUILD_STATIC_LIB=0", "PROG_EXTRA=", "MANDIR=/usr/share/man"]
+    run(["make", f"-j{nproc()}", "user"] + mk, cwd=sdir, env=env)
+    run(["make", "user_install", f"DESTDIR={target}"] + mk, cwd=sdir, env=env)
+    _record_component_manifest(target, "lm-sensors", target, before, pkg_version=LMSENSORS_VER)
+    log(f"cross: lm-sensors {LMSENSORS_VER} installed", color=GREEN)
+
+
+def _cross_libstemmer(target, env):
+    """snowball: the `snowball` code generator runs on the build machine, so
+    build it natively first; then compile libstemmer with the cross compiler
+    and link it as libstemmer.so.0d (Ubuntu's SONAME; upstream only builds a
+    static archive)."""
+    before = _snapshot_tree(target)
+    sdir = _fetch_extract(target, "snowball", SNOWBALL_VER, SNOWBALL_URL)
+    run(["make", f"-j{nproc()}", "snowball"], cwd=sdir, env=_host_env())
+    run(["make", f"-j{nproc()}", f"CC={env['CC']}", f"AR={env['AR']}",
+         "CFLAGS=-O2 -fPIC", "libstemmer.a"], cwd=sdir, env=env)
+    libdir = os.path.join(target, "usr", "lib")
+    real = "libstemmer.so.0d.0.0"
+    run([env["CC"], "-shared", "-Wl,-soname,libstemmer.so.0d", "-o", os.path.join(libdir, real),
+         "-Wl,--whole-archive", os.path.join(sdir, "libstemmer.a"), "-Wl,--no-whole-archive"],
+        cwd=sdir, env=env)
+    for link in ("libstemmer.so.0d", "libstemmer.so"):
+        p = os.path.join(libdir, link)
+        if os.path.lexists(p):
+            os.remove(p)
+        os.symlink(real, p)
+    shutil.copy2(os.path.join(sdir, "include", "libstemmer.h"),
+                 os.path.join(target, "usr", "include", "libstemmer.h"))
+    _record_component_manifest(target, "libstemmer", target, before, pkg_version=SNOWBALL_VER)
+    log(f"cross: libstemmer {SNOWBALL_VER} installed", color=GREEN)
+
+
+def phase_rest_cross_deps(target):
+    """Cross-build the remaining libraries phase_kde and phase_plasma_discover
+    copied from the build container: libgpg-error + libgcrypt (kwallet),
+    libogg/libvorbis/libcanberra (notification sounds), libsndfile + the
+    pulseaudio client libraries (plasma-pa, pulseaudio-qt), libpcap and
+    lm-sensors (ksystemstats), leptonica + tesseract (spectacle OCR),
+    plymouth (its KCM; no systemd units installed), libdmtx (prison), and
+    libyaml, libstemmer, sqlite and curl (Discover/AppStream).
+    REST_CROSS_ONLY=<name>[,...] limits a run (lm-sensors, libstemmer too)."""
+    log_phase("rest-cross-deps", "Cross-build gcrypt, canberra, pulse, pcap, sensors, tesseract, "
+              "plymouth, dmtx, yaml, stemmer, sqlite, curl")
+    env = _cross_deps_env(target)
+    only = {n for n in os.environ.get("REST_CROSS_ONLY", "").split(",") if n}
+    for name, ver, url, kind, args in REST_CROSS_DEPS:
+        if only and name not in only:
+            continue
+        if name == "libgcrypt":
+            # gpg-error.m4 looks for gpgrt-config in $prefix/bin and $PATH (the
+            # build machine's); point it at the target's copy, which derives
+            # its prefix from its own location.
+            args = args + [f"GPGRT_CONFIG={target}/usr/bin/gpgrt-config",
+                           f"--with-libgpg-error-prefix={target}/usr"]
+        _cross_generic(target, env, name, ver, url, kind, args)
+        if name == "leptonica":
+            # leptonica 1.84's CMake install names the file lept_<BUILD_TYPE>.pc
+            # (lept_Release.pc); consumers and Ubuntu use lept.pc.
+            pcdir = os.path.join(target, "usr", "lib", "pkgconfig")
+            got = sorted(glob.glob(os.path.join(pcdir, "lept_*.pc")))
+            if got and not os.path.lexists(os.path.join(pcdir, "lept.pc")):
+                os.symlink(os.path.basename(got[0]), os.path.join(pcdir, "lept.pc"))
+    if not only or "lm-sensors" in only:
+        _cross_lmsensors(target, env)
+    if not only or "libstemmer" in only:
+        _cross_libstemmer(target, env)
+    if not only:
+        _require_cross_pkgconfig(target, REST_CROSS_PC, "rest-cross-deps did not install everything")
+        for so in ("libsensors.so.5", "libstemmer.so.0d", "libdmtx.so.0"):
+            p = os.path.realpath(os.path.join(target, "usr", "lib", so))
+            if not os.path.isfile(p) or not _is_cross_built(p):
+                err(f"rest-cross-deps: {so} missing or not cross-built")
+
+
+REST_CROSS_PC = ("gpg-error", "libgcrypt", "ogg", "vorbis", "vorbisfile", "sndfile", "libpulse",
+                 "libpulse-simple", "libpulse-mainloop-glib", "libcanberra", "libpcap", "lept",
+                 "tesseract", "ply-boot-client", "ply-splash-core", "ply-splash-graphics",
+                 "yaml-0.1", "sqlite3", "libcurl")
+
+
 def phase_kde(target):
     log_phase("kde", f"Compile KDE Frameworks {KF6_VER} + Plasma {PLASMA_VER}")
     _symlink_arch_libs(target)
@@ -6032,68 +6214,15 @@ def phase_kde(target):
     _require_cross_pkgconfig(target, EXTRA_CROSS_PC + IMAGE_CROSS_PC,
                              "run --phase extra-cross-deps / image-cross-deps")
     _require_cross_pkgconfig(target, ("polkit-gobject-1", "polkit-agent-1"), "run --phase polkit")
+    _require_cross_pkgconfig(target, REST_CROSS_PC + ("icu-uc", "icu-i18n"),
+                             "run --phase rest-cross-deps / icu")
     _symlink_arch_libs(target)
 
-    # karchive's bzip2/openssl support (same packages as the libssl/
-    # libcrypto/libbz2 runtime copies just above) needs their headers too --
-    # genuinely never cross-built, header-only, nothing here links against a
-    # *different* ABI than the .so just copied in, so this is safe the same
-    # way the mesa libva header-copy fix was (see SABI.md Bug #33).
-    _kde_hdr_stamp = "kde-bzip2-openssl-headers"
-    if not _phase_done(_profile, _kde_hdr_stamp):
-        _target_openssl_include = os.path.join(target, "usr", "include", "openssl")
-        if not os.path.isdir(_target_openssl_include):
-            shutil.copytree("/usr/include/openssl", _target_openssl_include)
-        # Debian/Ubuntu multiarch-splits the two genuinely per-arch generated
-        # headers (opensslconf.h, and the configuration.h it #includes) into
-        # usr/include/<triplet>/openssl/ rather than the plain
-        # usr/include/openssl/ copied above -- evp.h -> macros.h ->
-        # opensslconf.h -> configuration.h chain fails one file at a time
-        # without both ("No such file or directory", confirmed hitting each
-        # in turn). Same x86_64/x86_64 arch on both sides, so the
-        # container's copies are the right ones to use.
-        for _fname in ("opensslconf.h", "configuration.h"):
-            _dst = os.path.join(_target_openssl_include, _fname)
-            if not os.path.isfile(_dst):
-                shutil.copy2(f"/usr/include/{MULTIARCH_TRIPLET}/openssl/{_fname}", _dst)
-        _target_bzlib_h = os.path.join(target, "usr", "include", "bzlib.h")
-        if not os.path.isfile(_target_bzlib_h):
-            shutil.copy2("/usr/include/bzlib.h", _target_bzlib_h)
-        _mark_done(_profile, _kde_hdr_stamp)
-        log("Copied openssl/ + bzlib.h headers into target rootfs", color=GREEN)
+    # Removed container copy (kde-bzip2-openssl-headers) -- now cross-built: openssl + bzip2: desktop-cross-deps.
 
     # Removed container copy (kde-xss-header) -- now cross-built: libXScrnSaver: extra-cross-deps.
 
-    # kcalendarcore's cmake/FindLibIcal.cmake resolves its include dir via
-    # `pkg_check_modules(PC_LibIcal ... libical)` -- like zlib/expat/libelf/
-    # libva before it, pkg-config strips libical's Cflags entirely since its
-    # real path (container-native /usr/include/libical) is a default system
-    # dir (confirmed: `pkg-config --cflags libical` -> empty,
-    # `--variable=includedir` -> /usr/include). FindLibIcal.cmake's own
-    # `find_path(... NAMES libical/ical.h)` then resolves straight to
-    # /usr/include/libical itself (not its parent /usr/include) by some
-    # cmake implicit-system-dir collapsing -- so `#include <libical/ical.h>`
-    # ends up searched as .../libical/libical/ical.h, which doesn't exist.
-    # Same fix as kidletime's libXss header above: libical's runtime .so is
-    # already copied into the target (top of phase_kde); copying the real
-    # header dir there too (reachable via the -I{target}/usr/include that's
-    # already on every compile line) sidesteps whatever container-only path
-    # cmake insists on, without touching FindLibIcal.cmake itself.
-    _libical_hdr_stamp = "kde-libical-header"
-    if not _phase_done(_profile, _libical_hdr_stamp):
-        _target_libical_include = os.path.join(target, "usr", "include", "libical")
-        if not os.path.isdir(_target_libical_include):
-            shutil.copytree("/usr/include/libical", _target_libical_include)
-        # libical/icalss.h unconditionally #include <db.h> (Berkeley DB) for
-        # its icalbdbset.h sub-header, no #ifdef guard -- needed purely to
-        # satisfy the preprocessor, not for linking (nothing in kcalendarcore
-        # calls any BDB function; confirmed no -lbdb/-ldb on this target's
-        # link line). Header-only, same reasoning as the rest of this block.
-        _target_db_h = os.path.join(target, "usr", "include", "db.h")
-        if not os.path.isfile(_target_db_h):
-            shutil.copy2("/usr/include/db.h", _target_db_h)
-        _mark_done(_profile, _libical_hdr_stamp)
-        log("Copied libical/ + db.h headers into target rootfs", color=GREEN)
+    # Removed container copy (kde-libical-header) -- now cross-built: libical: desktop-cross-deps.
 
     # Removed container copy (kde-libxslt-header) -- now cross-built: libxslt/libexslt: extra-cross-deps.
 
@@ -6120,21 +6249,7 @@ def phase_kde(target):
         _mark_done(_profile, _boost_hdr_stamp)
         log("Copied boost/ headers into target rootfs", color=GREEN)
 
-    # libksysguard's ksgrd_network_helper (Capture.cpp/Packet.cpp) needs
-    # pcap/pcap.h, and its systemstats SensorsFeatureSensor.cpp needs
-    # sensors/sensors.h -- same pattern again: libpcap.so*/libsensors.so*
-    # are already cross-built and present in the target (confirmed:
-    # usr/lib/{MULTIARCH_TRIPLET} and top-level symlinks for both), only
-    # the headers were never copied. Both apt-installed in the image
-    # (Dockerfile:199, libsensors-dev + libpcap-dev) for exactly this.
-    _pcap_sensors_hdr_stamp = "kde-pcap-sensors-header"
-    if not _phase_done(_profile, _pcap_sensors_hdr_stamp):
-        for _d in ("pcap", "sensors"):
-            _target_d = os.path.join(target, "usr", "include", _d)
-            if not os.path.isdir(_target_d):
-                shutil.copytree(f"/usr/include/{_d}", _target_d)
-        _mark_done(_profile, _pcap_sensors_hdr_stamp)
-        log("Copied pcap/ + sensors/ headers into target rootfs", color=GREEN)
+    # Removed container copy (kde-pcap-sensors-header) -- now cross-built: libpcap + lm-sensors: rest-cross-deps.
 
     # KWin/Plasma's X11 and colour-management libraries are cross-built by
     # the kwin-cross-deps phase (and libXcursor by gtk3). Until RC4 this spot
@@ -6167,56 +6282,14 @@ def phase_kde(target):
         _mark_done(_profile, _xkbdata_stamp)
         log("Copied xkeyboard-config.pc + X11 xkb data into target rootfs", color=GREEN)
 
-    # plasma-workspace's digital-clock (timezonesi18n.h -> unicode/tznames.h)
-    # and kicker (appentry.cpp -> unicode/translit.h) applets #include ICU
-    # headers directly and link ICU::i18n/ICU::uc (CMake's own FindICU
-    # module). libicu-dev's runtime .so/.a were already present in the
-    # target sysroot (confirmed: nothing earlier in the pipeline needed ICU
-    # before these two applets, so no copy loop ever ran for it), which is
-    # exactly why CMake configure succeeded (FindICU only needs the libs to
-    # create the ICU::* imported targets) while the actual compile failed --
-    # same gap class as epoxy/lcms2/XInput2 above, just headers-only this
-    # time since the libs happened to already be there.
-    _icu_hdr_stamp = "kde-kwin-icu-headers"
-    if not _phase_done(_profile, _icu_hdr_stamp):
-        _dst_icu_hdr = os.path.join(target, "usr", "include", "unicode")
-        if not os.path.isdir(_dst_icu_hdr):
-            shutil.copytree("/usr/include/unicode", _dst_icu_hdr)
-        for _pc in ("icu-i18n.pc", "icu-uc.pc"):
-            _dst_pc = os.path.join(target, "usr", "lib", "pkgconfig", _pc)
-            if not os.path.isfile(_dst_pc):
-                shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/{_pc}", _dst_pc)
-        _mark_done(_profile, _icu_hdr_stamp)
-        log("Copied ICU headers/.pc into target rootfs", color=GREEN)
+    # Removed container copy (kde-kwin-icu-headers) -- now cross-built: ICU: icu phase.
 
-    # knotifications' notifybyaudio.cpp needs canberra.h -- same pattern
-    # again: libcanberra.so is already cross-built and present in the
-    # target (both multiarch and top-level), only the header was never
-    # copied. Single flat header, no multiarch-split sub-file this time.
-    _canberra_hdr_stamp = "kde-canberra-header"
-    if not _phase_done(_profile, _canberra_hdr_stamp):
-        _target_canberra_h = os.path.join(target, "usr", "include", "canberra.h")
-        if not os.path.isfile(_target_canberra_h):
-            shutil.copy2("/usr/include/canberra.h", _target_canberra_h)
-        _mark_done(_profile, _canberra_hdr_stamp)
-        log("Copied canberra.h header into target rootfs", color=GREEN)
+    # Removed container copy (kde-canberra-header) -- now cross-built: libcanberra: rest-cross-deps.
 
     # prison's ZXing (config, header, .pc) is cross-built by desktop-cross-deps;
     # its pkg_extra points ZXing_DIR at {target}/usr/lib/cmake/ZXing.
 
-    # prison's own KF6Prison lib (not just its optional ZXing scanner path)
-    # unconditionally includes qrencode.h/dmtx.h once QRencode/Dmtx are
-    # found -- both .so's already cross-built and present in target, only
-    # the headers were never copied. Same flat-header pattern as canberra.h
-    # above.
-    _qrencode_dmtx_hdr_stamp = "kde-qrencode-dmtx-headers"
-    if not _phase_done(_profile, _qrencode_dmtx_hdr_stamp):
-        for _h in ("qrencode.h", "dmtx.h"):
-            _dst_h = os.path.join(target, "usr", "include", _h)
-            if not os.path.isfile(_dst_h):
-                shutil.copy2(f"/usr/include/{_h}", _dst_h)
-        _mark_done(_profile, _qrencode_dmtx_hdr_stamp)
-        log("Copied qrencode.h + dmtx.h headers into target rootfs", color=GREEN)
+    # Removed container copy (kde-qrencode-dmtx-headers) -- now cross-built: qrencode: extra-cross-deps; libdmtx: rest-cross-deps.
 
     # networkmanager-qt's pkg_search_module(libnm) used to be satisfied here by
     # apt-installing libnm-dev INTO THE BUILD CONTAINER mid-build and
@@ -6228,61 +6301,7 @@ def phase_kde(target):
 
     # Removed container copy (kde-lmdb-header) -- now cross-built: lmdb: extra-cross-deps.
 
-    # kwallet's kwalletd configure step does a hard pkg_check_modules(...
-    # REQUIRED) on libsecret-1 -- unlike every other dep so far this is a
-    # configure-time pkg-config lookup, not a compile-time #include, so the
-    # fix needs the real .pc file physically present in target (not just
-    # found via the container's own search -- _qt6_cross_env's
-    # PKG_CONFIG_LIBDIR is restricted to {prefix}/lib/pkgconfig +
-    # {prefix}/share/pkgconfig, no container fallback, so pkg-config
-    # genuinely reports "not found" here rather than silently cross-
-    # contaminating). libsecret-1.so is already copied into target (top of
-    # this phase); its .pc already uses relative prefix=/usr, same
-    # convention as every other .pc already in {target}/usr/lib/pkgconfig,
-    # so a straight copy (plus its header dir) is correct with no rewrite.
-    # Unlike every other dep so far, resolving libsecret-1 via pkg-config
-    # means pkg-config itself walks its full Requires/Requires.private
-    # graph for version checking -- glib-2.0 -> gio-2.0/gobject-2.0 ->
-    # gio-unix-2.0, gmodule-no-export-2.0, zlib, mount, libselinux
-    # (-> libsepol, libpcre2-8), gobject-2.0 -> libffi. Confirmed every
-    # one of these runtime .so's is already cross-built and present in
-    # {target} (same "already there, only .pc/.h missing" gap) -- this is
-    # the whole closure, verified package by package, not a guess.
-    _libsecret_pc_stamp = "kde-libsecret-pc"
-    if not _phase_done(_profile, _libsecret_pc_stamp):
-        _dst_hdr = os.path.join(target, "usr", "include", "libsecret-1")
-        if not os.path.isdir(_dst_hdr):
-            shutil.copytree("/usr/include/libsecret-1", _dst_hdr)
-        _dst_glib_hdr = os.path.join(target, "usr", "include", "glib-2.0")
-        if not os.path.isdir(_dst_glib_hdr):
-            shutil.copytree("/usr/include/glib-2.0", _dst_glib_hdr)
-        _dst_glibconfig = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET, "glib-2.0", "include", "glibconfig.h")
-        ensure(os.path.dirname(_dst_glibconfig))
-        if not os.path.isfile(_dst_glibconfig):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/glib-2.0/include/glibconfig.h", _dst_glibconfig)
-        _dst_selinux_hdr = os.path.join(target, "usr", "include", "selinux")
-        if not os.path.isdir(_dst_selinux_hdr):
-            shutil.copytree("/usr/include/selinux", _dst_selinux_hdr)
-        _dst_gcrypt_h = os.path.join(target, "usr", "include", "gcrypt.h")
-        if not os.path.isfile(_dst_gcrypt_h):
-            shutil.copy2("/usr/include/gcrypt.h", _dst_gcrypt_h)
-        # gpg-error.h is multiarch-split (container only ships it under
-        # /usr/include/x86_64-linux-gnu/, not plain /usr/include) -- same
-        # flattening fix as opensslconf.h/xsltconfig.h earlier in this phase.
-        _dst_gpgerror_h = os.path.join(target, "usr", "include", "gpg-error.h")
-        if not os.path.isfile(_dst_gpgerror_h):
-            shutil.copy2(f"/usr/include/{MULTIARCH_TRIPLET}/gpg-error.h", _dst_gpgerror_h)
-        _pc_dst_dir = os.path.join(target, "usr", "lib", "pkgconfig")
-        ensure(_pc_dst_dir)
-        for _pc in ("libsecret-1", "glib-2.0", "gio-2.0", "gio-unix-2.0",
-                    "gobject-2.0", "gmodule-no-export-2.0", "libselinux",
-                    "libpcre2-8", "libsepol", "libffi",
-                    "libgcrypt", "gpg-error"):
-            _pc_dst = os.path.join(_pc_dst_dir, f"{_pc}.pc")
-            if not os.path.isfile(_pc_dst):
-                shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/{_pc}.pc", _pc_dst)
-        _mark_done(_profile, _libsecret_pc_stamp)
-        log("Copied libsecret-1 + glib/gio/selinux pkg-config chain into target rootfs", color=GREEN)
+    # Removed container copy (kde-libsecret-pc) -- now cross-built: libsecret: desktop-cross-deps; glib: glib phase; libgcrypt/gpg-error: rest-cross-deps; libselinux is not used (SELinux is disabled everywhere).
 
     # Removed container copy (kde-polkit-gobject-pc) -- now cross-built: polkit: polkit phase (checked by _require_cross_pkgconfig above).
 
@@ -6513,33 +6532,7 @@ def phase_kde(target):
     # list above. Depends only on kcodecs/kconfig, both already built above.
     _kde_pkg("kmime", GEAR_VER, GEAR_URL, target, env)
 
-    # tesseract + leptonica -- spectacle (screenshot tool) unconditionally
-    # does pkg_check_modules(TESSERACT REQUIRED IMPORTED_TARGET tesseract)
-    # for its new OCR text-extraction feature (Plasma 6.8), no feature
-    # flag, no version floor. libtesseract-dev (Dockerfile, above) pulls
-    # libleptonica-dev transitively (tesseract.pc Requires: lept) --
-    # standard host-apt-dev-package-never-copied-to-target-sysroot fix,
-    # same pattern as FreeRDP/WinPR/Plymouth/flatpak above.
-    _tesseract_hdr_stamp = "kde-spectacle-tesseract-leptonica-headers"
-    if not _phase_done(_profile, _tesseract_hdr_stamp):
-        _tess_arch_libdir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-        ensure(_tess_arch_libdir)
-        for _libname in ("libtesseract", "liblept"):
-            for _f in glob.glob(f"/usr/lib/{MULTIARCH_TRIPLET}/{_libname}.so*"):
-                _dst = os.path.join(_tess_arch_libdir, os.path.basename(_f))
-                if not os.path.lexists(_dst):
-                    shutil.copy2(_f, _dst, follow_symlinks=False)
-        _symlink_arch_libs(target)
-        for _hdr_name in ("tesseract", "leptonica"):
-            _dst_hdr = os.path.join(target, "usr", "include", _hdr_name)
-            if not os.path.isdir(_dst_hdr):
-                shutil.copytree(f"/usr/include/{_hdr_name}", _dst_hdr)
-        for _pc in ("tesseract.pc", "lept.pc"):
-            _dst_pc = os.path.join(target, "usr", "lib", "pkgconfig", _pc)
-            if not os.path.isfile(_dst_pc):
-                shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/{_pc}", _dst_pc)
-        _mark_done(_profile, _tesseract_hdr_stamp)
-        log("Copied tesseract/leptonica libs/headers/.pc into target rootfs", color=GREEN)
+    # Removed container copy (kde-spectacle-tesseract-leptonica-headers) -- now cross-built: tesseract + leptonica: rest-cross-deps.
 
     # Removed container copy (kde-spectacle-libarchive-headers) -- now cross-built: libarchive: extra-cross-deps.
 
@@ -6879,29 +6872,7 @@ def phase_kde(target):
              "https://download.kde.org/stable/kirigami-addons",
              target, env)
 
-    # pulseaudio-qt's CMakeLists.txt does a hard pkg_check_modules(...
-    # REQUIRED libpulse) -- same configure-time pkg-config gap as
-    # libsecret-1/polkit-gobject-1 above, not a compile-time #include.
-    # libpulse.so/.so.0.24.2 (+ -simple, -mainloop-glib) are already present
-    # in {target}/usr/lib (Dockerfile.build already notes this: installs
-    # libpulse-dev specifically because "target rootfs already ships
-    # matching libpulse.so.0.24.2, only the header is missing"), but neither
-    # the headers nor the .pc file were ever actually copied over --
-    # confirmed real: "Package 'libpulse', required by 'virtual:world', not
-    # found" during pulseaudio-qt's cmake configure.
-    _libpulse_pc_stamp = "kde-libpulse-pc"
-    if not _phase_done("smechos-plasma-live", _libpulse_pc_stamp):
-        _dst_pulse_hdr = os.path.join(target, "usr", "include", "pulse")
-        if not os.path.isdir(_dst_pulse_hdr):
-            shutil.copytree("/usr/include/pulse", _dst_pulse_hdr)
-        _pulse_pc_dst_dir = os.path.join(target, "usr", "lib", "pkgconfig")
-        ensure(_pulse_pc_dst_dir)
-        for _pc in ("libpulse", "libpulse-simple", "libpulse-mainloop-glib"):
-            _pc_dst = os.path.join(_pulse_pc_dst_dir, f"{_pc}.pc")
-            if not os.path.isfile(_pc_dst):
-                shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/{_pc}.pc", _pc_dst)
-        _mark_done("smechos-plasma-live", _libpulse_pc_stamp)
-        log("Copied libpulse headers/.pc into target rootfs", color=GREEN)
+    # Removed container copy (kde-libpulse-pc) -- now cross-built: libpulse: rest-cross-deps.
 
     # pulseaudio-qt — required by plasma-pa; own versioning, not part of KF6/Plasma tarballs
     _paq_stamp = "pulseaudio-qt-1.8.1"
@@ -6964,34 +6935,7 @@ def phase_kde(target):
     # cross-built by media-cross-deps; krdp's pkg_extra points at
     # {target}/usr/lib/cmake/{FreeRDP3,WinPR3,FreeRDP-Server3}.
 
-    # plymouth-kcm's own bundled cmake/FindPlymouth.cmake shells out to
-    # pkg-config directly (exec_program(${PKG_CONFIG_EXECUTABLE} ARGS
-    # ply-splash-core --variable=pluginsdir)) rather than pkg_check_modules
-    # -- same net effect though, it needs ply-boot-client.pc/
-    # ply-splash-core.pc resolvable, and libplymouth-dev (already in the
-    # Dockerfile) was never copied into the target rootfs, same gap as
-    # every other -dev package fixed in this phase. Headers live under
-    # plain /usr/include/plymouth-1 (not multiarch-prefixed).
-    _plymouth_hdr_stamp = "kde-plymouth-kcm-headers"
-    if not _phase_done(_profile, _plymouth_hdr_stamp):
-        _plymouth_arch_libdir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-        ensure(_plymouth_arch_libdir)
-        for _libname in ("libply", "libply-boot-client", "libply-splash-core",
-                          "libply-splash-graphics"):
-            for _f in glob.glob(f"/usr/lib/{MULTIARCH_TRIPLET}/{_libname}.so*"):
-                _dst = os.path.join(_plymouth_arch_libdir, os.path.basename(_f))
-                if not os.path.lexists(_dst):
-                    shutil.copy2(_f, _dst, follow_symlinks=False)
-        _symlink_arch_libs(target)
-        _dst_plymouth_hdr = os.path.join(target, "usr", "include", "plymouth-1")
-        if not os.path.isdir(_dst_plymouth_hdr):
-            shutil.copytree("/usr/include/plymouth-1", _dst_plymouth_hdr)
-        for _pc in ("ply-boot-client.pc", "ply-splash-core.pc", "ply-splash-graphics.pc"):
-            _dst_pc = os.path.join(target, "usr", "lib", "pkgconfig", _pc)
-            if not os.path.isfile(_dst_pc):
-                shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/{_pc}", _dst_pc)
-        _mark_done(_profile, _plymouth_hdr_stamp)
-        log("Copied plymouth libs/headers/.pc into target rootfs", color=GREEN)
+    # Removed container copy (kde-plymouth-kcm-headers) -- now cross-built: plymouth: rest-cross-deps.
 
     # kde-gtk-config's own bundled cmake/modules/FindGSettingSchemas.cmake
     # does find_path(GLIB_SCHEMAS_DIR org.gnome.desktop.interface.gschema.xml
@@ -8000,6 +7944,7 @@ def _phase_fastfetch(target):
 
 def phase_plasma_discover(target):
     log_phase("discover", f"Compile Plasma Discover + PackageKit + SPK backend (cross: {CROSS_TRIPLET})")
+    _require_cross_pkgconfig(target, ("yaml-0.1", "sqlite3", "libcurl"), "run --phase rest-cross-deps")
     src    = sources(target)
     env    = _qt6_cross_env(target)
     prefix = f"{target}/usr"
@@ -8017,81 +7962,11 @@ def phase_plasma_discover(target):
         run(["ln", "-s", f"{target}/usr/qml", "/usr/qml"], sudo=(os.geteuid() != 0))
         log(f"Symlinked /usr/qml -> {target}/usr/qml (container-root fix for ecm_find_qmlmodule)", color=GREEN)
 
-    # libcurl -- AppStream's meson.build does a plain, unconditional
-    # dependency("libcurl") probe (no feature flag) for its download-cache
-    # code path. _qt6_cross_env() sets a restrictive PKG_CONFIG_LIBDIR
-    # (target-only, no host fallback -- see that function's own docstring),
-    # so even though the host's libcurl4-openssl-dev is installed (pulled
-    # in transitively by libarchive-dev, see Dockerfile), pkg-config never
-    # sees its .pc file. The target rootfs already has a *runtime* libcurl
-    # (libcurl-gnutls-flavored, copied in by an earlier package; since
-    # 2026-10-30 the gnutls it links against is the cross-built one from
-    # phase_gnutls, libcurl itself is still a container copy) at the
-    # real arch-specific path -- confirmed via `ls` on a live build -- so
-    # this only needs the missing .pc + header half of the usual pattern,
-    # not the .so (copying the host's openssl-flavored .so over an
-    # existing, already-linked-against gnutls-flavored one would risk an
-    # ABI/feature mismatch for whatever already depends on it). Header dir
-    # copied to the SAME arch-prefixed path the .pc's own includedir=
-    # variable says (/usr/include/x86_64-linux-gnu/curl on Ubuntu, not a
-    # plain /usr/include/curl) -- PKG_CONFIG_SYSROOT_DIR (also set by
-    # _qt6_cross_env) then resolves it against target automatically, same
-    # as every other cross-deps .pc file in this profile.
-    _libcurl_hdr_stamp = "kde-discover-libcurl-pc-header"
-    if not _phase_done(_profile, _libcurl_hdr_stamp):
-        _dst_curl_hdr = os.path.join(target, "usr", "include", MULTIARCH_TRIPLET, "curl")
-        if not os.path.isdir(_dst_curl_hdr):
-            shutil.copytree(f"/usr/include/{MULTIARCH_TRIPLET}/curl", _dst_curl_hdr)
-        _dst_pc = os.path.join(target, "usr", "lib", "pkgconfig", "libcurl.pc")
-        if not os.path.isfile(_dst_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/libcurl.pc", _dst_pc)
-        _mark_done(_profile, _libcurl_hdr_stamp)
-        log("Copied libcurl header + .pc into target rootfs", color=GREEN)
+    # Removed container copy (kde-discover-libcurl-pc-header) -- now cross-built: curl: rest-cross-deps.
 
-    # libyaml -- AppStream's meson.build also unconditionally probes
-    # dependency("yaml-0.1") (libyaml, for parsing YAML metainfo caches).
-    # Already in the Dockerfile (libyaml-dev), same restrictive-
-    # PKG_CONFIG_LIBDIR gap as libcurl above. Plain top-level header
-    # (yaml.h), not a subdirectory.
-    _libyaml_hdr_stamp = "kde-discover-libyaml-headers"
-    if not _phase_done(_profile, _libyaml_hdr_stamp):
-        _ly_arch_libdir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-        ensure(_ly_arch_libdir)
-        for _f in glob.glob(f"/usr/lib/{MULTIARCH_TRIPLET}/libyaml*.so*"):
-            _dst = os.path.join(_ly_arch_libdir, os.path.basename(_f))
-            if not os.path.lexists(_dst):
-                shutil.copy2(_f, _dst, follow_symlinks=False)
-        _symlink_arch_libs(target)
-        _dst_hdr = os.path.join(target, "usr", "include", "yaml.h")
-        if not os.path.isfile(_dst_hdr):
-            shutil.copy2("/usr/include/yaml.h", _dst_hdr)
-        _dst_pc = os.path.join(target, "usr", "lib", "pkgconfig", "yaml-0.1.pc")
-        if not os.path.isfile(_dst_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/yaml-0.1.pc", _dst_pc)
-        _mark_done(_profile, _libyaml_hdr_stamp)
-        log("Copied libyaml lib/header/.pc into target rootfs", color=GREEN)
+    # Removed container copy (kde-discover-libyaml-headers) -- now cross-built: libyaml: rest-cross-deps.
 
-    # libstemmer (Snowball) -- AppStream's stemming support (get_option
-    # ('stemming'), default on) does cc.find_library('stemmer')  +
-    # has_header('libstemmer.h'), not pkg-config -- the .so alone
-    # resolves via find_library's direct lib-dir search, but the header
-    # still needs to be physically present. Already in the Dockerfile
-    # (libstemmer-dev), same copy gap as everything else in this phase.
-    # Plain top-level header, no .pc file (this probe doesn't use one).
-    _libstemmer_hdr_stamp = "kde-discover-libstemmer-header"
-    if not _phase_done(_profile, _libstemmer_hdr_stamp):
-        _ls_arch_libdir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-        ensure(_ls_arch_libdir)
-        for _f in glob.glob(f"/usr/lib/{MULTIARCH_TRIPLET}/libstemmer.so*"):
-            _dst = os.path.join(_ls_arch_libdir, os.path.basename(_f))
-            if not os.path.lexists(_dst):
-                shutil.copy2(_f, _dst, follow_symlinks=False)
-        _symlink_arch_libs(target)
-        _dst_hdr = os.path.join(target, "usr", "include", "libstemmer.h")
-        if not os.path.isfile(_dst_hdr):
-            shutil.copy2("/usr/include/libstemmer.h", _dst_hdr)
-        _mark_done(_profile, _libstemmer_hdr_stamp)
-        log("Copied libstemmer lib/header into target rootfs", color=GREEN)
+    # Removed container copy (kde-discover-libstemmer-header) -- now cross-built: libstemmer: rest-cross-deps.
 
     # glib-mkenums/glib-compile-resources/glib-compile-schemas -- AppStream's
     # meson.build resolves these via gobject-2.0.pc/gio-2.0.pc's own
@@ -8216,20 +8091,7 @@ def phase_plasma_discover(target):
                 f.write(_asqt_fixed_txt)
             log("Fixed AppStreamQtConfig.cmake's PACKAGE_PREFIX_DIR depth", color=GREEN)
 
-    # PackageKit also unconditionally probes dependency("sqlite3") (its
-    # transaction/history database). libsqlite3-dev's .so already made it
-    # into target from an earlier phase; only the header + .pc never did
-    # (same restrictive-PKG_CONFIG_LIBDIR gap as libcurl/libyaml above).
-    _sqlite3_hdr_stamp = "kde-discover-sqlite3-header"
-    if not _phase_done(_profile, _sqlite3_hdr_stamp):
-        _dst_sqlite3_hdr = os.path.join(target, "usr", "include", "sqlite3.h")
-        if not os.path.isfile(_dst_sqlite3_hdr):
-            shutil.copy2("/usr/include/sqlite3.h", _dst_sqlite3_hdr)
-        _dst_sqlite3_pc = os.path.join(target, "usr", "lib", "pkgconfig", "sqlite3.pc")
-        if not os.path.isfile(_dst_sqlite3_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/sqlite3.pc", _dst_sqlite3_pc)
-        _mark_done(_profile, _sqlite3_hdr_stamp)
-        log("Copied sqlite3 header + .pc into target rootfs", color=GREEN)
+    # Removed container copy (kde-discover-sqlite3-header) -- now cross-built: sqlite: rest-cross-deps.
 
     # PackageKit needs gmodule-2.0 (dlopens its backend .so via GModule).
     # glib's own cross-build only generated gmodule-no-export-2.0.pc --
@@ -9816,6 +9678,154 @@ def _replace_shadowed_container_libs(target, apply=None):
     for soname, _n, _o, detail in kept:
         log(f"  kept container {soname}: {detail}", color=YELLOW)
     return replaced, kept
+
+
+def _elf_needed(path):
+    """DT_NEEDED entries of an ELF file (empty for non-ELF or on error)."""
+    out = subprocess.run([_readelf_bin(), "-W", "-d", path], capture_output=True, text=True).stdout
+    return re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", out)
+
+
+# Container libraries that are loaded with dlopen() rather than DT_NEEDED, so
+# a DT_NEEDED walk can't see that they are used. Never pruned.
+_DLOPEN_KEEP = re.compile(r"^lib(nss_|pam|gio|gdk_pixbuf|gst|va-|EGL_|GLX_|vulkan|drm_|"
+                          r"OpenCL|cuda|nvidia|asound_module|pulsecommon|sasl2)")
+
+
+def _container_fallback_audit(target, apply=None):
+    """Which build-container copies in usr/lib/x86_64-linux-gnu are actually
+    used, and prune the rest.
+
+    _bootstrap_glibc_runtime copies the container's whole multiarch dir early,
+    so every phase can still link and run while the cross conversion is
+    incomplete. That leaves hundreds of container ELF files in the image that
+    nothing uses (the inventory's ~560 "not in any manifest" files) and hides
+    which ones ARE still needed. This walks DT_NEEDED from every ELF in the
+    image (outside the multiarch copies themselves), resolving each SONAME the
+    way the loader would (usr/lib, the multiarch dir, the ELF's own directory
+    for $ORIGIN-style bundles like /opt/firefox), and follows container
+    libraries transitively.
+
+    Result, written to spk-compile-sources/container-fallback-report.txt:
+      NEEDED  <soname>  <file>  -- a container copy something really uses:
+              the remaining cross-conversion work list
+      PRUNE   <soname>  <file>  -- a container copy nothing reaches
+      KEEP    ...               -- loaded with dlopen() (_DLOPEN_KEEP)
+
+    apply=None reads SMECHOS_CONTAINER_FALLBACK_PRUNE: "report" only writes
+    the report; anything else (the default) applies. Applying never deletes:
+    the PRUNE files are MOVED to spk-compile-sources/container-fallback-pruned/
+    <UTC timestamp>/ (symlinks to them are dropped), so a library that turns
+    out to be dlopen()ed -- invisible to this walk -- can be put back from
+    there after a boot test. Returns (needed, prune, keep) as filename lists.
+    """
+    if apply is None:
+        apply = os.environ.get("SMECHOS_CONTAINER_FALLBACK_PRUNE", "apply") != "report"
+    top = os.path.join(target, "usr", "lib")
+    multi = os.path.join(top, MULTIARCH_TRIPLET)
+    if not os.path.isdir(multi):
+        return [], [], []
+    # Container copies: regular, non-cross ELF libraries directly in multi.
+    container = {}
+    for name in os.listdir(multi):
+        p = os.path.join(multi, name)
+        if name.startswith("lib") and ".so" in name and os.path.isfile(p) and not os.path.islink(p):
+            if _elf_comment_strings(p) is not None and not _is_cross_built(p):
+                container[os.path.realpath(p)] = name
+    if not container:
+        return [], [], []
+
+    def resolve(soname, origin_dir):
+        for d in (origin_dir, top, multi):
+            c = os.path.join(d, soname)
+            if os.path.exists(c):
+                return os.path.realpath(c)
+        return None
+
+    skip_dirs = {os.path.join(target, d) for d in ("proc", "sys", "dev", "run", "tmp", "boot")}
+    skip_dirs.add(os.path.join(target, "usr", "lib", "firmware"))
+    used, queue = set(), []
+    for root, dirs, files in os.walk(target):
+        if root in skip_dirs:
+            dirs[:] = []
+            continue
+        dirs[:] = [d for d in dirs if os.path.join(root, d) not in skip_dirs]
+        for f in files:
+            p = os.path.join(root, f)
+            if os.path.islink(p) or not os.path.isfile(p) or os.path.realpath(p) in container:
+                continue
+            try:
+                with open(p, "rb") as fh:
+                    if fh.read(4) != b"\x7fELF":
+                        continue
+            except OSError:
+                continue
+            for so in _elf_needed(p):
+                r = resolve(so, root)
+                if r in container and r not in used:
+                    used.add(r)
+                    queue.append(r)
+    while queue:
+        lib = queue.pop()
+        for so in _elf_needed(lib):
+            r = resolve(so, os.path.dirname(lib))
+            if r in container and r not in used:
+                used.add(r)
+                queue.append(r)
+
+    needed = sorted(container[p] for p in used)
+    keep = sorted(n for p, n in container.items() if p not in used and _DLOPEN_KEEP.match(n))
+    prune = sorted(n for p, n in container.items() if p not in used and not _DLOPEN_KEEP.match(n))
+    backup = None
+    if apply and prune:
+        import datetime
+        backup = os.path.join(sources(target), "container-fallback-pruned",
+                              datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
+        ensure(backup)
+        doomed = {os.path.join(multi, n) for n in prune}
+        for n in os.listdir(multi):
+            p = os.path.join(multi, n)
+            if os.path.islink(p) and os.path.realpath(p) in doomed:
+                os.remove(p)
+        for p in doomed:
+            shutil.move(p, os.path.join(backup, os.path.basename(p)))
+        for n in os.listdir(top):  # top-level links made by _symlink_arch_libs
+            p = os.path.join(top, n)
+            if os.path.islink(p) and not os.path.exists(p):
+                os.remove(p)
+    report = os.path.join(sources(target), "container-fallback-report.txt")
+    with open(report, "w") as f:
+        if backup:
+            f.write(f"# pruned files moved to {backup}\n")
+        f.write(f"# _container_fallback_audit ({'applied' if apply else 'report only'}): "
+                f"{len(needed)} needed, {len(prune)} prune, {len(keep)} keep (dlopen)\n")
+        for tag, rows in (("NEEDED", needed), ("KEEP", keep), ("PRUNE", prune)):
+            for n in rows:
+                f.write(f"{tag}\t{n}\n")
+    log(f"Container fallback: {len(needed)} copies still needed (cross-build these next), "
+        f"{len(prune)} {'pruned' if apply else 'prunable'}, {len(keep)} kept for dlopen -- "
+        f"report: {report}", color=YELLOW if needed else GREEN)
+    return needed, prune, keep
+
+
+def phase_container_fallback(target):
+    """Phase wrapper for _container_fallback_audit(): runs after every
+    library-producing phase and before replace-shadowed-libs.
+
+    Also moves /opt/google (Google Chrome) out of the image, into the same
+    kind of backup folder: no phase installs it (a leftover of an earlier
+    experiment in long-lived build roots), it is proprietary and can't be
+    cross-built, and it conflicts with the no-telemetry rule."""
+    log_phase("container-fallback", "Audit/prune build-container library copies")
+    _container_fallback_audit(target)
+    chrome = os.path.join(target, "opt", "google")
+    if os.path.isdir(chrome) and os.environ.get("SMECHOS_CONTAINER_FALLBACK_PRUNE", "apply") != "report":
+        import datetime
+        dst = os.path.join(sources(target), "unowned-moved-out",
+                           datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
+        ensure(dst)
+        shutil.move(chrome, os.path.join(dst, "opt-google"))
+        log(f"Moved unowned /opt/google (Chrome) out of the image to {dst}", color=YELLOW)
 
 
 def phase_replace_shadowed_libs(target):
@@ -11667,6 +11677,23 @@ def _ensure_smechos_rust_std():
     return wrapper, spec_dir
 
 
+def _latest_firefox_version(fallback="159.0"):
+    """The current Firefox release (not ESR), from Mozilla's product-details
+    feed; FIREFOX_VER overrides it, and `fallback` is used when the feed
+    can't be reached (offline rebuilds)."""
+    try:
+        with urllib.request.urlopen(
+                "https://product-details.mozilla.org/1.0/firefox_versions.json", timeout=15) as r:
+            ver = json.loads(r.read().decode())["LATEST_FIREFOX_VERSION"]
+        if re.fullmatch(r"\d+\.\d+(\.\d+)?", ver):
+            log(f"Latest Firefox release: {ver}", color=GREEN)
+            return ver
+    except Exception:
+        pass
+    log(f"Could not resolve the latest Firefox release; using {fallback}", color=YELLOW)
+    return fallback
+
+
 def _firefox_build_from_source(target):
     """Build Firefox from the release source tarball, cross-compiled for
     CROSS_TRIPLET, and return the path of the packaged .tar.xz.
@@ -11681,7 +11708,7 @@ def _firefox_build_from_source(target):
     stops after `mach configure`, which is how cross-build problems are
     found without a multi-hour compile.
     """
-    ver     = os.environ.get("FIREFOX_VER", "159.0")
+    ver     = os.environ.get("FIREFOX_VER") or _latest_firefox_version()
     src     = sources(target)
     cached  = os.path.join(src, f"firefox-{ver}-{CROSS_TRIPLET}.tar.xz")
     if os.path.isfile(cached):
@@ -12562,11 +12589,13 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("libglvnd",       phase_libglvnd,                  "Cross-build libglvnd (GL/EGL/GLX dispatch)"),
     ("desktop-cross-deps", phase_desktop_cross_deps,     "Cross-build openssl, bzip2, hunspell, libical, libsecret, libva, zxing-cpp"),
     ("media-cross-deps",   phase_media_cross_deps,       "Cross-build libvpx, ffmpeg 6.1, FreeRDP 3 (server)"),
+    ("icu",                phase_icu,                    f"Cross-build ICU {ICU_VER}"),
     ("mesa",            phase_mesa,                      "Compile Mesa stack"),
     ("qt-deps",         phase_qt_deps,                   "Compile Qt6 modules"),
     # libeis skipped: gitlab releases require auth; not in kwin's REQUIRED list (EIS feature optional)
     ("kwin-cross-deps",    phase_kwin_cross_deps,        "Cross-build lcms2, libxcvt, libXi, libXtst, libxkbfile, libepoxy, libgudev, libwacom"),
     ("extra-cross-deps",   phase_extra_cross_deps,       "Cross-build libxslt, XScrnSaver, qrencode, lmdb, libarchive, ModemManager, pipewire, opencv"),
+    ("rest-cross-deps",    phase_rest_cross_deps,        "Cross-build gcrypt, canberra, pulse, pcap, sensors, tesseract, plymouth, dmtx, yaml, stemmer, sqlite, curl"),
     ("kde",                phase_kde,                    "Compile KDE Frameworks + Plasma"),
     ("plasma-configure",phase_plasma_configure,          "Configure display manager (PLM, fallback SDDM)"),
     ("kwin-deps",       phase_kwin_deps,                 "Check KWin runtime libs are cross-built"),
@@ -12580,6 +12609,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("calamares",       phase_calamares,                 "Build Calamares graphical installer"),
     ("firefox",         phase_firefox,                   "Build Firefox from source (cross-compiled)"),
     ("live-initramfs",  phase_live_initramfs,            "Build busybox live initramfs"),
+    ("container-fallback", phase_container_fallback,     "Audit/prune unused build-container library copies"),
     ("replace-shadowed-libs", phase_replace_shadowed_libs, "Let cross-built libs replace same-SONAME container copies"),
     ("debake",          phase_debake,                    "Remove the build path baked into runtime files"),
     ("bundle",          phase_bundle_packages,           "Bundle output into spk-installable .tar.xz packages"),
