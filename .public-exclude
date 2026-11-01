@@ -6,3 +6,5 @@ CLOUD_SESSION_BRIEF.md
 STATUS.md
 Dockerfile.unstable
 ROLES.md
+tools/export-public.sh
+.public-exclude
