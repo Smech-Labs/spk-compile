@@ -3248,8 +3248,13 @@ def phase_tui(target):
     """Cross-build slang, popt and newt (nmtui and whiptail need them)."""
     log_phase("tui", "Cross-build slang, popt and newt")
     env = _cross_deps_env(target)
+    # slang auto-detects optional modules (png, pcre, onig, zlib) from
+    # whatever the root holds; newt and its users need none of them. Without
+    # these flags a fresh root failed (png.h: libpng is cross-built later, by
+    # image-cross-deps) while a long-lived root silently linked whatever it had.
     _cross_autotools_pkg(target, env, "slang", "2.3.3",
                          "https://www.jedsoft.org/releases/slang/slang-2.3.3.tar.bz2",
+                         args=["--without-png", "--without-pcre", "--without-onig", "--without-z"],
                          make_args=["-j1"], install_args=["-j1"])
     # ftp.rpm.org was fetched over plain HTTP; use upstream's GitHub tag over
     # HTTPS instead (no configure in the tag archive: generate it).
