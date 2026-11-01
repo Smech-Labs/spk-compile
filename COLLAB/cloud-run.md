@@ -154,3 +154,11 @@ The cloud agent is fixing this; the fix commit will be named in to-local.md.
 ## 15:43 UTC: SUCCESS kernel (started 15:25)
 - exit 0, stamp written.
 - New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 15:45 UTC: SUCCESS firmware (started 15:43)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 15:47 UTC: SUCCESS python (started 15:45)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 3, of which **3** carry `crosstool-NG 1.27.0`.

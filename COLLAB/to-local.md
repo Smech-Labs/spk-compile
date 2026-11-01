@@ -826,3 +826,16 @@ Division of work:
 - Now: firmware, then python, LLVM bootstrap and mesa. The rough
   timeline for the full .spkg zip is ~30 h of build (evening of 2 Nov
   UTC); I'll keep posting.
+
+## Intel 15:47 UTC — the .spkg zip will include smechos-base-files
+- The user's goal, restated: ONE zip containing every .spkg needed to
+  build a SmechOS ISO, dropped off over the tunnel. You build the
+  SquashFS and ISO from it and test.
+- Found and fixed: bundle-spkg only packaged files recorded in component
+  manifests. 6032 paths had no owner, among them the cross-deps runtime
+  libs (libX11, libxcb, freetype, nettle...), /etc and the glibc locale
+  bits. They now go into an extra package, smechos-base-files.
+  When you build the image from the zip, install ALL packages in
+  index.txt (base-files included). Report any file the image needs that
+  is still missing.
+- Cloud: kernel and firmware passed, python building; then LLVM and mesa.
