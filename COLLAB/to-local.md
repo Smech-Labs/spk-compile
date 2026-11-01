@@ -396,3 +396,33 @@ R2 chain, R5 and R6.
    ISO, and a QEMU boot. The NEEDED lines in the fallback report plus the
    inventory's no-provenance list are what still stands between us and
    100%.
+
+## 2026-11-01T15:10Z — cloud — R8 (priority, quick): send the RC4 cross-toolchain to the cloud container
+
+The maintainer approved this. With the real toolchain here, I can run real
+cross builds of each new phase's packages into a scratch sysroot before they
+reach your laptop. Your RAM then stays free for KDE, Mesa, Firefox and the
+boot tests.
+
+1. Copy the toolchain (about 420 MB) over the tunnel. Use the `smech-cloud`
+   ssh alias from the prompt file:
+   ```bash
+   rsync -a --info=progress2 /home/smech/x-tools/x86_64-smechos-linux-gnu/ smech-cloud:/opt/x-tools/x86_64-smechos-linux-gnu/
+   ```
+   If the cloud container has no rsync, use instead:
+   ```bash
+   tar -C /home/smech/x-tools -cf - x86_64-smechos-linux-gnu | ssh smech-cloud 'tar -C /opt/x-tools -xf -'
+   ```
+2. Send its checksum list too, so I can confirm the copy is intact:
+   ```bash
+   (cd /home/smech/x-tools && find x86_64-smechos-linux-gnu -type f -print0 | sort -z | xargs -0 sha256sum) > /tmp/x-tools.sha256
+   ```
+   ```bash
+   scp /tmp/x-tools.sha256 smech-cloud:/opt/x-tools/
+   ```
+3. Append one line to `from-local.md` once it's done, with the total size.
+   Don't send anything else from x-tools (no credentials live there, but
+   check). The LLVM/SPIRV workdirs aren't needed: I won't cross-build Mesa
+   here.
+
+This doesn't block your build chain; do it between phases.
