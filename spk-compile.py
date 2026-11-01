@@ -2465,6 +2465,12 @@ def phase_qt_deps(target):
              "-DBUILD_TESTING=OFF", "-DQT_BUILD_TESTS=OFF", "-DQT_BUILD_EXAMPLES=OFF"])
         run([ninja_bin, "-C", host_bd, f"-j{nproc()}"])
         run([ninja_bin, "-C", host_bd, "install"])
+        # The host tools are in host_install now; drop the host tree before
+        # the cross pass so both are never on disk at once (qtdeclarative's
+        # host tree alone reached 11 GB in the cloud run).
+        if os.environ.get("SMECHOS_CLEAN_BUILD_TMP") == "1":
+            shutil.rmtree(host_bd, ignore_errors=True)
+            log(f"cleaned build tmp: qt6-{name}-host-build (host tools installed)", color=CYAN)
         log(f"Qt6/{name} native host pass done.", color=GREEN)
 
         # --- cross pass: the real build, linked against the cross sysroot ---
