@@ -3114,7 +3114,13 @@ def phase_netlibs(target):
     _cross_autotools_pkg(target, env, "libnl", "3.9.0",
                          "https://github.com/thom311/libnl/releases/download/libnl3_9_0/libnl-3.9.0.tar.gz",
                          args=["--disable-cli"])
-    _cross_autotools_pkg(target, env, "libndp", "1.9", "http://libndp.org/files/libndp-1.9.tar.gz")
+    # libndp.org only serves plain HTTP (its HTTPS certificate doesn't match
+    # the host), so take the v1.9 tag from upstream's GitHub over HTTPS. The
+    # tag archive has no configure script; generate it (as for newt).
+    _cross_autotools_pkg(target, env, "libndp", "1.9",
+                         "https://github.com/jpirko/libndp/archive/refs/tags/v1.9.tar.gz",
+                         tarname="libndp-v1.9.tar.gz",
+                         pre=lambda d: run(["autoreconf", "-fi"], cwd=d, env=env))
 
 
 def phase_gnutls(target):
@@ -3235,8 +3241,13 @@ def phase_tui(target):
     _cross_autotools_pkg(target, env, "slang", "2.3.3",
                          "https://www.jedsoft.org/releases/slang/slang-2.3.3.tar.bz2",
                          make_args=["-j1"], install_args=["-j1"])
+    # ftp.rpm.org was fetched over plain HTTP; use upstream's GitHub tag over
+    # HTTPS instead (no configure in the tag archive: generate it).
     _cross_autotools_pkg(target, env, "popt", "1.19",
-                         "http://ftp.rpm.org/popt/releases/popt-1.x/popt-1.19.tar.gz")
+                         "https://github.com/rpm-software-management/popt/archive/refs/tags/popt-1.19-release.tar.gz",
+                         tarname="popt-1.19-release.tar.gz",
+                         pre=lambda d: run(["autoreconf", "-fi"], cwd=d, env=env),
+                         args=["--disable-nls"])
     # The GitHub tag has no configure script; generate it.
     _cross_autotools_pkg(target, env, "newt", "0.52.24",
                          "https://github.com/mlichvar/newt/archive/refs/tags/r0-52-24.tar.gz",
