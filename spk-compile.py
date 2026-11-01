@@ -9473,6 +9473,207 @@ def _bootstrap_glibc_runtime(target):
     _record_component_manifest(target, "glibc-runtime", target, before_snapshot,
                                 pkg_version=_host_glibc_version())
 
+# ── Container-copy shadowing (cross-built vs container libs, same soname) ────
+
+def _elf_comment_strings(path):
+    """Compiler strings from an ELF64 file's .comment section, [] when it has
+    none (stripped), or None when the file is not ELF64. Same parser and same
+    meaning as cross-inventory.py's elf_comment(), so this script and the
+    inventory agree on what "cross-built" means."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(64)
+            if len(head) < 64 or head[:4] != b"\x7fELF" or head[4] != 2:
+                return None
+            e_shoff, = struct.unpack_from("<Q", head, 0x28)
+            e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", head, 0x3A)
+            if not e_shoff or not e_shnum or e_shstrndx >= e_shnum:
+                return []
+            f.seek(e_shoff)
+            raw = f.read(e_shentsize * e_shnum)
+            if len(raw) < e_shentsize * e_shnum:
+                return []
+            sh = [struct.unpack_from("<IIQQQQ", raw, i * e_shentsize) for i in range(e_shnum)]
+            f.seek(sh[e_shstrndx][4])
+            names = f.read(sh[e_shstrndx][5])
+            for name_off, _t, _fl, _a, off, size in sh:
+                if names[name_off:names.find(b"\0", name_off)] == b".comment":
+                    f.seek(off)
+                    data = f.read(min(size, 1 << 16))
+                    return sorted({s.decode("latin-1") for s in data.split(b"\0") if s})
+            return []
+    except OSError:
+        return None
+
+
+def _is_cross_built(path):
+    strs = _elf_comment_strings(path)
+    return bool(strs) and any("crosstool-NG" in s or "smechos" in s.lower() for s in strs)
+
+
+def _readelf_bin():
+    cross = os.path.join(CROSS_TOOLCHAIN_BIN, f"{CROSS_TRIPLET}-readelf")
+    return cross if os.access(cross, os.X_OK) else (shutil.which("readelf") or "readelf")
+
+
+def _elf_soname_and_verdefs(path):
+    """(SONAME or None, set of non-BASE version-definition names) via readelf.
+    Version definitions are what a consumer's symbol-version requirements
+    (e.g. LIBDBUS_PRIVATE_1.16.2, PCRE2_10.47) are checked against at load
+    time, so they are the cheap, reliable ABI-compatibility signal here."""
+    out = subprocess.run([_readelf_bin(), "-W", "-d", "-V", path],
+                         capture_output=True, text=True).stdout
+    soname = None
+    m = re.search(r"\(SONAME\)\s+Library soname: \[([^\]]+)\]", out)
+    if m:
+        soname = m.group(1)
+    verdefs = set()
+    in_verdef = False
+    for line in out.splitlines():
+        if line.startswith("Version definition section"):
+            in_verdef = True
+            continue
+        if in_verdef and (line.startswith("Version needs section")
+                          or line.startswith("Version symbols section")):
+            in_verdef = False
+        if in_verdef:
+            mm = re.search(r"Flags:\s*(\S+).*Name:\s*(\S+)", line)
+            if mm and mm.group(1) != "BASE":
+                verdefs.add(mm.group(2))
+    return soname, verdefs
+
+
+def _replace_shadowed_container_libs(target, apply=None):
+    """Make every cross-built shared library win over a container copy that
+    carries the same SONAME.
+
+    Root cause this closes, as a class instead of per library: the
+    userland-glibc phase (_bootstrap_glibc_runtime) fills
+    {target}/usr/lib/{MULTIARCH_TRIPLET} with the build container's own
+    libraries, and most cross builds install into plain {target}/usr/lib.
+    /etc/ld.so.conf.d/{MULTIARCH_TRIPLET}.conf lists the multiarch dir first,
+    so for any SONAME present in both places the container copy is what the
+    target loads at runtime. That has been patched five separate times so
+    far, one library at a time: dbus (-Dlibdir override in phase_cross_deps,
+    "LIBDBUS_PRIVATE_1.16.2 not found" on boot), libinput / libpcre2-16 /
+    libwayland-* (copy-in block in phase_plasma_configure), and libpython3
+    (phase_python). Every new cross-converted library repeats the same trap
+    silently, because the cross build *succeeds*; only the booted image is
+    wrong.
+
+    For each regular lib*.so.* file in {target}/usr/lib that is cross-built
+    (same .comment test as cross-inventory.py) and whose SONAME also exists in
+    the multiarch dir as a NON-cross-built file:
+      * if the container copy defines a symbol-version node the cross build
+        does not, it is kept and reported (replacing it would break whatever
+        container-copied consumer needs that node -- a real ABI downgrade,
+        not a shadowing bug);
+      * otherwise every container file for that SONAME in the multiarch dir
+        is removed (ldconfig re-points a SONAME link at the highest-numbered
+        file in a directory, so leaving an older/newer container file next to
+        ours would undo this on the next ldconfig run), the cross-built file
+        is copied in (a copy, not a symlink, for that same ldconfig reason),
+        and the SONAME link plus any dangling dev link is pointed at it.
+
+    apply=None reads SMECHOS_REPLACE_SHADOWED_LIBS: "0" disables the whole
+    step, "report" only writes the report. Default: apply. The report always
+    lands in spk-compile-sources/shadowed-libs-report.txt next to the build
+    root (persistent across container runs, unlike BUILD_TMP's contents).
+    Returns (replaced, kept) lists of (soname, cross_path, container_path,
+    detail) tuples.
+    """
+    mode = os.environ.get("SMECHOS_REPLACE_SHADOWED_LIBS", "1").strip().lower()
+    if apply is None:
+        if mode in ("0", "no", "off", "false"):
+            log("Shadowed container-lib replacement disabled "
+                "(SMECHOS_REPLACE_SHADOWED_LIBS=0).", color=YELLOW)
+            return [], []
+        apply = mode != "report"
+    top = os.path.join(target, "usr", "lib")
+    multi = os.path.join(top, MULTIARCH_TRIPLET)
+    replaced, kept = [], []
+    if not (os.path.isdir(top) and os.path.isdir(multi)):
+        return replaced, kept
+    for name in sorted(os.listdir(top)):
+        new = os.path.join(top, name)
+        if not (name.startswith("lib") and ".so." in name) or os.path.islink(new) \
+                or not os.path.isfile(new) or not _is_cross_built(new):
+            continue
+        soname, new_vd = _elf_soname_and_verdefs(new)
+        if not soname:
+            continue
+        old_link = os.path.join(multi, soname)
+        if not os.path.lexists(old_link):
+            continue
+        old_real = os.path.realpath(old_link)
+        if not os.path.isfile(old_real) or os.path.samefile(old_real, new) \
+                or _is_cross_built(old_real):
+            continue
+        _old_soname, old_vd = _elf_soname_and_verdefs(old_real)
+        # *_PRIVATE_<version> nodes (LIBDBUS_PRIVATE_1.14.10 vs 1.16.2) are
+        # renamed every release by design and only the library's own
+        # package's binaries bind to them -- exactly the dbus case this
+        # function exists for, so they never count as an ABI downgrade.
+        missing = sorted(v for v in old_vd - new_vd if "PRIVATE" not in v.upper())
+        if missing:
+            kept.append((soname, new, old_real,
+                         "container copy defines version node(s) the cross build lacks: "
+                         + ", ".join(missing)))
+            continue
+        # Every container file in the multiarch dir that is this SONAME:
+        # the SONAME entry itself and its versioned real files (soname.*).
+        victims = []
+        for cand in [old_link] + glob.glob(glob.escape(old_link) + ".*"):
+            if os.path.islink(cand):
+                victims.append(cand)
+            elif os.path.isfile(cand) and not _is_cross_built(cand) \
+                    and _elf_soname_and_verdefs(cand)[0] == soname:
+                victims.append(cand)
+        detail = "removed: " + ", ".join(sorted(os.path.basename(v) for v in victims))
+        replaced.append((soname, new, old_real, detail))
+        if not apply:
+            continue
+        removed = {os.path.basename(v) for v in victims}
+        for v in victims:
+            os.remove(v)
+        dst = os.path.join(multi, name)
+        shutil.copy2(new, dst)
+        if name != soname:
+            os.symlink(name, old_link)
+        # Dev links (libfoo.so) and anything else in the multiarch dir that
+        # pointed at a file just removed would now dangle: re-point them.
+        for other in os.listdir(multi):
+            p = os.path.join(multi, other)
+            if os.path.islink(p) and os.path.basename(os.readlink(p)) in removed \
+                    and not os.path.exists(p):
+                os.remove(p)
+                os.symlink(name, p)
+
+    report = os.path.join(sources(target), "shadowed-libs-report.txt")
+    with open(report, "w") as f:
+        f.write(f"# _replace_shadowed_container_libs ({'applied' if apply else 'report only'})\n")
+        for tag, rows in (("REPLACED", replaced), ("KEPT", kept)):
+            for soname, new, old, detail in rows:
+                f.write(f"{tag}\t{soname}\t{os.path.relpath(new, target)}\t"
+                        f"{os.path.relpath(old, target)}\t{detail}\n")
+    verb = "replaced" if apply else "would replace"
+    log(f"Shadowed container libs: {verb} {len(replaced)}, kept {len(kept)} "
+        f"(ABI risk) -- report: {report}", color=GREEN if not kept else YELLOW)
+    for soname, _n, _o, detail in kept:
+        log(f"  kept container {soname}: {detail}", color=YELLOW)
+    return replaced, kept
+
+
+def phase_replace_shadowed_libs(target):
+    """Phase wrapper: run _replace_shadowed_container_libs() after every
+    library-producing phase and before debake/bundle, so the .tar.xz/.spkg
+    bundles and the ISO all carry the cross-built copies. The ISO builder
+    calls it again right before ldconfig, because a single re-run phase
+    (--phase kde, say) can bring a shadowed pair back after this ran."""
+    log_phase("replace-shadowed-libs",
+              "Let cross-built libs replace container copies with the same SONAME")
+    _replace_shadowed_container_libs(target)
+
 def phase_bootstrap_userland_glibc(target):
     """Cross-compile GNU userland against CROSS_TRIPLET (used by every
     glibc-track profile).
@@ -12043,6 +12244,9 @@ def phase_iso_live_smechos(target):
     # library files are actually present. Do this last, right before
     # packing, so it reflects every phase's final library set regardless of
     # which phases actually ran (stamp-skipped or not).
+    # Re-run right before the cache is built: a phase re-run after
+    # replace-shadowed-libs (e.g. --phase kde) can bring a shadowed pair back.
+    _replace_shadowed_container_libs(target)
     ld_so_conf = os.path.join(target, "etc", "ld.so.conf")
     ld_so_conf_d = os.path.join(target, "etc", "ld.so.conf.d")
     ensure(ld_so_conf_d)
@@ -12216,6 +12420,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("calamares",       phase_calamares,                 "Build Calamares graphical installer"),
     ("firefox",         phase_firefox,                   "Build Firefox from source (cross-compiled)"),
     ("live-initramfs",  phase_live_initramfs,            "Build busybox live initramfs"),
+    ("replace-shadowed-libs", phase_replace_shadowed_libs, "Let cross-built libs replace same-SONAME container copies"),
     ("debake",          phase_debake,                    "Remove the build path baked into runtime files"),
     ("bundle",          phase_bundle_packages,           "Bundle output into spk-installable .tar.xz packages"),
     ("bundle-spkg",     phase_bundle_spkg_packages,      "Emit per-component .spkg packages from recorded manifests"),
