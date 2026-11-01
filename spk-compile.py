@@ -2422,10 +2422,25 @@ def phase_qt_deps(target):
         ("qtspeech",         ["-DQT_FEATURE_speechd=OFF", "-DQT_FEATURE_flite=OFF"]),
         ("qtpositioning",    ["-DFEATURE_gypsy=OFF", "-DFEATURE_geoclue2=OFF"]),
     ]
+    # QT6_FROM=<module>: resume at that module, skipping the ones before it
+    # (already installed into host_install and {target}). qtbase's source is
+    # still extracted if missing -- later modules read cmake scripts from it.
+    _qt_from = os.environ.get("QT6_FROM", "")
+    if _qt_from and _qt_from not in [m for m, _ in modules]:
+        err(f"QT6_FROM={_qt_from} is not one of: {', '.join(m for m, _ in modules)}")
+    _qt_skipping = bool(_qt_from)
     for name, extra in modules:
         fname   = f"{name}-everywhere-src-{QT6_VER}.tar.xz"
         url     = f"{QT6_BASE_URL}/{fname}"
         tarball = os.path.join(src, fname)
+        if _qt_skipping and name == _qt_from:
+            _qt_skipping = False
+        if _qt_skipping:
+            if name == "qtbase" and not os.path.isdir(os.path.join(BUILD_TMP, "qt6-qtbase", "cmake")):
+                download(url, tarball)
+                extract(tarball, os.path.join(BUILD_TMP, "qt6-qtbase"))
+            log(f"Qt6/{name}: skipped (QT6_FROM={_qt_from})", color=YELLOW)
+            continue
         download(url, tarball)
         srcdir = os.path.join(BUILD_TMP, f"qt6-{name}")
         shutil.rmtree(srcdir, ignore_errors=True)
@@ -2515,10 +2530,13 @@ def phase_qt_deps(target):
         # SMECHOS_CLEAN_BUILD_TMP=1: both passes are installed (host tools in
         # host_install, target into {target}); later modules use those, not
         # the build trees. qtbase alone leaves ~9 GB of build dirs.
+        # The source trees stay: qtbase's installed build internals record
+        # QT_SOURCE_TREE=BUILD_TMP/qt6-qtbase, and every later module runs
+        # cmake scripts from there (QtGenerateVersionScript.cmake).
         if os.environ.get("SMECHOS_CLEAN_BUILD_TMP") == "1":
-            for _d in (host_bd, cross_bd, srcdir):
+            for _d in (host_bd, cross_bd):
                 shutil.rmtree(_d, ignore_errors=True)
-            log(f"cleaned build tmp: qt6-{name} (host + cross build dirs, source)", color=CYAN)
+            log(f"cleaned build tmp: qt6-{name} (host + cross build dirs)", color=CYAN)
 
     # KF6 tools embed RUNPATH pointing to the arch-specific lib dir (e.g.
     # lib/x86_64-linux-gnu) but Qt is installed to lib/ directly.  Symlink
