@@ -1018,7 +1018,13 @@ def _qt6_cross_env(target):
     e["PKG_CONFIG_SYSROOT_DIR"] = target
     e["CFLAGS"]   = f"-I{prefix}/include"
     e["CXXFLAGS"] = f"-I{prefix}/include"
-    e["LDFLAGS"]  = f"-L{prefix}/lib -Wl,-rpath-link,{prefix}/lib"
+    # rpath-link the multiarch dir too: cross-deps installs libdbus-1 there
+    # (see its build_meson("dbus") comment), and without it the linker can't
+    # resolve libdbus-1.so.3 as an indirect dependency (libatspi ->
+    # libdbus-1): gtk3 failed on a fresh root. Long-lived roots only linked
+    # because usr/lib held the CONTAINER's libdbus-1 (the R1 inverted layout).
+    e["LDFLAGS"]  = (f"-L{prefix}/lib -Wl,-rpath-link,{prefix}/lib"
+                     f" -Wl,-rpath-link,{prefix}/lib/{MULTIARCH_TRIPLET}")
     # Several KDE packages (kdoctools' meinproc6, kpackage's man-page gen)
     # build a target-arch tool mid-build and run it un-chrooted, right here
     # in the container, to generate docs from DocBook XML. That tool's
@@ -2539,7 +2545,13 @@ def _cross_deps_env(target):
     e["PKG_CONFIG_SYSROOT_DIR"] = target
     e["CFLAGS"]   = f"-I{prefix}/include"
     e["CPPFLAGS"] = f"-I{prefix}/include"
-    e["LDFLAGS"]  = f"-L{prefix}/lib -Wl,-rpath-link,{prefix}/lib"
+    # rpath-link the multiarch dir too: cross-deps installs libdbus-1 there
+    # (see its build_meson("dbus") comment), and without it the linker can't
+    # resolve libdbus-1.so.3 as an indirect dependency (libatspi ->
+    # libdbus-1): gtk3 failed on a fresh root. Long-lived roots only linked
+    # because usr/lib held the CONTAINER's libdbus-1 (the R1 inverted layout).
+    e["LDFLAGS"]  = (f"-L{prefix}/lib -Wl,-rpath-link,{prefix}/lib"
+                     f" -Wl,-rpath-link,{prefix}/lib/{MULTIARCH_TRIPLET}")
     ensure(BUILD_TMP)
     e["TMPDIR"] = BUILD_TMP
     return e
