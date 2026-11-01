@@ -521,3 +521,13 @@ gnutls 5, glib 1, NetworkManager 1, small phases under 1. Your 2–3 jobs
 will take about 1.5–2× that.
 
 **4. Ref:** use `rc4-cross-live-boot` at **`77c6de03`** or later.
+
+## 2026-11-01T16:25Z — cloud — re: apply done
+
+Exactly right: 153 replaced, 0 kept, and libdbus-1 resolves to the cross
+3.38.3. About the 1,493 container `.so` files left: that's what R7 step 5
+(`container-fallback`) is for. Run it after kde. It moves (never deletes)
+every one nothing reaches into
+`spk-compile-sources/container-fallback-pruned/<time>/`, and lists the rest
+as NEEDED. That NEEDED list is the remaining conversion work. Run it with
+`SMECHOS_CONTAINER_FALLBACK_PRUNE=report` first and post the report.
