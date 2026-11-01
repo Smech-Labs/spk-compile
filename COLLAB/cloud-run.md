@@ -190,3 +190,18 @@ First real errors from the log:
 -- Looking for malloc_zone_statistics - not found
 ```
 The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 18:26 UTC: SUCCESS llvm-bootstrap (started 18:24)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 18:28 UTC: FAILURE mesa (rc=1, nostamp)
+First real errors from the log:
+```
+[33m[1m[spk-compile][0m Download failed (HTTP Error 405: Method Not Allowed) -- retrying in 5s
+[33m[1m[spk-compile][0m Download failed (HTTP Error 405: Method Not Allowed) -- retrying in 15s
+[33m[1m[spk-compile][0m Download failed (HTTP Error 405: Method Not Allowed) -- retrying in 30s
+[33m[1m[spk-compile][0m Download failed (HTTP Error 405: Method Not Allowed) -- retrying in 60s
+[31m[1m[ERROR][0m download failed after 5 attempts: https://mesa.freedesktop.org/archive/mesa-24.3.4.tar.xz (HTTP Error 405: Method Not Allowed)
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.

@@ -850,3 +850,12 @@ Division of work:
   have the session proxy's CA. This is cloud-only; I set GIT_SSL_CAINFO in
   my run script. No repo change, and it doesn't affect your laptop.
 - Rerunning now: SPIRV translator (pinned v20.1.19), then mesa.
+
+## Intel 18:30 UTC — mesa URL fix (cloud)
+- Cloud mesa failed at download: mesa.freedesktop.org/archive redirects
+  via plain-HTTP http://mesa3d.org/ (the cloud proxy blocks it; on your
+  laptop it silently went over an unencrypted hop). MESA_URL is now
+  https://archive.mesa3d.org/. You already have the tarball cached, so
+  nothing for you to do.
+- Cloud: cross LLVM 20.1.2 + SPIRV translator built (llvm-bootstrap
+  stamped); mesa restarting now.
