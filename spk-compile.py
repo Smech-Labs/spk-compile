@@ -3577,6 +3577,7 @@ def phase_mesa(target):
             f"(llvm-config reports major version {_llvm_major or 'unknown'})",
             color=YELLOW)
     _patch_mesa_loader_wayland_timespec(bd)
+    _patch_mesa_kms_dumb_primary(bd)
     # Mesa doesn't depend on anything from target/usr -- it's built early
     # (before Wayland/KDE, which DO need to link against target-installed
     # Qt6/etc.), so the -I{target}/include / -L{target}/lib CFLAGS/LDFLAGS
@@ -4167,6 +4168,72 @@ def _patch_mesa_loader_wayland_timespec(bd):
     log("Patched mesa loader_wayland_helper.c: added missing "
         "#include \"util/timespec.h\" for timespec_sub_saturate().",
         color=GREEN)
+
+def _patch_mesa_kms_dumb_primary(bd):
+    """Make the software (llvmpipe) scanout winsys work when it is handed a
+    render node.
+
+    src/gallium/winsys/sw/kms-dri/kms_dri_sw_winsys.c allocates scanout
+    buffers with DRM_IOCTL_MODE_CREATE_DUMB on the fd it was given. The
+    kernel refuses that on a render node ("KMS: DRM_IOCTL_MODE_CREATE_DUMB
+    failed: Permission denied"), and kwin_wayland hands Mesa the render node
+    (/dev/dri/renderD128). Mesa 24.3.4 then carries on with a buffer that
+    has no memory behind it, and llvmpipe crashes in util_fill_rect from
+    lp_rast_clear_color: kwin_wayland died with SIGSEGV on every boot of a
+    virtio-gpu VM, which is a black screen. Reproduced in a VM with a small
+    gbm + EGL program: the same calls succeed on /dev/dri/card0.
+
+    The dumb-buffer and PRIME calls now use the device's primary node when
+    the given fd is a render node (falling back to the fd itself if the
+    primary node can't be opened); get_fd still returns the fd Mesa was given.
+    """
+    path = os.path.join(bd, "src", "gallium", "winsys", "sw", "kms-dri",
+                        "kms_dri_sw_winsys.c")
+    with open(path) as f:
+        txt = f.read()
+    if txt.count("kms_sw->fd") != 8:
+        err("_patch_mesa_kms_dumb_primary: expected 8 uses of kms_sw->fd in "
+            "kms_dri_sw_winsys.c (mesa source changed?)")
+    struct_old = "   int fd;\n   struct list_head bo_list;\n};"
+    destroy_old = "kms_destroy_sw_winsys(struct sw_winsys *winsys)\n{\n   FREE(winsys);\n}"
+    create_old = "   ws->fd = fd;\n   list_inithead(&ws->bo_list);\n"
+    for old in (struct_old, destroy_old, create_old):
+        if txt.count(old) != 1:
+            err("_patch_mesa_kms_dumb_primary: expected block not found in "
+                "kms_dri_sw_winsys.c (mesa source changed?)")
+    txt = txt.replace("kms_sw->fd", "kms_sw->dumb_fd")
+    txt = txt.replace("return kms_sw->dumb_fd;", "return kms_sw->fd;")
+    txt = txt.replace(struct_old,
+        "   int fd;\n"
+        "   /* fd for dumb buffers and PRIME: the primary node when fd is a render node */\n"
+        "   int dumb_fd;\n"
+        "   struct list_head bo_list;\n};")
+    txt = txt.replace(destroy_old,
+        "kms_destroy_sw_winsys(struct sw_winsys *winsys)\n{\n"
+        "   struct kms_sw_winsys *kms_sw = kms_sw_winsys(winsys);\n"
+        "   if (kms_sw->dumb_fd != kms_sw->fd)\n"
+        "      close(kms_sw->dumb_fd);\n"
+        "   FREE(winsys);\n}")
+    txt = txt.replace(create_old,
+        "   ws->fd = fd;\n"
+        "   ws->dumb_fd = fd;\n"
+        "   if (drmGetNodeTypeFromFd(fd) == DRM_NODE_RENDER) {\n"
+        "      /* the kernel refuses CREATE_DUMB on render nodes */\n"
+        "      drmDevicePtr dev = NULL;\n"
+        "      if (drmGetDevice2(fd, 0, &dev) == 0) {\n"
+        "         if (dev->available_nodes & (1 << DRM_NODE_PRIMARY)) {\n"
+        "            int pfd = open(dev->nodes[DRM_NODE_PRIMARY], O_RDWR | O_CLOEXEC);\n"
+        "            if (pfd >= 0)\n"
+        "               ws->dumb_fd = pfd;\n"
+        "         }\n"
+        "         drmFreeDevice(&dev);\n"
+        "      }\n"
+        "   }\n"
+        "   list_inithead(&ws->bo_list);\n")
+    with open(path, "w") as f:
+        f.write(txt)
+    log("Patched mesa kms_dri_sw_winsys.c: dumb buffers use the primary node "
+        "when given a render node.", color=GREEN)
 
 def _patch_kwin_vulkan(bd):
     """Patch kwin Vulkan files for GCC 14 C++23: ResultValue<T> structured bindings not supported.
