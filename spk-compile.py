@@ -1240,6 +1240,27 @@ def _kde_buildtool_libdir(arch_dir):
                 symlink(os.path.join(src_dir, fname), dest)
     return out_dir
 
+def _clean_build_tmp(build_dir, src_dir=None):
+    """SMECHOS_CLEAN_BUILD_TMP=1: after a successful install, remove the
+    package's build dir (and its source dir, passed only for the final cross
+    pass -- Qt builds host and target from one tree) when they are directly
+    under BUILD_TMP. For machines whose disk cannot hold every KDE build dir
+    at once (the cloud real run). Host-tool installs are never touched."""
+    if os.environ.get("SMECHOS_CLEAN_BUILD_TMP") != "1":
+        return
+    root = os.path.realpath(BUILD_TMP)
+    for d in (build_dir, src_dir):
+        if not d:
+            continue
+        rd = os.path.realpath(d)
+        name = os.path.basename(rd)
+        if (os.path.dirname(rd) != root or "host-install" in name
+                or "host_install" in name or "llvm" in name.lower()):
+            continue
+        shutil.rmtree(rd, ignore_errors=True)
+        log(f"cleaned build tmp: {name}", color=CYAN)
+
+
 def cmake_install(src_dir, prefix, extra_args=None, env=None, build_dir=None, pkg_name=None, pkg_version="0.0.0", cross=False):
     """cross=True: build against CROSS_TRIPLET via _cmake_cross_toolchain_file()
     + QT_HOST_PATH pointing at the same host_install phase_qt_deps already
@@ -1385,6 +1406,7 @@ def cmake_install(src_dir, prefix, extra_args=None, env=None, build_dir=None, pk
     run([cmake_bin, "--install", bd], env=install_env, sudo=(os.geteuid() != 0))
     if pkg_name:
         _record_component_manifest(target_root, pkg_name, target_root, _before, pkg_version)
+    _clean_build_tmp(bd, src_dir if cross else None)
 
 def meson_install(src_dir, prefix, extra_args=None, env=None, build_dir=None, pkg_name=None, pkg_version="0.0.0", cross_file=None, tolerate_build_failures=None, extra_path=None):
     """cross_file: optional path to a Meson cross-file (see
@@ -1551,6 +1573,7 @@ def meson_install(src_dir, prefix, extra_args=None, env=None, build_dir=None, pk
         run(["ninja", "-C", bd, "install"], env=install_env, sudo=(os.geteuid() != 0))
     if pkg_name:
         _record_component_manifest(target_root, pkg_name, target_root, _before, pkg_version)
+    _clean_build_tmp(bd, src_dir if cross_file else None)
 
 def _fix_target_pc_prefix(target):
     """Rewrite `prefix=/usr` to `prefix={target}/usr`, but ONLY in .pc
