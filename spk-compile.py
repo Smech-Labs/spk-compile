@@ -5478,6 +5478,10 @@ def _require_cross_pkgconfig(target, names, hint):
         err("Not cross-built in the target: " + "; ".join(bad) + f" -- {hint}.")
 
 
+LIBEPOXY_CROSS = ("libepoxy", "1.5.10",
+                  "https://download.gnome.org/sources/libepoxy/1.5/libepoxy-1.5.10.tar.xz",
+                  "meson", ["-Ddocs=false", "-Dtests=false", "-Dglx=yes", "-Degl=yes", "-Dx11=true"])
+
 # (name, version, url, build system, extra args). Dependency order: libXi
 # needs libX11/libXext/libXfixes (cross-deps); libXtst needs libXi; libepoxy
 # needs the GL/EGL headers libglvnd + mesa installed.
@@ -5497,9 +5501,6 @@ KWIN_CROSS_DEPS = [
     ("libxkbfile", "1.1.3",
      "https://www.x.org/releases/individual/lib/libxkbfile-1.1.3.tar.xz",
      "meson", []),
-    ("libepoxy", "1.5.10",
-     "https://download.gnome.org/sources/libepoxy/1.5/libepoxy-1.5.10.tar.xz",
-     "meson", ["-Ddocs=false", "-Dtests=false", "-Dglx=yes", "-Degl=yes", "-Dx11=true"]),
     # gudev needs glib (phase glib) + libudev (phase systemd); libwacom needs
     # gudev + libevdev (cross-deps). udev-dir is explicit so libwacom does
     # not have to find udev.pc.
@@ -5528,7 +5529,7 @@ def phase_kwin_cross_deps(target):
 
     KWIN_CROSS_ONLY=lcms2,libXi limits a run to the named packages.
     """
-    log_phase("kwin-cross-deps", "Cross-build lcms2, libxcvt, libXi, libXtst, libxkbfile, libepoxy, libgudev, libwacom")
+    log_phase("kwin-cross-deps", "Cross-build lcms2, libxcvt, libXi, libXtst, libxkbfile, libgudev, libwacom")
     env = _cross_deps_env(target)
     prefix = f"{target}/usr"
     only = {n for n in os.environ.get("KWIN_CROSS_ONLY", "").split(",") if n}
@@ -5552,7 +5553,7 @@ def phase_kwin_cross_deps(target):
     if not only:
         _require_cross_pkgconfig(target, ("lcms2", "libxcvt", "xi", "xtst", "xkbfile", "epoxy",
                                           "gudev-1.0", "libwacom"),
-                                 "kwin-cross-deps did not install everything it builds")
+                                 "kwin-cross-deps (and gtk3, for libepoxy) did not install everything")
 
 
 OPENSSL_VER = "3.0.16"
@@ -11525,6 +11526,13 @@ def phase_gtk3(target):
     prefix = f"{target}/usr"
     env    = _cross_deps_env(target)
 
+    # libepoxy first: gtk3 requires it, and without it meson silently falls
+    # back to git-cloning libepoxy from GitHub mid-build (a fresh root failed
+    # there; long-lived roots had an old copy). Needs libglvnd's GL/EGL headers
+    # (libglvnd now runs before this phase). kwin-cross-deps used to build it.
+    if not os.environ.get("GTK3_ONLY"):
+        _cross_generic(target, env, *LIBEPOXY_CROSS)
+
     # --- Xorg client libraries GTK3's X11 backend needs and the image lacks. ---
     _only = {n for n in os.environ.get("GTK3_ONLY", "").split(",") if n}
     for name, ver in (("libXcomposite", "0.4.6"), ("libXdamage", "1.1.6"), ("libXcursor", "1.2.3")):
@@ -12713,6 +12721,14 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("spk",             phase_spk,                       "Build spk from source for the SmechOS triple"),
     ("alsa",            phase_alsa,                      "Cross-build alsa-lib"),
     ("xsm",             phase_xsm,                       "Cross-build libICE and libSM"),
+    # wayland + wayland-protocols before gtk3 too: gtk3 is built with its
+    # Wayland backend (wayland-client, wayland-protocols); they only need
+    # cross-deps' expat/libffi/libxml2. Mesa (later) still finds them.
+    ("wayland",            phase_wayland,                f"Build wayland {WAYLAND_VER}"),
+    ("wayland-protocols",  phase_wayland_protocols,      f"Build wayland-protocols {WAYLAND_PROTO_VER}"),
+    # libglvnd before gtk3: libepoxy (built at the start of phase_gtk3, which
+    # gtk3 needs) requires its GL/EGL headers. It only needs cross-deps' X libs.
+    ("libglvnd",       phase_libglvnd,                  "Cross-build libglvnd (GL/EGL/GLX dispatch)"),
     ("image-cross-deps", phase_image_cross_deps,        "Cross-build libjpeg-turbo, libpng, libtiff"),
     ("gtk3",            phase_gtk3,                      "Cross-build GTK3 stack (cairo, pango, gtk3)"),
     ("systemd-config",  phase_systemd_configure,         "Configure baseline systemd state"),
@@ -12726,17 +12742,14 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     # fallback when missing). Building Wayland after Mesa, as this list
     # previously had it, meant Mesa's cross-build would never actually find
     # it.
-    ("wayland",            phase_wayland,                f"Build wayland {WAYLAND_VER}"),
-    ("wayland-protocols",  phase_wayland_protocols,      f"Build wayland-protocols {WAYLAND_PROTO_VER}"),
     ("libinput",           phase_libinput,               f"Build libinput {LIBINPUT_VER}"),
-    ("libglvnd",       phase_libglvnd,                  "Cross-build libglvnd (GL/EGL/GLX dispatch)"),
     ("desktop-cross-deps", phase_desktop_cross_deps,     "Cross-build openssl, bzip2, hunspell, libical, libsecret, libva, zxing-cpp"),
     ("media-cross-deps",   phase_media_cross_deps,       "Cross-build libvpx, ffmpeg 6.1, FreeRDP 3 (server)"),
     ("icu",                phase_icu,                    f"Cross-build ICU {ICU_VER}"),
     ("mesa",            phase_mesa,                      "Compile Mesa stack"),
     ("qt-deps",         phase_qt_deps,                   "Compile Qt6 modules"),
     # libeis skipped: gitlab releases require auth; not in kwin's REQUIRED list (EIS feature optional)
-    ("kwin-cross-deps",    phase_kwin_cross_deps,        "Cross-build lcms2, libxcvt, libXi, libXtst, libxkbfile, libepoxy, libgudev, libwacom"),
+    ("kwin-cross-deps",    phase_kwin_cross_deps,        "Cross-build lcms2, libxcvt, libXi, libXtst, libxkbfile, libgudev, libwacom"),
     ("extra-cross-deps",   phase_extra_cross_deps,       "Cross-build libxslt, XScrnSaver, qrencode, lmdb, libarchive, ModemManager, pipewire, opencv"),
     ("rest-cross-deps",    phase_rest_cross_deps,        "Cross-build gcrypt, canberra, pulse, pcap, sensors, tesseract, plymouth, dmtx, yaml, stemmer, sqlite, curl"),
     ("flatpak-fwupd-cross-deps", phase_flatpak_fwupd_cross_deps, "Cross-build ostree, flatpak, fwupd (+ xz, fuse3, json-glib, gpgme, libxmlb, AppStream, libusb, libjcat)"),
