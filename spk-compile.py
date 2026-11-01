@@ -6295,8 +6295,16 @@ def phase_rest_cross_deps(target):
             # (lept_Release.pc); consumers and Ubuntu use lept.pc.
             pcdir = os.path.join(target, "usr", "lib", "pkgconfig")
             got = sorted(glob.glob(os.path.join(pcdir, "lept_*.pc")))
-            if got and not os.path.lexists(os.path.join(pcdir, "lept.pc")):
-                os.symlink(os.path.basename(got[0]), os.path.join(pcdir, "lept.pc"))
+            lept = os.path.join(pcdir, "lept.pc")
+            if got:
+                want = os.path.basename(got[0])
+                if os.path.lexists(lept) and not (os.path.islink(lept)
+                                                  and os.readlink(lept) == want):
+                    # A long-lived root can hold Ubuntu's lept.pc (multiarch
+                    # libdir) as a regular file; it would win over ours.
+                    _move_stale_headers(target, name, ("usr/lib/pkgconfig/lept.pc",))
+                if not os.path.lexists(lept):
+                    os.symlink(want, lept)
     if not only or "lm-sensors" in only:
         _cross_lmsensors(target, env)
     if not only or "libstemmer" in only:

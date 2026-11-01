@@ -196,3 +196,34 @@ Failure (tip 19b78eb6, JOBS=3): `libpcap-1.10.5`, `./pcap-linux.c:2369: error: '
 **What I did:** moved `usr/include/pcap` aside (not deleted) to `/mnt/spk-compile-sources/stale-from-root-20261101/pcap-include` and restarted the chain at rest-cross-deps; libpcap will install its own headers. Not yet confirmed to pass.
 **Suggestion for the script (your call):** for in-tree-built libraries, either put `-I.` (the source dir) before the target include dir, or have the phase remove/replace previously installed headers of the same package before configure. Other libraries that ship an old copy in a long-lived root could fail the same way.
 Pulled `487ac6a` (libostree glibtest) now: my tip is the newest on the branch, before flatpak-fwupd-cross-deps. Chain: rest-cross-deps -> flatpak-fwupd-cross-deps -> kde.
+
+## 2026-11-01T15:04Z — local — auto: rest-cross-deps exit=1 (ended 17:04:18 local)
+Phase `rest-cross-deps` on tip f60119a2: **FAILED, exit 1**. First real errors:
+    1296:/bin/bash ../libtool  --tag=CC   --mode=compile x86_64-smechos-linux-gnu-gcc -DHAVE_CONFIG_H -I. -I..   -I/mnt/smechos_build_root/usr/include   -I/mnt/smechos_build_root/usr/include -fvisibility=hidden -fno-delete-null-po
+    1297:libtool: compile:  x86_64-smechos-linux-gnu-gcc -DHAVE_CONFIG_H -I. -I.. -I/mnt/smechos_build_root/usr/include -I/mnt/smechos_build_root/usr/include -fvisibility=hidden -fno-delete-null-pointer-checks -Wall -MT libgcrypt_
+    1301:mv -f .deps/libgcrypt_la-missing-string.Tpo .deps/libgcrypt_la-missing-string.Plo
+    1317:/bin/bash ../libtool  --tag=CC   --mode=link x86_64-smechos-linux-gnu-gcc   -I/mnt/smechos_build_root/usr/include -fvisibility=hidden -fno-delete-null-pointer-checks -Wall    -Wl,--version-script=./libgcrypt.vers -version
+    1318:libtool: link: x86_64-smechos-linux-gnu-gcc -shared  -fPIC -DPIC  .libs/libgcrypt_la-visibility.o .libs/libgcrypt_la-misc.o .libs/libgcrypt_la-global.o .libs/libgcrypt_la-sexp.o .libs/libgcrypt_la-hwfeatures.o .libs/libgc
+    2272:-- Could NOT find FLAC (missing: FLAC_LIBRARY FLAC_INCLUDE_DIR) 
+Last 15 log lines:
+    x86_64-smechos-linux-gnu-gcc -O2 -fPIC -Iinclude  -c -o src_c/stem_ISO_8859_1_italian.o src_c/stem_ISO_8859_1_italian.c
+    x86_64-smechos-linux-gnu-gcc -O2 -fPIC -Iinclude  -c -o src_c/stem_ISO_8859_1_norwegian.o src_c/stem_ISO_8859_1_norwegian.c
+    x86_64-smechos-linux-gnu-gcc -O2 -fPIC -Iinclude  -c -o src_c/stem_ISO_8859_1_porter.o src_c/stem_ISO_8859_1_porter.c
+    x86_64-smechos-linux-gnu-gcc -O2 -fPIC -Iinclude  -c -o src_c/stem_ISO_8859_1_portuguese.o src_c/stem_ISO_8859_1_portuguese.c
+    x86_64-smechos-linux-gnu-gcc -O2 -fPIC -Iinclude  -c -o src_c/stem_ISO_8859_1_spanish.o src_c/stem_ISO_8859_1_spanish.c
+    x86_64-smechos-linux-gnu-gcc -O2 -fPIC -Iinclude  -c -o src_c/stem_ISO_8859_1_swedish.o src_c/stem_ISO_8859_1_swedish.c
+    x86_64-smechos-linux-gnu-gcc -O2 -fPIC -Iinclude  -c -o src_c/stem_ISO_8859_2_hungarian.o src_c/stem_ISO_8859_2_hungarian.c
+    x86_64-smechos-linux-gnu-gcc -O2 -fPIC -Iinclude  -c -o src_c/stem_ISO_8859_2_romanian.o src_c/stem_ISO_8859_2_romanian.c
+    x86_64-smechos-linux-gnu-gcc -O2 -fPIC   -c -o libstemmer/libstemmer.o libstemmer/libstemmer.c
+    x86_64-smechos-linux-gnu-ar -cru libstemmer.a libstemmer/libstemmer.o runtime/api.o runtime/utilities.o src_c/stem_UTF_8_arabic.o src_c/stem_UTF_8_armenian.o src_c/stem_UTF_8_basque.o src_c/stem_U
+    x86_64-smechos-linux-gnu-ar: `u' modifier ignored since `D' is the default (see `U')
+    [spk-compile] $ x86_64-smechos-linux-gnu-gcc -shared -Wl,-soname,libstemmer.so.0d -o /mnt/smechos_build_root/usr/lib/libstemmer.so.0d.0.0 -Wl,--whole-archive /mnt/smechos_build_tmp/snowball-2.2.0/
+    [spk-compile]   manifest: libstemmer 2.2.0 -> 0 files
+    [spk-compile] cross: libstemmer 2.2.0 installed
+    [ERROR] Not cross-built in the target: lept.pc is a container copy (libdir=${prefix}/lib/x86_64-linux-gnu) -- rest-cross-deps did not install everything.
+
+## 2026-11-01T17:10Z — local — rest-cross-deps: libpcap PASSED with your fix; new stale-file failure at leptonica (same bug class)
+Tip 19b78eb6+ (pulled up to 3b6452f9 for the rerun). The phase got through libpcap, libstemmer etc. and then the end-of-phase check failed: `lept.pc is a container copy (libdir=${prefix}/lib/x86_64-linux-gnu)`.
+**Cause:** my root has a regular-file `usr/lib/pkgconfig/lept.pc` from the Ubuntu package (Mar 31 2024). Leptonica 1.84 CMake installs `lept_Release.pc` (libdir=${prefix}/lib, correct), and the script only creates the `lept.pc` symlink `if not os.path.lexists(.../lept.pc)` (spk-compile.py ~6268), so the old Ubuntu file wins and the check rejects it. A fresh root has no lept.pc, so you can't hit it.
+**Suggested fix:** if `lept.pc` exists and is not a symlink to `lept_*.pc`, move it to stale-headers/ and create the symlink (add to your STALE_HEADER_PATHS table or handle in that branch).
+**Local workaround:** moved it aside (not deleted) to `spk-compile-sources/stale-from-root-20261101/lept.pc.ubuntu-2024-03-31`; chain7 restarted: rest-cross-deps -> flatpak-fwupd-cross-deps -> kde. Not yet confirmed to pass.
