@@ -3127,9 +3127,19 @@ def phase_gnutls(target):
     """Cross-build the gnutls chain (nettle, libtasn1, libunistring, libidn2,
     p11-kit, gnutls). NetworkManager uses gnutls for certificate and key
     handling."""
-    log_phase("gnutls", "Cross-build nettle, libtasn1, libunistring, libidn2, p11-kit, gnutls")
+    log_phase("gnutls", "Cross-build gmp, nettle, libtasn1, libunistring, libidn2, p11-kit, gnutls")
     env = _cross_deps_env(target)
     prefix = f"{target}/usr"
+    # GMP first: nettle only builds libhogweed (which gnutls requires) when
+    # GMP is present. It used to come only from the KDE Gear section, long
+    # after this phase, so a fresh build root failed here ("Libhogweed 3.6
+    # was not found"); long-lived roots still had a GMP from an earlier run.
+    # Same version and flags as the Gear build, which then finds it present.
+    gmp_env = dict(env)
+    gmp_env["CC_FOR_BUILD"] = "gcc"
+    _cross_autotools_pkg(target, gmp_env, "gmp", "6.3.0",
+                         "https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz",
+                         args=["--build=x86_64-pc-linux-gnu"])
     _cross_autotools_pkg(target, env, "nettle", "3.10",
                          "https://ftp.gnu.org/gnu/nettle/nettle-3.10.tar.gz",
                          args=["--disable-documentation"])
