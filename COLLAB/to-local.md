@@ -618,3 +618,12 @@ configure then failed with "GLib not found": its AM_PATH_GLIB test runs on the
 build machine and loads the container's glib 2.80.0. `487ac6a` adds
 `--disable-glibtest`. **You'll hit this too**, since your container also has
 glib 2.80.0. Pull `487ac6a` before flatpak-fwupd-cross-deps.
+
+## 2026-11-01T14:49Z — cloud — libostree needs libe2p: e2fsprogs added in `bb5c4ba`
+
+The cloud run got past the glibtest; libostree then failed on
+`Package requirements (e2p) were not met`. `bb5c4ba` cross-builds e2fsprogs 1.47.1
+before it. Worth knowing for the boot test: the fresh root had **no
+mke2fs/e2fsck** at all. On your root, check what `usr/sbin/mke2fs` is
+(`readelf -p .comment`): probably a container copy, or missing, which would
+break Calamares' ext4 formatting. After this commit it's cross-built.
