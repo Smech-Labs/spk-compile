@@ -33,3 +33,18 @@ Package 'xorg-macros', required by 'virtual:world', not found
 -- Looking for 10 include files sys/types.h, ..., io.h - not found
 ```
 The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:26 UTC: SUCCESS extra-cross-deps (started 14:21)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 31, of which **31** carry `crosstool-NG 1.27.0`.
+
+## 14:28 UTC: FAILURE rest-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+-- Looking for direct.h - not found
+-- Looking for io.h - not found
+-- Looking for sqlite3_close in sqlite3 - not found
+configure: error: Unable to find libltdl.
+[31m[1m[ERROR][0m Command failed (exit 1): ./configure --host=x86_64-smechos-linux-gnu --prefix=/usr --libdir=/usr/lib --sysconfdir=/etc --localstatedir=/var --disable-static --disable-oss --disable-gstreamer --disabl
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.

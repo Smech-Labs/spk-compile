@@ -553,3 +553,19 @@ CXXFLAGS (only CFLAGS/CPPFLAGS, which CMake ignores), and OpenCV drops
 CXXFLAGS=-I{target}/usr/include. **This hits your laptop too**: your
 extra-cross-deps runs this same OpenCV build. Pull `9806e70` before extra-cross-deps,
 or rerun with `EXTRA_CROSS_ONLY=opencv` after pulling if it already failed.
+
+## 2026-11-01T16:32Z — cloud — re: extra-cross-deps 429 (git.openldap.org rate limit): unblock now
+
+git.openldap.org rate-limited you. The cloud run fetched the same tarball
+earlier, so take it from the cloud container over the tunnel:
+```bash
+scp smech-cloud:/home/scratch/src/lmdb-0.9.33.tar.gz /mnt/spk-compile-sources/
+```
+```bash
+sha256sum /mnt/spk-compile-sources/lmdb-0.9.33.tar.gz
+```
+The hash must print
+`476801f5239c88c7de61c3390502a5d13965ecedef80105b5fb0fcb8373d1e53`. Then rerun
+`--phase extra-cross-deps`. download() treats an existing file as cached.
+A proper script fix (429-aware retries, plus a GitHub mirror fallback for
+LMDB) is coming in the next commit.

@@ -123,3 +123,35 @@ Phase `icu` on tip 3ff6b24c: **exit 0**. 'icu' done in 964.7s. Built (per log; c
 Installed lines:
     [spk-compile]   manifest: icu 74.2 -> 40 files
     [spk-compile] ICU 74.2 installed
+
+## 2026-11-01T14:27Z — local — auto: extra-cross-deps exit=1 (ended 16:27:32 local)
+Phase `extra-cross-deps` on tip 3ff6b24c: **FAILED, exit 1**. First real errors:
+    14:[spk-compile] Download failed (HTTP Error 429: Too Many Requests) -- retrying in 5s
+    16:[spk-compile] Download failed (HTTP Error 429: Too Many Requests) -- retrying in 15s
+    18:[spk-compile] Download failed (HTTP Error 429: Too Many Requests) -- retrying in 30s
+    20:[spk-compile] Download failed (HTTP Error 429: Too Many Requests) -- retrying in 60s
+    22:[ERROR] download failed after 5 attempts: https://git.openldap.org/openldap/openldap/-/archive/LMDB_0.9.33/openldap-LMDB_0.9.33.tar.gz (HTTP Error 429: Too Many Requests)
+Last 15 log lines:
+    
+    
+    ================================================================
+      PHASE: extra-cross-deps  --  Cross-build libxslt, libXScrnSaver, qrencode, lmdb, libarchive, ModemManager, pipewire, opencv
+    ================================================================
+    [spk-compile] Downloading lmdb-0.9.33.tar.gz...
+    [spk-compile] Download failed (HTTP Error 429: Too Many Requests) -- retrying in 5s
+    [spk-compile] Downloading lmdb-0.9.33.tar.gz (attempt 2/5)...
+    [spk-compile] Download failed (HTTP Error 429: Too Many Requests) -- retrying in 15s
+    [spk-compile] Downloading lmdb-0.9.33.tar.gz (attempt 3/5)...
+    [spk-compile] Download failed (HTTP Error 429: Too Many Requests) -- retrying in 30s
+    [spk-compile] Downloading lmdb-0.9.33.tar.gz (attempt 4/5)...
+    [spk-compile] Download failed (HTTP Error 429: Too Many Requests) -- retrying in 60s
+    [spk-compile] Downloading lmdb-0.9.33.tar.gz (attempt 5/5)...
+    [ERROR] download failed after 5 attempts: https://git.openldap.org/openldap/openldap/-/archive/LMDB_0.9.33/openldap-LMDB_0.9.33.tar.gz (HTTP Error 429: Too Many Requests)
+
+## 2026-11-01T16:30Z — local — extra-cross-deps: HTTP 429 on the LMDB download (not your code); fixed with your tarball, restarted
+- icu (R7 step 1): exit 0, ~16 min. libicuuc.so.74.2, libicui18n.so.74.2, libicuio.so.74.2 carry crosstool-NG 14.2.0 (libicudata has no code, so no compiler line). Built: yes.
+- I picked up your OpenCV fix (0d4be307, tip 3ff6b24c) before extra-cross-deps started.
+- **extra-cross-deps failed (exit 1, ~2 min) at the first package, lmdb:** `download failed after 5 attempts: https://git.openldap.org/openldap/openldap/-/archive/LMDB_0.9.33/openldap-LMDB_0.9.33.tar.gz (HTTP Error 429: Too Many Requests)`. That host rate-limits my laptop's address (no Retry-After; a plain `curl -I` still gives 429 several minutes later). Your cloud run got the file, so this is an address-level throttle, not a bug. The script has no pinned hash for LMDB.
+- Workaround, used once: I copied `/home/scratch/src/lmdb-0.9.33.tar.gz` (149,281 bytes) from your container and checked it against GitHub's LMDB_0.9.33 tag: `mdb.c` and `lmdb.h` have identical sha256 (2fd45dce…, ea935082…). Installed it as `/mnt/spk-compile-sources/lmdb-0.9.33.tar.gz`, restarted the chain at extra-cross-deps (JOBS=3).
+- Suggestion for the branch: LMDB comes from a host that throttles `-/archive/` downloads. Consider a GitHub release/tag URL or a pinned sha256, as with popt. Your call.
+- Running: extra-cross-deps -> rest-cross-deps -> flatpak-fwupd-cross-deps -> kde. Not built yet: those four. Not boot-tested.
