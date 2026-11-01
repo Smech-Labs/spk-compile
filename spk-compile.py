@@ -1051,8 +1051,13 @@ def _qt6_cross_env(target):
     # resolve libdbus-1.so.3 as an indirect dependency (libatspi ->
     # libdbus-1): gtk3 failed on a fresh root. Long-lived roots only linked
     # because usr/lib held the CONTAINER's libdbus-1 (the R1 inverted layout).
+    # ...and PulseAudio's private dir: libpulse.so.0 NEEDs
+    # libpulsecommon-<ver>.so from usr/lib/pulseaudio (its RPATH), which the
+    # cross linker otherwise looks for on the build machine (ktexteditor's
+    # link failed with undefined pa_* symbols).
     e["LDFLAGS"]  = (f"-L{prefix}/lib -Wl,-rpath-link,{prefix}/lib"
-                     f" -Wl,-rpath-link,{prefix}/lib/{MULTIARCH_TRIPLET}")
+                     f" -Wl,-rpath-link,{prefix}/lib/{MULTIARCH_TRIPLET}"
+                     f" -Wl,-rpath-link,{prefix}/lib/pulseaudio")
     # Several KDE packages (kdoctools' meinproc6, kpackage's man-page gen)
     # build a target-arch tool mid-build and run it un-chrooted, right here
     # in the container, to generate docs from DocBook XML. That tool's
@@ -2656,8 +2661,13 @@ def _cross_deps_env(target):
     # resolve libdbus-1.so.3 as an indirect dependency (libatspi ->
     # libdbus-1): gtk3 failed on a fresh root. Long-lived roots only linked
     # because usr/lib held the CONTAINER's libdbus-1 (the R1 inverted layout).
+    # ...and PulseAudio's private dir: libpulse.so.0 NEEDs
+    # libpulsecommon-<ver>.so from usr/lib/pulseaudio (its RPATH), which the
+    # cross linker otherwise looks for on the build machine (ktexteditor's
+    # link failed with undefined pa_* symbols).
     e["LDFLAGS"]  = (f"-L{prefix}/lib -Wl,-rpath-link,{prefix}/lib"
-                     f" -Wl,-rpath-link,{prefix}/lib/{MULTIARCH_TRIPLET}")
+                     f" -Wl,-rpath-link,{prefix}/lib/{MULTIARCH_TRIPLET}"
+                     f" -Wl,-rpath-link,{prefix}/lib/pulseaudio")
     ensure(BUILD_TMP)
     e["TMPDIR"] = BUILD_TMP
     return e
