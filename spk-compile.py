@@ -7775,146 +7775,86 @@ def phase_plasma_configure(target):
     log("SDDM configured (fallback).", color=GREEN)
 
 def phase_kwin_deps(target):
-    log_phase("kwin-deps", "Copy KWin compositor dependencies from host")
-    libs = [
-        f"/usr/lib/{MULTIARCH_TRIPLET}/libdrm.so.2",
-        f"/usr/lib/{MULTIARCH_TRIPLET}/libxkbcommon.so.0",
-        f"/usr/lib/{MULTIARCH_TRIPLET}/libinput.so.10",
-        f"/usr/lib/{MULTIARCH_TRIPLET}/libevdev.so.2",
-        f"/usr/lib/{MULTIARCH_TRIPLET}/libmtdev.so.1",
-    ]
-    dst = os.path.join(target, "usr", "lib")
-    ensure(dst)
-    for lib in libs:
-        if os.path.exists(lib):
-            dest = os.path.join(dst, os.path.basename(lib))
-            if not os.path.exists(dest):
-                shutil.copy2(lib, dest)
-                log(f"Copied {os.path.basename(lib)}")
-        else:
-            log(f"Skipped (not on host): {os.path.basename(lib)}", color=YELLOW)
-    log("KWin deps done.", color=GREEN)
+    """Check KWin's core runtime libraries are the cross builds.
+
+    This phase used to copy the build container's libdrm, libxkbcommon,
+    libinput, libevdev and libmtdev into usr/lib wherever that file name was
+    still free -- a no-op once the cross builds exist (cross-deps, phase
+    libinput), but a silent container fallback whenever one of them had
+    landed elsewhere. Now it fails instead.
+    """
+    log_phase("kwin-deps", "Check KWin runtime libraries are cross-built")
+    bad = []
+    for so in ("libdrm.so.2", "libxkbcommon.so.0", "libinput.so.10",
+               "libevdev.so.2", "libmtdev.so.1"):
+        p = os.path.realpath(os.path.join(target, "usr", "lib", so))
+        if not os.path.isfile(p) or not _is_cross_built(p):
+            bad.append(so)
+    if bad:
+        err("kwin-deps: not cross-built in usr/lib: " + ", ".join(bad)
+            + " -- run cross-deps / libinput first")
+    log("KWin runtime libraries are cross-built.", color=GREEN)
+
+XWAYLAND_CROSS = [
+    ("libfontenc", "1.1.8", "https://www.x.org/releases/individual/lib/libfontenc-1.1.8.tar.xz",
+     "autotools", ["--with-fontrootdir=/usr/share/fonts/X11"]),
+    ("libXfont2", "2.0.7", "https://www.x.org/releases/individual/lib/libXfont2-2.0.7.tar.xz",
+     "autotools", ["--disable-devel-docs", "--without-xmlto", "--without-fop",
+                   "--disable-selective-werror"]),
+    ("xkbcomp", "1.4.7", "https://www.x.org/releases/individual/app/xkbcomp-1.4.7.tar.xz",
+     "autotools", ["--with-xkb-config-root=/usr/share/X11/xkb"]),
+    ("xwayland", "24.1.4", "https://www.x.org/releases/individual/xserver/xwayland-24.1.4.tar.xz",
+     "meson", ["-Dxvfb=false", "-Dglamor=true", "-Dglx=true", "-Ddri3=true", "-Ddrm=true",
+               "-Dsecure-rpc=false", "-Dxdmcp=false", "-Dxdm-auth-1=false",
+               "-Dlibdecor=false", "-Dxwayland_ei=false", "-Dlibunwind=false",
+               "-Dxselinux=false", "-Dsystemd_notify=true", "-Dsha1=libcrypto",
+               "-Dipv6=true", "-Dinput_thread=true", "-Dmitshm=true",
+               "-Ddocs=false", "-Ddevel-docs=false", "-Ddocs-pdf=false",
+               "-Dxkb_dir=/usr/share/X11/xkb", "-Dxkb_output_dir=/var/lib/xkb",
+               "-Dxkb_bin_dir=/usr/bin"]),
+]
+
 
 def phase_xwayland_deps(target):
-    """Fetch Xwayland + xkbcomp + xkb-data from an Ubuntu 24.04 container.
+    """Cross-build Xwayland and xkbcomp (with libfontenc + libXfont2), and
+    install the xkb keymap data.
 
-    A built image this session shipped with NO Xwayland binary at all --
-    kwin_wayland logged "Xwayland process failed to start" once and moved
-    on, but downstream components (kcminit, ksmserver) block on Xwayland
-    becoming ready and hard-timeout after 90s each, which is what actually
-    caused a "just a cursor on a black screen, forever" desktop. Getting
-    xkbcomp right matters too: without it Xwayland crash-loops (XKB keymap
-    compile failure -> "Failed to activate virtual core keyboard" -> fatal),
-    and kwin gives up on Xwayland after 4 crashes in 10 minutes.
+    Until RC4 this phase apt-installed Ubuntu's xwayland/x11-xkb-utils/
+    libdecor-0-0 (in the build container, or in a throwaway podman Ubuntu
+    container on other hosts) and copied the binaries plus libXfont2,
+    libfontenc, libxkbfile and libdecor into the multiarch dir. Why each piece
+    matters is unchanged (see the RC4 guide): without Xwayland kcminit and
+    ksmserver block 90 s each ("cursor on a black screen"); without a working
+    xkbcomp Xwayland crash-loops on the keymap compile and kwin gives up.
+    libdecor was only a DT_NEEDED of Ubuntu's build; this one is built with
+    -Dlibdecor=false (rootful decorations are not used by kwin).
 
-    A later, separate real boot hit the SAME end symptom (Xwayland never
-    appears as a process at all, kcminit/ksmserver still hard-timeout at
-    90s each) via a DIFFERENT cause than either of the above: the extra_libs
-    list below was missing libdecor-0.so.0. Confirmed directly by running
-    the actual shipped Xwayland binary by hand: `error while loading shared
-    libraries: libdecor-0.so.0: cannot open shared object file`, exit 127 --
-    a fatal dynamic-linker-at-startup error, not a soft/optional dlopen()
-    failure, so this is a real DT_NEEDED dependency of this Xwayland build
-    (presumably compiled with libdecor's rootful-mode window decoration
-    support enabled), not just a nice-to-have.
+    xkb_dir/xkb_bin_dir are baked into Xwayland, so they name where xkbcomp
+    and the data land. The keymap data (xkeyboard-config) is architecture-
+    independent text and is still copied from the build container.
 
-    These are pulled from a matching-ABI Ubuntu 24.04 container rather than
-    the build host directly -- this pipeline's target rootfs is Debian/
-    Ubuntu glibc ABI (see build_env_glibc), but the build host itself may be
-    a different distro (this fix was discovered on a Fedora host); copying
-    Xwayland's binary/libs from a host with a different glibc/libstdc++
-    build risks the same silent-ABI-break class of bug already hit once
-    this session with a Qt private-symbol rebuild.
+    XWAYLAND_ONLY=<name>[,...] limits a run.
     """
-    log_phase("xwayland-deps", "Fetch Xwayland + xkbcomp + xkb-data (Ubuntu 24.04 ABI)")
-
-    extra_libs = ["libXfont2.so.2", "libfontenc.so.1", "libxkbfile.so.1",
-                  "libdecor-0.so.0"]
-    tmp = os.path.join(BUILD_TMP, "xwayland-import")
-    shutil.rmtree(tmp, ignore_errors=True)
-    ensure(tmp)
-
-    if _in_matching_build_image():
-        # Already running inside an Ubuntu-24.04-ABI-matched container (see
-        # _in_matching_build_image) -- no need to spin up a nested one just
-        # to apt-get install into it, install straight into this container.
-        run(["apt-get", "update", "-qq"])
-        # libdecor-0-0 explicitly listed, not assumed as an automatic
-        # dependency of xwayland -- confirmed via a real boot that a
-        # previously-fetched Xwayland binary needed it (DT_NEEDED, fatal at
-        # dynamic-link time) but it wasn't present, and this install command
-        # has never passed --install-recommends, so a Recommends-only
-        # relationship (if that's what it is) would silently not pull it in.
-        run(["apt-get", "install", "-y", "-qq", "xwayland", "x11-xkb-utils",
-             "libdecor-0-0"])
-        shutil.copy2("/usr/bin/Xwayland", tmp)
-        shutil.copy2("/usr/bin/xkbcomp", tmp)
-        shutil.copytree("/usr/share/X11/xkb", os.path.join(tmp, "xkb"), dirs_exist_ok=True)
-        for lib in extra_libs:
-            real = os.path.realpath(f"/lib/{MULTIARCH_TRIPLET}/{lib}")
-            shutil.copy2(real, os.path.join(tmp, os.path.basename(real)))
-    else:
-        # Not already in a matching container (e.g. running spk-compile.py
-        # directly on a bare host) -- pull from a throwaway one instead, so
-        # these binaries/libs are never copied from a host whose glibc/
-        # libstdc++ build might not match the Debian/Ubuntu ABI this
-        # pipeline's target rootfs expects (see build_env_glibc). That
-        # mismatch is exactly the class of bug this phase exists to avoid.
-        if not shutil.which("podman"):
-            err("podman not found on build host -- required to fetch Xwayland/xkbcomp "
-                "from a matching-ABI Ubuntu 24.04 container. Install podman and re-run "
-                "this phase (--phase xwayland-deps).")
-
-        container = "spk-xwayland-build"
-        run(["podman", "rm", "-f", container], check=False)
-        run(["podman", "run", "-d", "--name", container, "ubuntu:24.04", "sleep", "infinity"])
-        try:
-            run(["podman", "exec", container, "bash", "-c",
-                 "apt-get update -qq && apt-get install -y -qq xwayland x11-xkb-utils "
-                 "libdecor-0-0"])
-            run(["podman", "cp", f"{container}:/usr/bin/Xwayland", tmp])
-            run(["podman", "cp", f"{container}:/usr/bin/xkbcomp", tmp])
-            run(["podman", "cp", f"{container}:/usr/share/X11/xkb", os.path.join(tmp, "xkb")])
-
-            # Only libs not already covered elsewhere in the pipeline
-            # (kwin-deps, qt-deps, mesa) -- checked against those phases.
-            for lib in extra_libs:
-                proc = subprocess.run(
-                    ["podman", "exec", container, "bash", "-c",
-                     f"readlink -f /lib/{MULTIARCH_TRIPLET}/{lib}"],
-                    capture_output=True, text=True, check=True)
-                real = proc.stdout.strip()
-                run(["podman", "cp", f"{container}:{real}", os.path.join(tmp, os.path.basename(real))])
-        finally:
-            run(["podman", "rm", "-f", container], check=False)
-
-    arch_libdir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-    ensure(arch_libdir)
-    ensure(os.path.join(target, "usr", "bin"))
-    ensure(os.path.join(target, "usr", "share", "X11"))
-
-    for binname in ("Xwayland", "xkbcomp"):
-        dest = os.path.join(target, "usr", "bin", binname)
-        shutil.copy2(os.path.join(tmp, binname), dest)
-        os.chmod(dest, 0o755)
-
+    log_phase("xwayland-deps", "Cross-build Xwayland, xkbcomp, libXfont2, libfontenc")
+    env = _cross_deps_env(target)
+    only = {n for n in os.environ.get("XWAYLAND_ONLY", "").split(",") if n}
+    for name, ver, url, kind, args in XWAYLAND_CROSS:
+        if only and name not in only:
+            continue
+        _cross_generic(target, env, name, ver, url, kind, args)
+    xkb_src = "/usr/share/X11/xkb"
     xkb_dst = os.path.join(target, "usr", "share", "X11", "xkb")
-    if os.path.isdir(xkb_dst):
-        shutil.rmtree(xkb_dst)
-    shutil.copytree(os.path.join(tmp, "xkb"), xkb_dst)
+    if not os.path.isdir(os.path.join(xkb_src, "rules")):
+        err("xwayland-deps: the build container has no /usr/share/X11/xkb "
+            "(xkb-data) to install as keymap data")
+    if not os.path.isdir(os.path.join(xkb_dst, "rules")):
+        shutil.copytree(xkb_src, xkb_dst, dirs_exist_ok=True)
+    for b in ("Xwayland", "xkbcomp"):
+        p = os.path.join(target, "usr", "bin", b)
+        if not os.path.isfile(p) or not _is_cross_built(p):
+            err(f"xwayland-deps: {p} missing or not cross-built")
+    log("Xwayland + xkbcomp cross-built; xkb data installed.", color=GREEN)
 
-    for f in glob.glob(os.path.join(tmp, "*.so.*")):
-        base = os.path.basename(f)
-        # base is e.g. libXfont2.so.2.0.0 -- versioned .so + unversioned-minor symlink
-        dest = os.path.join(arch_libdir, base)
-        shutil.copy2(f, dest)
-        parts = base.split(".so.")
-        soname = f"{parts[0]}.so.{parts[1].split('.')[0]}"
-        link = os.path.join(arch_libdir, soname)
-        if not os.path.lexists(link):
-            symlink(base, link)
-
-    log("Xwayland + xkbcomp + xkb-data installed.", color=GREEN)
 
 def phase_qt6uitools(target):
     log_phase("qt6uitools", "Ensure Qt6UITools present")
@@ -12629,8 +12569,8 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("extra-cross-deps",   phase_extra_cross_deps,       "Cross-build libxslt, XScrnSaver, qrencode, lmdb, libarchive, ModemManager, pipewire, opencv"),
     ("kde",                phase_kde,                    "Compile KDE Frameworks + Plasma"),
     ("plasma-configure",phase_plasma_configure,          "Configure display manager (PLM, fallback SDDM)"),
-    ("kwin-deps",       phase_kwin_deps,                 "Copy KWin dependencies"),
-    ("xwayland-deps",   phase_xwayland_deps,             "Fetch Xwayland + xkbcomp + xkb-data"),
+    ("kwin-deps",       phase_kwin_deps,                 "Check KWin runtime libs are cross-built"),
+    ("xwayland-deps",   phase_xwayland_deps,             "Cross-build Xwayland + xkbcomp (+ xkb data)"),
     ("qt6uitools",      phase_qt6uitools,                "Ensure Qt6UITools present"),
     ("kernel",          phase_kernel,                    "Compile Linux 6.12.16"),
     ("firmware",        phase_firmware,                  "Bundle full linux-firmware tree"),
