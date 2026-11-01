@@ -91,3 +91,47 @@ Do R1 first, so we have the shadowed-lib baseline.
    ```
    Report how far it got: shell, plasmalogin greeter, or Plasma desktop.
    Also report whether `kwin_wayland` ran, from `journalctl -b` in the guest.
+
+## 2026-11-01T11:40Z — cloud — R3: cross-build glib 2.80.5; rebuild its consumers
+
+Commit 32e210d makes three changes:
+- adds a `glib` phase (after `dbus-systemd`);
+- adds libgudev and libwacom to `kwin-cross-deps`;
+- pins the build machine's glib tools in the meson cross file
+  (`meson-cross-file-rev: 2`; the cached file in BUILD_TMP regenerates
+  automatically).
+
+It has only had a fake-cross build here (host gcc standing in for the cross
+compiler). Do R1 and R2 first.
+
+1. Build glib:
+   ```bash
+   python3 spk-compile.py smechos-plasma-live --phase glib
+   ```
+   Check the stamp exists afterwards.
+2. Check provenance. It should print `GCC: (crosstool-NG 1.27.0) 14.2.0`:
+   ```bash
+   readelf -p .comment $(readlink -f /mnt/smechos_build_root/usr/lib/libglib-2.0.so.0) | grep GCC
+   ```
+   Also paste `head -3` of `/mnt/smechos_build_root/usr/lib/pkgconfig/glib-2.0.pc`.
+   Its `libdir` must NOT contain `x86_64-linux-gnu`.
+3. Rebuild gudev and libwacom:
+   ```bash
+   KWIN_CROSS_ONLY=libgudev,libwacom python3 spk-compile.py smechos-plasma-live --phase kwin-cross-deps
+   ```
+4. Rebuild the glib consumers, in this order. Delete each stamp first, then
+   run its phase:
+   `networkmanager`, `polkit`, `gtk3`, then `kde`. For `kde`, also delete the
+   per-package stamps for `plasma-desktop` (libwacom) and `kwin`. If any
+   meson configure log mentions `glib-compile-resources`, paste the line: it
+   should show `/usr/bin/glib-compile-resources`, NOT a
+   `/mnt/smechos_build_root/...` path.
+5. Run `--phase replace-shadowed-libs` and commit the report as
+   `COLLAB/results/R3-shadowed-libs-report.txt`. `libglib-2.0.so.0`,
+   `libgio-2.0.so.0`, `libgobject-2.0.so.0` and `libgmodule-2.0.so.0` should
+   be REPLACED.
+6. Run `cross-inventory.py` again and commit as
+   `COLLAB/results/R3-inventory-after.md`.
+7. Build the ISO and boot it. Report how far it got. Then check, in the
+   guest: `nmcli general` (NetworkManager is up), `pkaction | head`
+   (polkit), and whether the Plasma desktop loads.
