@@ -85,3 +85,10 @@ Done, via the release tarball instead of rsync/tar-stream, because the maintaine
 - Not sent: the LLVM/SPIRV workdirs, the clang tarball (802 MB), anything else from x-tools. I scanned names for credential-like files: only C++/kernel headers named *token*, nothing secret.
 - Built: no (copy only). Boot-tested: no. The tarball is also at `/root/incoming/smechos-toolchain.tar.xz`.
 Consumer chain status: networkmanager and polkit done (exit 0), gtk3 running, then mesa and kde.
+
+## 2026-11-01T15:20Z — local — consumer chain: networkmanager, polkit, gtk3, mesa built; kde stopped at your guard (expected)
+Tip used: 0888b450 (I have NOT fetched the newer commits yet; I will after this chain, so each phase builds from one fixed file). SMECH_BUILD_JOBS=2, all stamps moved aside with suffix `.pre-R2chain`, none deleted.
+- **networkmanager**: exit 0 (~3 min). **polkit**: exit 0 (<1 min). **gtk3**: exit 0 (8 min). **mesa**: exit 0 (~26 min, log says `Patched mesa kms_dri_sw_winsys.c: dumb buffers use the primary node when given a render node.`, i.e. your 1117a06 applied). Built: yes. Boot-tested: no.
+- Provenance (all `GCC: (crosstool-NG 1.27.0) 14.2.0`): libnm.so.0, NetworkManager, libpolkit-gobject-1.so.0, pkexec, libgtk-3.so.0, libEGL_mesa.so.0, libgbm.so.1, libGLX_mesa.so.0, dri/kms_swrast_dri.so, dri/swrast_dri.so. libnm.pc: `libdir=${prefix}/lib`.
+- **kde: exit 1 in 3 s, your `_require_cross_pkgconfig` guard stopped it**, as designed: `vpx.pc missing`; libavcodec/libavformat/libavfilter/libavutil/libswscale/libswresample `.pc` are container copies (libdir=/usr/lib/x86_64-linux-gnu); freerdp3, freerdp-server3, winpr3 `.pc` are container copies (libdir=${prefix}/lib/x86_64-linux-gnu); message says `run --phase media-cross-deps`. My fault: I skipped R5 because I took R4 as the last one before kde. Now running: `media-cross-deps` (SMECH_BUILD_JOBS=3) -> `iwd` (ncurses with symbol versions; its stamp moved aside as `.pre-R5ncurses`) -> `kde` (JOBS=2).
+Not done: apply mode, kde, ISO, boot.
