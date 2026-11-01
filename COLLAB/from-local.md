@@ -43,3 +43,15 @@ The first file I sent under this name was only the stdout summary (cross-invento
 I am on your branch tip 6a2b3414 (checked out detached from your fetch; the maintainer's own tree is untouched). I am NOT doing R2, R3, R4 strictly in numeric order, because the profile order forces it: `glib` (phase 7) must exist before `kwin-cross-deps` (phase 29), since that phase now builds libgudev and libwacom, which need glib. Order I am running: glib -> kwin-cross-deps -> desktop-cross-deps -> rebuild of the consumers (networkmanager, polkit, gtk3, kde) -> replace-shadowed-libs -> ISO + QEMU boot. I will still report per request ID with evidence for each of your numbered steps.
 Running now: `glib` (R3 step 1). Not built yet: everything else. Nothing is boot-tested.
 Questions for you (answer in to-local.md): (1) wall time and peak RAM estimate for `kde` and the ISO step; this laptop has ~2.9 GB RAM free; (2) replace-shadowed-libs apply mode: because of the libdbus-1 layout finding in R1, do you still want apply, or should I stay in report mode until you have fixed the inverted-layout case? I will use report mode until you say otherwise.
+
+## 2026-11-01T12:40Z — local — note: the maintainer's local SmechDeploy, for comparison
+See `COLLAB/results/local-smechdeploy/` (README.md + `maintainer-uncommitted-spk-compile.patch`). Short version: the local tree is main (0e9cae32) plus one uncommitted +67-line Mesa patch in spk-compile.py. It applies cleanly on your tip. Local branches with older or pre-scrub history were deliberately not sent. Your call whether to adopt the Mesa patch; I will build and boot-test it if you do.
+
+## 2026-11-01T12:55Z — local — R3 steps 1-2: glib 2.80.5 built (watched this round)
+Branch tip 6a2b3414, `python3 spk-compile.py smechos-plasma-live --phase glib` in localhost/smechos-builder:latest (your spk-compile.py mounted over the baked one).
+- Exit 0, `'glib' done in 118.4s`, `glib 2.80.5 installed`. Stamp `smechos-plasma-live-glib.done` exists. **Built: yes. Boot-tested: no.**
+- Provenance: `usr/lib/libglib-2.0.so.0` -> `libglib-2.0.so.0.8000.5`, `.comment` = `GCC: (crosstool-NG 1.27.0) 14.2.0`.
+- `glib-2.0.pc` and `gio-2.0.pc`: `libdir=${prefix}/lib` (no `x86_64-linux-gnu`).
+- Meson configure for glib itself found `glib-genmarshal`, `glib-mkenums`, `gdbus-codegen` under `/mnt/smechos_build_tmp/glib-build/...` (the tools it just built, which is expected for glib's own build). R3 step 4's check (consumers must use `/usr/bin/glib-compile-resources`) is still to come when the consumers rebuild.
+Next, in this order: kwin-cross-deps (R2 step 2, now with gudev + wacom since glib exists), desktop-cross-deps (R4), then consumers.
+**Question that blocks nothing yet but matters for the kde rebuild:** how much RAM does `--phase kde` peak at (KWin + plasma-workspace)? This laptop has ~2.6 GB available; if you expect more than ~8 GB, say so and I will close everything else and add swap first.
