@@ -48,3 +48,15 @@ configure: error: Unable to find libltdl.
 [31m[1m[ERROR][0m Command failed (exit 1): ./configure --host=x86_64-smechos-linux-gnu --prefix=/usr --libdir=/usr/lib --sysconfdir=/etc --localstatedir=/var --disable-static --disable-oss --disable-gstreamer --disabl
 ```
 The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:34 UTC: FAILURE rest-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+-- Looking for direct.h - not found
+-- Looking for io.h - not found
+-- Looking for sqlite3_close in sqlite3 - not found
+checking for libdpdk with pkg-config... not found
+../mnt/smechos_build_tmp/plymouth-24.004.60/meson.build:40:23: ERROR: Dependency "xkeyboard-config" not found, tried pkgconfig
+[31m[1m[ERROR][0m Command failed (exit 1): meson setup /mnt/smechos_build_tmp/plymouth-build /mnt/smechos_build_tmp/plymouth-24.004.60 --prefix=/usr --buildtype=release --cross-file=/mnt/smechos_build_tmp/meson-cross-
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.

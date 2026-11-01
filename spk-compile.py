@@ -6153,6 +6153,14 @@ REST_CROSS_DEPS = [
                "-DGRAPHICS_DISABLED=ON", "-DDISABLE_CURL=ON", "-DDISABLE_ARCHIVE=OFF",
                "-DDISABLE_TIFF=OFF", "-DENABLE_NATIVE=OFF", "-DOPENMP_BUILD=OFF", "-DSW_BUILD=OFF",
                "-DENABLE_LTO=OFF"]),
+    # xkeyboard-config (keymap data + xkeyboard-config.pc): plymouth requires
+    # the .pc. It used to arrive only as a copy of the build container's
+    # /usr/share/X11/xkb (phase_kde, xwayland-deps), after this phase, so a
+    # fresh root failed here; built from source, those copy steps find it
+    # present and skip.
+    ("xkeyboard-config", "2.43",
+     "https://www.x.org/releases/individual/data/xkeyboard-config/xkeyboard-config-2.43.tar.xz",
+     "meson", []),
     # plymouth KCM: library + daemon, NO systemd units (the live boot path is
     # not changed here)
     ("plymouth", "24.004.60", "https://www.freedesktop.org/software/plymouth/releases/plymouth-24.004.60.tar.xz",
@@ -6272,6 +6280,7 @@ def phase_rest_cross_deps(target):
 
 
 REST_CROSS_PC = ("gpg-error", "libgcrypt", "ogg", "vorbis", "vorbisfile", "sndfile", "libpulse",
+                 "xkeyboard-config",
                  "libpulse-simple", "libpulse-mainloop-glib", "libcanberra", "libpcap", "lept",
                  "tesseract", "ply-boot-client", "ply-splash-core", "ply-splash-graphics",
                  "yaml-0.1", "sqlite3", "libcurl")
