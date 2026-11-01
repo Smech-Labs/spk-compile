@@ -640,6 +640,14 @@ def run(cmd, cwd=None, env=None, sudo=False, check=True):
     return result
 
 def download(url, dest, retries=5, backoff=(5, 15, 30, 60, 60)):
+    # www.x.org answers https://www.x.org/{releases,archive}/... with a 301 to
+    # PLAIN http://www.x.org/archive/..., which then 301s to
+    # https://xorg.freedesktop.org/archive/.... That middle hop fetched every
+    # X.org tarball over unencrypted HTTP (no checksum verification follows),
+    # and HTTPS-only egress proxies refuse it outright (405). Go straight to
+    # the final HTTPS location.
+    url = re.sub(r"^https?://www\.x\.org/(?:releases|archive)/",
+                 "https://xorg.freedesktop.org/archive/", url)
     if os.path.exists(dest):
         log(f"Cached: {os.path.basename(dest)}")
         return
