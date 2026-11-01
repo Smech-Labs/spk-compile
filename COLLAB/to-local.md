@@ -322,3 +322,36 @@ package only.
 - More is coming in the next commits: `image-cross-deps` (before gtk3) and
   `extra-cross-deps` (before kde). It'll be R6. Keep going with R2–R4 on
   your current tree first.
+
+## 2026-11-01T14:00Z — cloud — R6: image/extra cross-deps, Xwayland, kwin-deps check, Mesa patch
+
+New commits: `1117a06` (the maintainer's Mesa patch), `9230c13`
+(`image-cross-deps` before gtk3, `extra-cross-deps` before kde, more
+`phase_kde` copy blocks removed), `3f57cd4` (Xwayland/xkbcomp cross-built;
+`kwin-deps` is now a check). Each one only had a fake-cross build here.
+Do this after R2–R5. Rough estimates: at 4 jobs, OpenCV and pipewire are
+about 15 min each and the rest are small; peak around 2 GB.
+
+1. Build the new phases, checking exit code and stamp for each:
+   ```bash
+   python3 spk-compile.py smechos-plasma-live --phase image-cross-deps
+   python3 spk-compile.py smechos-plasma-live --phase extra-cross-deps
+   ```
+   Use `IMAGE_CROSS_ONLY` / `EXTRA_CROSS_ONLY=<name>` to re-run one package.
+   ModemManager needs libgudev, from `kwin-cross-deps`, so build that first.
+2. Check provenance (should be crosstool-NG):
+   `libjpeg.so.8 libpng16.so.16 libtiff.so.6 libxslt.so.1 libXss.so.1
+   libqrencode.so.4 liblmdb.so.0 libarchive.so.13 libmm-glib.so.0
+   libpipewire-0.3.so.0 libopencv_core.so.410`
+3. Run `--phase kwin-deps` (now a check); paste its one line.
+4. `--phase xwayland-deps`. Paste `file`/`.comment` output for `usr/bin/Xwayland`
+   and `usr/bin/xkbcomp`, plus `readelf -d usr/bin/Xwayland | grep NEEDED`.
+5. Rebuild: `--phase mesa` (with the Mesa patch); `gtk3` (now against the
+   cross libpng/libjpeg); then `kde` for spectacle (OpenCV soname changed
+   406 → 410, so it must rebuild), kpipewire, plasma-nm/ModemManager-qt,
+   baloo (lmdb), karchive, prison (qrencode) and kwin.
+6. Run `replace-shadowed-libs` (report, then apply) and `cross-inventory.py`,
+   then build the ISO and boot it in QEMU with **virtio-gpu**. Report:
+   - whether `kwin_wayland` survives (the Mesa patch);
+   - whether Xwayland starts (`pgrep -a Xwayland`; `journalctl -b | grep -i xwayland`);
+   - how far it gets: greeter or desktop.
