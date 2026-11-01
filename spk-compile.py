@@ -8791,6 +8791,54 @@ def _dev_exclusions(target):
                 out.append(os.path.join(dirpath, fn))
     return out
 
+BASE_FILES_PKG = "smechos-base-files"
+# Never packaged: pseudo/runtime filesystems, scratch, the spk database
+# bundle-spkg regenerates itself.
+_BASE_FILES_SKIP = ("proc", "sys", "dev", "run", "tmp", "var/tmp", "var/lib/spk/installed")
+
+
+def _write_base_files_manifest(target, manifest_dir):
+    """Record every path in the target that no component manifest owns as
+    one more component, smechos-base-files, so the .spkg set is complete:
+    an image made only from the packages gets /etc, the FHS links, glibc's
+    runtime/locale/ldconfig, generated caches and anything else written
+    outside cmake/meson/_record_component_manifest. Regenerated each run."""
+    own = os.path.join(manifest_dir, f"{BASE_FILES_PKG}.filelist")
+    if os.path.exists(own):
+        os.remove(own)
+    owned = set()
+    for fn in os.listdir(manifest_dir):
+        if fn.endswith(".filelist"):
+            with open(os.path.join(manifest_dir, fn)) as f:
+                lines = f.read().splitlines()
+            owned.update(l for l in lines[1:] if l)
+    unowned = []
+    for dirpath, dirnames, filenames in os.walk(target):
+        rel_dir = os.path.relpath(dirpath, target)
+        rel_dir = "" if rel_dir == "." else rel_dir
+        keep = []
+        for d in sorted(dirnames):
+            rel = f"{rel_dir}/{d}" if rel_dir else d
+            if rel in _BASE_FILES_SKIP:
+                continue
+            if os.path.islink(os.path.join(dirpath, d)):
+                if rel not in owned:
+                    unowned.append(rel)       # e.g. bin -> usr/bin
+                continue
+            keep.append(d)
+        dirnames[:] = keep
+        for fn in sorted(filenames):
+            rel = f"{rel_dir}/{fn}" if rel_dir else fn
+            if rel not in owned:
+                unowned.append(rel)
+    with open(own, "w") as f:
+        f.write(f"version: {time.strftime('%Y.%m.%d')}\n")
+        f.write("\n".join(unowned) + ("\n" if unowned else ""))
+    log(f"{BASE_FILES_PKG}: {len(unowned)} path(s) no component manifest owns "
+        f"-> packaged as {BASE_FILES_PKG}", color=GREEN)
+    return unowned
+
+
 def phase_bundle_spkg_packages(target):
     """Emit one real .spkg (control.tar.xz + data.tar.xz, the format
     Smech-Labs/spk v2.2.0+ understands) per component recorded by
@@ -8840,6 +8888,7 @@ def phase_bundle_spkg_packages(target):
     # comment above, learned the hard way).
     out = "/mnt/smechos-packages-spkg"
     ensure(out)
+    _write_base_files_manifest(target, manifest_dir)
 
     count, skipped = 0, 0
     index_entries = []
