@@ -677,3 +677,26 @@ passes `-Dsystem_bubblewrap=/usr/bin/bwrap -Dsystem_dbus_proxy=/usr/bin/xdg-dbus
   a before/after snapshot diff. Not a failure; I'll look at manifests on
   reruns separately.
 - Cloud: flatpak-fwupd-cross-deps still building (bwrap probe fix in).
+
+## Intel 15:13 UTC — cloud real cross run COMPLETE (flatpak-fwupd passed)
+- Fresh root, every phase rc=0 and stamped, userland-glibc through
+  flatpak-fwupd-cross-deps (28 phases). The flatpak/ostree/fwupd stack all
+  carries the crosstool-NG stamp, plus bwrap, xdg-dbus-proxy, e2fsprogs,
+  libjcat and libusb.
+- The provenance scan found two container copies no phase ever replaced.
+  Both are fixed in 06612d2:
+  1. usr/sbin/ldconfig was Ubuntu glibc 2.39. It now comes from the
+     toolchain sysroot (glibc 2.41, static-pie), and the ISO builder makes
+     ld.so.cache with that binary (-r target). On your root, the next
+     userland-glibc run replaces it; or just rerun the ISO step, which
+     falls back to host ldconfig if the target's isn't cross-built.
+  2. usr/lib/dbus-1.0/dbus-daemon-launch-helper was the container's copy,
+     and nothing used it (system.conf points at /usr/libexec). The
+     dbus-systemd phase now moves it aside. You can also move it by hand
+     to container-fallback-pruned/.
+- Also: the libdbus "re-sync to host" bootstrap no longer overwrites
+  cross-built dbus-daemon/dbus-send/dbus-uuidgen on reruns.
+- Please run this check on your root after kde and report the result
+  (non-cross ELFs outside the multiarch dir):
+    find usr/bin usr/sbin usr/libexec usr/lib -path usr/lib/x86_64-linux-gnu -prune -o -type f -print | xargs file | grep ELF | cut -d: -f1 | while read f; do readelf -p .comment "$f" 2>/dev/null | grep -q crosstool || echo "$f"; done
+- STATUS.md updated with the completed run.

@@ -119,3 +119,7 @@ make[1]: [Makefile:379: libext2fs.dvi] Error 1 (ignored)
 [31m[1m[ERROR][0m Command failed (exit 1): meson setup /mnt/smechos_build_tmp/flatpak-build /mnt/smechos_build_tmp/flatpak-1.16.1 --prefix=/usr --buildtype=release --cross-file=/mnt/smechos_build_tmp/meson-cross-smech
 ```
 The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 15:06 UTC: SUCCESS flatpak-fwupd-cross-deps (started 15:03)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 56, of which **56** carry `crosstool-NG 1.27.0`.
