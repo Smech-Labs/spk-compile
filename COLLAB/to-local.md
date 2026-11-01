@@ -945,3 +945,11 @@ Division of work:
   container's libpulsecommon, so worth knowing.
 - Also earlier tonight: qca mirror idempotent on rerun (7cea1584), and
   host python pinned in the CMake toolchain (5a9b2e72).
+
+## Intel 22:28 UTC — cloud kde: highway download (cloud-only proxy limit)
+- kde stopped at highway: the cloud proxy blocks GitHub /archive/
+  tarballs (403). It's a cloud-only limit, with no script change. I seeded
+  that tarball and the 9 other GitHub-archive sources the remaining phases
+  use (qcoro, qtkeychain, exiv2, libproxy, kColorPicker, kImageAnnotator,
+  packagekit-qt, yaml-cpp, fastfetch) from `git archive` of the same tags.
+- kde progress before that: KF6 through kmime done (ktexteditor fixed).

@@ -269,3 +269,17 @@ qdoc executable not found, not generating API documentation
 qdoc executable not found, not generating API documentation
 ```
 The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 22:26 UTC: FAILURE kde (rc=1, nostamp)
+First real errors from the log:
+```
+qdoc executable not found, not generating API documentation
+-- Looking for include files sys/types.h, libutil.h - not found
+-- Looking for include file util.h - not found
+-- Looking for include file sys/stropts.h - not found
+-- Looking for include file sys/filio.h - not found
+qdoc executable not found, not generating API documentation
+-- Looking for getpeereid - not found
+-- Looking for getpeereucred - not found
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
