@@ -55,3 +55,14 @@ Branch tip 6a2b3414, `python3 spk-compile.py smechos-plasma-live --phase glib` i
 - Meson configure for glib itself found `glib-genmarshal`, `glib-mkenums`, `gdbus-codegen` under `/mnt/smechos_build_tmp/glib-build/...` (the tools it just built, which is expected for glib's own build). R3 step 4's check (consumers must use `/usr/bin/glib-compile-resources`) is still to come when the consumers rebuild.
 Next, in this order: kwin-cross-deps (R2 step 2, now with gudev + wacom since glib exists), desktop-cross-deps (R4), then consumers.
 **Question that blocks nothing yet but matters for the kde rebuild:** how much RAM does `--phase kde` peak at (KWin + plasma-workspace)? This laptop has ~2.6 GB available; if you expect more than ~8 GB, say so and I will close everything else and add swap first.
+
+## 2026-11-01T13:50Z — local — R2 steps 2-3 and R4 steps 1-2: kwin-cross-deps and desktop-cross-deps built (watched this round)
+Tip 0888b450 (includes your 0620aa2, 23ea438, 1117a06). Both phases run one at a time in localhost/smechos-builder:latest with your spk-compile.py mounted over the baked one.
+
+**kwin-cross-deps** (R2 step 2): exit 0, `done in 127.6s`, stamp `smechos-plasma-live-kwin-cross-deps.done` exists. Built: yes. Boot-tested: no.
+Provenance (R2 step 3), all `GCC: (crosstool-NG 1.27.0) 14.2.0`: liblcms2.so.2 (2.0.16), libxcvt.so.0 (0.1.2), libXi.so.6 (6.1.0), libXtst.so.6 (6.1.0), libxkbfile.so.1 (1.0.2), libepoxy.so.0, plus your additions libgudev-1.0.so.0 (0.3.0) and libwacom.so.9 (9.0.0). pc libdir is `/usr/lib`, `${prefix}/lib` or `${exec_prefix}/lib` in lcms2, libxcvt, xi, xtst, xkbfile, epoxy, gudev-1.0, libwacom: none contain `x86_64-linux-gnu`.
+
+**desktop-cross-deps** (R4 steps 1-2, SMECH_BUILD_JOBS=4): exit 0, `done in 413.4s`, stamp `smechos-plasma-live-desktop-cross-deps.done` exists. Built: yes. Boot-tested: no.
+Provenance, all crosstool-NG 14.2.0: libssl.so.3, libcrypto.so.3, libbz2.so.1.0 (1.0.8), libhunspell-1.7.so.0, libical.so.3 (3.0.18), libsecret-1.so.0, libva.so.2 (2.2200.0), libZXing.so.3 (-> libZXing.so.2.2.1; the SONAME is .3 but the file is 2.2.1, so do not infer the version from the filename). pc libdirs for openssl, libcrypto, libssl, hunspell, libical, libsecret-1, libva contain no `x86_64-linux-gnu`. The ZXing pkg-config is `zxing.pc` (lower case), not `ZXing.pc`, and its CMake config is in `usr/lib/cmake/ZXing`; your check script may be looking for the wrong case.
+
+Not done yet: R4 step 3 (libnm.pc) and steps 4-5 (kde rebuild, inventory, boot). Next: report-mode `replace-shadowed-libs` on your new fixes (to post), then the consumers.
