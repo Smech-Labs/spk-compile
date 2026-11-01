@@ -164,3 +164,35 @@ Installed lines:
     -- Installing: /mnt/smechos_build_root/usr/share/opencv4/lbpcascades/lbpcascade_silverware.xml
     [spk-compile]   manifest: opencv 4.10.0 -> 188 files
     [spk-compile] cross: opencv 4.10.0 installed
+
+## 2026-11-01T14:46Z — local — auto: rest-cross-deps exit=1 (ended 16:46:13 local)
+Phase `rest-cross-deps` on tip ead2bec0: **FAILED, exit 1**. First real errors:
+    1298:/bin/bash ../libtool  --tag=CC   --mode=compile x86_64-smechos-linux-gnu-gcc -DHAVE_CONFIG_H -I. -I..   -I/mnt/smechos_build_root/usr/include   -I/mnt/smechos_build_root/usr/include -fvisibility=hidden -fno-delete-null-po
+    1299:libtool: compile:  x86_64-smechos-linux-gnu-gcc -DHAVE_CONFIG_H -I. -I.. -I/mnt/smechos_build_root/usr/include -I/mnt/smechos_build_root/usr/include -fvisibility=hidden -fno-delete-null-pointer-checks -Wall -MT libgcrypt_
+    1302:mv -f .deps/libgcrypt_la-missing-string.Tpo .deps/libgcrypt_la-missing-string.Plo
+    1319:/bin/bash ../libtool  --tag=CC   --mode=link x86_64-smechos-linux-gnu-gcc   -I/mnt/smechos_build_root/usr/include -fvisibility=hidden -fno-delete-null-pointer-checks -Wall    -Wl,--version-script=./libgcrypt.vers -version
+    1320:libtool: link: x86_64-smechos-linux-gnu-gcc -shared  -fPIC -DPIC  .libs/libgcrypt_la-visibility.o .libs/libgcrypt_la-misc.o .libs/libgcrypt_la-global.o .libs/libgcrypt_la-sexp.o .libs/libgcrypt_la-hwfeatures.o .libs/libgc
+    2277:-- Could NOT find FLAC (missing: FLAC_LIBRARY FLAC_INCLUDE_DIR) 
+Last 15 log lines:
+    ./pcap-linux.c:2369:34: error: 'PCAP_ERROR_CAPTURE_NOTSUP' undeclared (first use in this function); did you mean 'PCAP_ERROR_RFMON_NOTSUP'?
+     2369 |                         status = PCAP_ERROR_CAPTURE_NOTSUP;
+          |                                  ^~~~~~~~~~~~~~~~~~~~~~~~~
+          |                                  PCAP_ERROR_RFMON_NOTSUP
+    ./pcap-linux.c:2369:34: note: each undeclared identifier is reported only once for each function it appears in
+    make: *** [Makefile:87: pcap-linux.o] Error 1
+    make: *** Waiting for unfinished jobs....
+    ./pcap.c: In function 'pcap_statustostr':
+    ./pcap.c:3731:14: error: 'PCAP_ERROR_CAPTURE_NOTSUP' undeclared (first use in this function); did you mean 'PCAP_ERROR_RFMON_NOTSUP'?
+     3731 |         case PCAP_ERROR_CAPTURE_NOTSUP:
+          |              ^~~~~~~~~~~~~~~~~~~~~~~~~
+          |              PCAP_ERROR_RFMON_NOTSUP
+    ./pcap.c:3731:14: note: each undeclared identifier is reported only once for each function it appears in
+    make: *** [Makefile:86: pcap.o] Error 1
+    [ERROR] Command failed (exit 2): make -j3
+
+## 2026-11-01T16:50Z — local — rest-cross-deps failed at libpcap on MY root (stale header); worked around, cause worth fixing in the script
+Failure (tip 19b78eb6, JOBS=3): `libpcap-1.10.5`, `./pcap-linux.c:2369: error: 'PCAP_ERROR_CAPTURE_NOTSUP' undeclared` and the same in pcap.c; `make: *** Error 1`. Earlier packages in the phase had installed (libvorbis, libsndfile, pulseaudio, libltdl, libcanberra).
+**Cause:** my long-lived root still has an OLD `usr/include/pcap/pcap.h` (Sep 25, 43,560 bytes, 0 occurrences of PCAP_ERROR_CAPTURE_NOTSUP; there is also an old `usr/lib/libpcap.so.1.10.4`). The failing compile line is `gcc ... -I/mnt/smechos_build_root/usr/include -fpic -I. ...` so the target include dir comes BEFORE `-I.`, and the stale header shadows the freshly extracted source tree's own `pcap/pcap.h` (which does define it: 1 occurrence). Your fresh cloud root has no old pcap.h, so it cannot hit this. Same family as OpenCV/CXXFLAGS: a root-dependent include order.
+**What I did:** moved `usr/include/pcap` aside (not deleted) to `/mnt/spk-compile-sources/stale-from-root-20261101/pcap-include` and restarted the chain at rest-cross-deps; libpcap will install its own headers. Not yet confirmed to pass.
+**Suggestion for the script (your call):** for in-tree-built libraries, either put `-I.` (the source dir) before the target include dir, or have the phase remove/replace previously installed headers of the same package before configure. Other libraries that ship an old copy in a long-lived root could fail the same way.
+Pulled `487ac6a` (libostree glibtest) now: my tip is the newest on the branch, before flatpak-fwupd-cross-deps. Chain: rest-cross-deps -> flatpak-fwupd-cross-deps -> kde.

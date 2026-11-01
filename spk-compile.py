@@ -6229,6 +6229,30 @@ def _cross_libstemmer(target, env):
     log(f"cross: libstemmer {SNOWBALL_VER} installed", color=GREEN)
 
 
+# Packages whose own build puts the cross env's -I{target}/usr/include ahead
+# of the source tree's -I. -- an older copy of their headers already in a
+# long-lived target root then shadows the fresh tree's (libpcap 1.10.4's
+# pcap.h lacks PCAP_ERROR_CAPTURE_NOTSUP, which 1.10.5's pcap.c uses; seen
+# on the local agent's root). Moved aside before the build; it reinstalls them.
+STALE_HEADER_PATHS = {
+    "libpcap": ("usr/include/pcap", "usr/include/pcap.h", "usr/include/pcap-bpf.h",
+                "usr/include/pcap-namedb.h"),
+}
+
+
+def _move_stale_headers(target, name, rel_paths):
+    """Move previously installed headers of `name` out of the target (never
+    deleted) into spk-compile-sources/stale-headers/<name>-<time>/."""
+    dest = os.path.join(sources(target), "stale-headers",
+                        f"{name}-{time.strftime('%Y%m%dT%H%M%S')}")
+    for rel in rel_paths:
+        src = os.path.join(target, rel)
+        if os.path.lexists(src):
+            os.makedirs(os.path.join(dest, os.path.dirname(rel)), exist_ok=True)
+            shutil.move(src, os.path.join(dest, rel))
+            log(f"{name}: moved previously installed {rel} aside -> {dest}", color=YELLOW)
+
+
 def phase_rest_cross_deps(target):
     """Cross-build the remaining libraries phase_kde and phase_plasma_discover
     copied from the build container: libgpg-error + libgcrypt (kwallet),
@@ -6263,6 +6287,8 @@ def phase_rest_cross_deps(target):
             _record_component_manifest(target, name, target, before, pkg_version=ver)
             log(f"cross: {name} {ver} installed", color=GREEN)
             continue
+        if name in STALE_HEADER_PATHS:
+            _move_stale_headers(target, name, STALE_HEADER_PATHS[name])
         _cross_generic(target, env, name, ver, url, kind, args)
         if name == "leptonica":
             # leptonica 1.84's CMake install names the file lept_<BUILD_TYPE>.pc

@@ -72,3 +72,50 @@ First real errors from the log:
 [31m[1m[ERROR][0m Command failed (exit 1): meson setup /mnt/smechos_build_tmp/appstream-c-build /mnt/smechos_build_tmp/AppStream-1.0.4/AppStream-1.0.4 --prefix=/usr --buildtype=release --cross-file=/mnt/smechos_build_
 ```
 The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:44 UTC: FAILURE flatpak-fwupd-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+configure: error: GLib not found
+[31m[1m[ERROR][0m Command failed (exit 1): ./configure --host=x86_64-smechos-linux-gnu --prefix=/usr --libdir=/usr/lib --sysconfdir=/etc --localstatedir=/var --disable-static --with-curl --without-soup --without-soup3
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:47 UTC: FAILURE flatpak-fwupd-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+configure: error: Package requirements (e2p) were not met:
+Package 'e2p', required by 'virtual:world', not found
+[31m[1m[ERROR][0m Command failed (exit 1): ./configure --host=x86_64-smechos-linux-gnu --prefix=/usr --libdir=/usr/lib --sysconfdir=/etc --localstatedir=/var --disable-static --with-curl --without-soup --without-soup3
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:51 UTC: FAILURE flatpak-fwupd-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+make[1]: [Makefile:379: libext2fs.dvi] Error 1 (ignored)
+  because gtk-doc >= 1.15 is not found.
+../mnt/smechos_build_tmp/flatpak-1.16.1/meson.build:266:2: ERROR: Problem encountered: python3 "pyparsing" module is required
+[31m[1m[ERROR][0m Command failed (exit 1): meson setup /mnt/smechos_build_tmp/flatpak-build /mnt/smechos_build_tmp/flatpak-1.16.1 --prefix=/usr --buildtype=release --cross-file=/mnt/smechos_build_tmp/meson-cross-smech
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:55 UTC: FAILURE flatpak-fwupd-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+make[1]: [Makefile:379: libext2fs.dvi] Error 1 (ignored)
+  because gtk-doc >= 1.15 is not found.
+../mnt/smechos_build_tmp/flatpak-1.16.1/meson.build:463:2: ERROR: Git command failed: ['/usr/bin/git', 'fetch', '--depth', '1', 'origin', '9ca3b05ec787acfb4b17bed37db5719fa777834f']
+[31m[1m[ERROR][0m Command failed (exit 1): meson setup /mnt/smechos_build_tmp/flatpak-build /mnt/smechos_build_tmp/flatpak-1.16.1 --prefix=/usr --buildtype=release --cross-file=/mnt/smechos_build_tmp/meson-cross-smech
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 14:59 UTC: FAILURE flatpak-fwupd-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+make[1]: [Makefile:379: libext2fs.dvi] Error 1 (ignored)
+  because gtk-doc >= 1.15 is not found.
+../mnt/smechos_build_tmp/flatpak-1.16.1/meson.build:302:6: ERROR: Problem encountered: system_bubblewrap must be version >= 0.10.0 (found: 0.9.0)
+[31m[1m[ERROR][0m Command failed (exit 1): meson setup /mnt/smechos_build_tmp/flatpak-build /mnt/smechos_build_tmp/flatpak-1.16.1 --prefix=/usr --buildtype=release --cross-file=/mnt/smechos_build_tmp/meson-cross-smech
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
