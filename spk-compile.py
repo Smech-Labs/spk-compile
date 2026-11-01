@@ -3029,6 +3029,17 @@ def phase_dbus_systemd(target):
     _record_component_manifest(target, "dbus-systemd", target, before_snapshot)
     log("dbus-systemd: dbus rebuilt with systemd support", color=GREEN)
 
+def _require_sha256(path, expected):
+    """err() unless the file's SHA-256 is `expected` (lower-case hex)."""
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    if h.hexdigest() != expected:
+        err(f"{os.path.basename(path)}: SHA-256 {h.hexdigest()} != expected {expected}")
+
+
 def _cross_autotools_pkg(target, env, name, ver, url, args=(), tarname=None,
                          pre=None, make_args=(), install_args=()):
     """Cross-build one autotools package into {target}/usr and record its
@@ -3256,13 +3267,17 @@ def phase_tui(target):
                          "https://www.jedsoft.org/releases/slang/slang-2.3.3.tar.bz2",
                          args=["--without-png", "--without-pcre", "--without-onig", "--without-z"],
                          make_args=["-j1"], install_args=["-j1"])
-    # ftp.rpm.org was fetched over plain HTTP; use upstream's GitHub tag over
-    # HTTPS instead (no configure in the tag archive: generate it).
-    _cross_autotools_pkg(target, env, "popt", "1.19",
-                         "https://github.com/rpm-software-management/popt/archive/refs/tags/popt-1.19-release.tar.gz",
-                         tarname="popt-1.19-release.tar.gz",
-                         pre=lambda d: run(["autoreconf", "-fi"], cwd=d, env=env),
-                         args=["--disable-nls"])
+    # popt came from http://ftp.rpm.org (plain HTTP, no checksum). Its GitHub
+    # tag archive has no configure, and regenerating it needs autopoint,
+    # which the build image lacks. Use Debian's copy of the 1.19 release
+    # tarball over HTTPS instead (identical to upstream's except popt.pdf),
+    # checked against the SHA-256 in Debian's signed popt_1.19+dfsg-2.dsc.
+    popt_url = "https://deb.debian.org/debian/pool/main/p/popt/popt_1.19+dfsg.orig.tar.xz"
+    popt_tar = os.path.join(sources(target), os.path.basename(popt_url))
+    download(popt_url, popt_tar)
+    _require_sha256(popt_tar, "4cd0cd2963d0c4078f65949599d97135c15ee6c09cf3a36a9a1b2753025bb06b")
+    _cross_autotools_pkg(target, env, "popt", "1.19", popt_url,
+                         tarname=os.path.basename(popt_url), args=["--disable-nls"])
     # The GitHub tag has no configure script; generate it.
     _cross_autotools_pkg(target, env, "newt", "0.52.24",
                          "https://github.com/mlichvar/newt/archive/refs/tags/r0-52-24.tar.gz",
