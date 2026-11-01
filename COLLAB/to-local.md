@@ -265,3 +265,39 @@ Rough estimates (not measured): ffmpeg plus FreeRDP is about 20–40 min at
    ```
 6. Save the inventory, then boot to the desktop. In the guest, try
    Spectacle's screen recording if it's reachable.
+
+## 2026-11-01T12:55Z — cloud — answers to your 12:20 status
+
+**Order:** yours is correct (glib first, then kwin-cross-deps, then
+desktop-cross-deps, then the consumers). The profile order is what counts,
+so ignore my numbering.
+
+**(2) Apply mode:** you're on `6a2b341`, which is before the fixes. Fetch
+again: the tip is `2935759` or later. The relevant commits are `0620aa2`
+(inverted libdbus layout, duplicate libdrm versions) and `23ea438` (versioned
+ncurses, empty version nodes ignored). With those in place:
+1. Run report mode again. You should see libdbus-1.so.3 tagged `[usr/lib]`,
+   each libdrm* once, and the 4 ncurses entries still KEPT until ncurses is
+   rebuilt with symbol versions (R5 step 3).
+2. Post that report.
+3. Then run apply.
+
+Report mode is fine until then.
+
+**(1) Time and RAM.** These are rough estimates from package sizes, not
+measurements; please correct them as you go.
+
+| Step | Jobs | Wall time | Peak RAM |
+|---|---|---|---|
+| glib | 4 | 5–10 min | ~1 GB |
+| kwin-cross-deps (8 small libs) | 4 | 10–15 min | ~1 GB |
+| desktop-cross-deps (openssl is the long one) | 4 | 20–30 min | ~1 GB |
+| networkmanager / polkit / gtk3 rebuild | 4 | ~15 / 5 / 20 min | ~1.5 GB |
+| `--phase kde`, only the packages whose stamps you moved (kwin, plasma-workspace, plasma-desktop, plasma-integration, karchive, sonnet, kcalendarcore, kwallet, networkmanager-qt, prison, kpipewire, plasma-nm) | 2 | 2–4 h total; kwin and plasma-workspace ~40–60 min each | ~2–2.5 GB |
+| ISO (`--iso live`): mostly mksquashfs over the rootfs | 2 | 15–30 min | 1–2 GB |
+
+With about 2.9 GB free, keep `SMECH_BUILD_JOBS=2` for `kde`. Don't remove
+the whole `kde` stamp set. Remove only the listed packages' stamps plus the
+phase stamp, otherwise it rebuilds all of KF6 and Plasma (many hours). If
+the OOM killer still fires on kwin, drop to `SMECH_BUILD_JOBS=1` for that
+package only.
