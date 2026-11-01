@@ -50,6 +50,7 @@ The brief's summary predates a lot of work already on `main`:
 | 1 | `_replace_shadowed_container_libs()` + phase `replace-shadowed-libs` + ISO-time call | yes (9079e6b) | n/a | no | `tests/test_replace_shadowed_libs.py`: 5 tests on synthetic ELFs, with `ldconfig -r` resolution checked before and after. Real build root: pending (R1) |
 | 2 | Phase `kwin-cross-deps` (lcms2 2.16, libxcvt 0.1.2, libXi 1.8.2, libXtst 1.2.5, libxkbfile 1.1.3, libepoxy 1.5.10). `phase_kde`'s six container-copy blocks replaced by `_require_cross_pkgconfig()` | yes (b7ad8d4) | **no** (native smoke build only, see right) | no | Options checked against the upstream tarballs. **Native** host-gcc smoke build of all six with the phase's exact flags in `smechdeploy:unstable-0e9cae3`: all rc=0, `.pc` names and libdirs as expected. `tests/test_require_cross_pkgconfig.py`: 4 tests. Cross build: pending (R2) |
 | 3 | Phase `glib` (2.80.5, after `dbus-systemd`). `_meson_cross_file()` pins the build machine's glib tools in `[binaries]`. libgudev 238 + libwacom 2.13.0 added to `kwin-cross-deps`; `phase_kde`'s wacom/gudev copy blocks replaced by the check | yes (32e210d) | **no** | no | Options checked against the tarballs. **Fake-cross** build in `smechdeploy:unstable-0e9cae3`: meson in cross mode with the generated cross file, but host gcc standing in for the cross compiler. glib rc=0, then libgudev and libwacom against it rc=0. Real cross build and consumer rebuilds: pending (R3) |
+| 4 | Phase `desktop-cross-deps` (openssl 3.0.16, bzip2 1.0.8, hunspell 1.7.2, libical 3.0.18, libsecret 0.21.4, libva 2.22.0, zxing-cpp 2.2.1). `phase_kde`'s copy loop trimmed to ffmpeg/freerdp/opencv/mm-glib; the `kde-libnm-pc` block (apt-get of libnm-dev mid-build, and overwrote the cross-built libnm.pc) removed | yes | **no** | no | **Fake-cross** build of all seven in the image: rc=0, `.pc` names and libdirs as the check expects, libbz2 SONAME matches Debian. Real cross build: pending (R4) |
 
 ## Phases still to verify on a real build
 
@@ -62,9 +63,13 @@ Needs a real build root and toolchain (the local agent):
   before and after, then boot.
 - R3: `--phase glib`, then the glib consumers (NetworkManager, polkit, gtk3, KDE)
   rebuilt against it, `cross-inventory.py` before and after, then boot.
-- Still container-copied in `phase_kde`, to convert next: ffmpeg, freerdp, opencv, ZXing, libical, hunspell, libsecret, libnm/mm-glib,
-  pipewire, libarchive, openssl/bz2 (the runtime-copy loop at the top of
-  `phase_kde`).
+- R4: `--phase desktop-cross-deps`, then KDE rebuilt against it.
+- **Decision needed:** ffmpeg, freerdp/winpr, opencv and libmm-glib are still
+  container copies. They serve optional features (kpipewire recording, krdp,
+  spectacle, ModemManager-qt). Either cross-build them (ffmpeg and opencv are
+  large) or build KDE without those features.
+- Also still container-copied in `phase_kde` (later blocks): pipewire, libarchive,
+  and the many header/.pc-only copies (e.g. canberra, qrencode/dmtx, gcrypt).
 
 ## Open items carried over from the brief (not addressed here)
 

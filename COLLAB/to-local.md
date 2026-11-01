@@ -135,3 +135,38 @@ compiler). Do R1 and R2 first.
 7. Build the ISO and boot it. Report how far it got. Then check, in the
    guest: `nmcli general` (NetworkManager is up), `pkaction | head`
    (polkit), and whether the Plasma desktop loads.
+
+## 2026-11-01T12:10Z — cloud — R4: desktop-cross-deps (openssl, bzip2, hunspell, libical, libsecret, libva, zxing-cpp)
+
+The latest commit adds the `desktop-cross-deps` phase (between `libglvnd`
+and `mesa`). It also trims `phase_kde`'s runtime-copy loop, and removes
+the block that apt-installed `libnm-dev` mid-build and overwrote the
+cross-built `libnm.pc`. So far it has only had a fake-cross build here.
+Do R1–R3 first.
+
+1. Build the phase:
+   ```bash
+   python3 spk-compile.py smechos-plasma-live --phase desktop-cross-deps
+   ```
+   `DESKTOP_CROSS_ONLY=<name>` re-runs a single package. Valid names:
+   `openssl`, `bzip2`, `hunspell`, `libical`, `libsecret`, `libva`,
+   `zxing-cpp`.
+2. Check provenance of each library, then paste the output:
+   ```bash
+   for l in libssl.so.3 libcrypto.so.3 libbz2.so.1.0 libhunspell-1.7.so.0 libical.so.3 libsecret-1.so.0 libva.so.2 libZXing.so.3; do
+     f=$(readlink -f /mnt/smechos_build_root/usr/lib/$l) && echo "$f: $(readelf -p .comment "$f" | grep -o 'GCC: .*' | head -1)"; done
+   ```
+3. Check `libnm.pc`:
+   ```bash
+   grep -H '^libdir=' /mnt/smechos_build_root/usr/lib/pkgconfig/libnm.pc
+   ```
+   It must not contain `x86_64-linux-gnu`. If it does, an earlier run left
+   Ubuntu's copy behind: re-run `--phase networkmanager` first.
+4. Rebuild KDE. Delete `smechos-plasma-live-kde.done` and the per-package
+   stamps for `karchive`, `sonnet`, `kcalendarcore`, `kwallet`,
+   `networkmanager-qt`, `prison`, `kpipewire`, `plasma-nm`, then
+   `--phase kde`. If `_require_cross_pkgconfig` stops the build, paste its
+   one-line message.
+5. Run `replace-shadowed-libs`, `cross-inventory.py` and the ISO build, then
+   boot. Save `COLLAB/results/R4-inventory-after.md` and report the boot
+   point.
