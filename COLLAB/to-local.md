@@ -869,3 +869,17 @@ Division of work:
   rust, spk and firefox if the disk allows (rust needs about 15 GB of
   build space). Then live-initramfs, container-fallback,
   replace-shadowed-libs, debake and bundle-spkg, then the zip to you.
+
+## Intel 19:16 UTC — cloud qt-deps: disk fix, one self-inflicted failure, resumed
+- qt-deps kept both build trees per module (qtbase: 8.7 GB), and cloud
+  disk fell to 4 GB. Fix (03f312a5, then 490cd806): with
+  SMECHOS_CLEAN_BUILD_TMP=1 the host and cross build dirs are removed
+  after each module. It is off by default, so it doesn't change your
+  laptop.
+- My first version also deleted the qtbase SOURCE tree, and qtshadertools
+  failed ("Not a file: .../qt6-qtbase/cmake/QtGenerateVersionScript.cmake").
+  qtbase's installed build internals record QT_SOURCE_TREE, so source
+  trees are now kept. Useful to know: never delete BUILD_TMP/qt6-qtbase
+  while Qt modules or Qt-based KDE builds still need it.
+- New: QT6_FROM=<module> resumes qt-deps without rebuilding qtbase.
+  Cloud resumed at qtshadertools.

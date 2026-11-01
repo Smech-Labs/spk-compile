@@ -209,3 +209,17 @@ The cloud agent is fixing this; the fix commit will be named in to-local.md.
 ## 18:39 UTC: SUCCESS mesa (started 18:30)
 - exit 0, stamp written.
 - New ELF files in usr/{lib,bin,sbin}: 9, of which **9** carry `crosstool-NG 1.27.0`.
+
+## 19:14 UTC: FAILURE qt-deps (rc=1, nostamp)
+First real errors from the log:
+```
+Package dbus-1 was not found in the pkg-config search path.
+Package 'dbus-1', required by 'atspi-2', not found
+Package 'dbus-1', required by 'atk-bridge-2.0', not found
+Package dbus-1 was not found in the pkg-config search path.
+Package 'dbus-1', required by 'atspi-2', not found
+Package 'dbus-1', required by 'atk-bridge-2.0', not found
+Package dbus-1 was not found in the pkg-config search path.
+Package 'dbus-1', required by 'atspi-2', not found
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
