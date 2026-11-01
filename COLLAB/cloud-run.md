@@ -7,3 +7,29 @@ the cloud agent adds analysis and fixes in to-local.md.
 ## Results up to 14:10 UTC (before the watcher started)
 - **Passed**, output checked for the crosstool-NG stamp: userland-glibc etc cmake-bootstrap cross-deps systemd dbus-systemd glib netlibs gnutls iwd tui networkmanager polkit alsa xsm image-cross-deps wayland wayland-protocols libglvnd gtk3 libinput desktop-cross-deps 
 - **Failures so far and their fixes** (on the branch): cross-deps (xorgproto 405: x.org plain-HTTP redirect → `6275f07`/`445b185a`); netlibs (libndp plain HTTP → `b02a9489`); gnutls (no GMP → `11c273d0`); tui (slang png.h → `407c9829`; popt autopoint → `b4629093`); image-cross-deps (libtiff libm, cmake root → `491925f0`); gtk3 (libepoxy, wayland order → `d4080ada`; libXi → `855da00a`; libdbus rpath-link → `77c6de03`).
+
+## 14:11 UTC: SUCCESS media-cross-deps (started 14:05)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 27, of which **27** carry `crosstool-NG 1.27.0`.
+
+## 14:15 UTC: SUCCESS icu (started 14:11)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 22, of which **21** carry `crosstool-NG 1.27.0`.
+
+## 14:15 UTC: SUCCESS kwin-cross-deps (started 14:15)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 18, of which **18** carry `crosstool-NG 1.27.0`.
+
+## 14:19 UTC: FAILURE extra-cross-deps (rc=1, nostamp)
+First real errors from the log:
+```
+Package xorg-macros was not found in the pkg-config search path.
+Package 'xorg-macros', required by 'virtual:world', not found
+[0m[1m[spk-compile][0m $ /usr/local/bin/cmake /mnt/smechos_build_tmp/libarchive-3.7.7 -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DCMAKE_SKIP_BUILD_RPATH=FALSE -DCMAKE_BUILD_WITH_INSTALL_RPATH=FAL
+-- Looking for 3 include files sys/types.h, ..., attr/xattr.h - not found
+-- Looking for 4 include files sys/types.h, ..., copyfile.h - not found
+-- Looking for 4 include files sys/types.h, ..., direct.h - not found
+-- Looking for 6 include files sys/types.h, ..., ext2fs/ext2_fs.h - not found
+-- Looking for 10 include files sys/types.h, ..., io.h - not found
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.

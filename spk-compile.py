@@ -2544,6 +2544,11 @@ def _cross_deps_env(target):
     # container-vs-target ambiguity in this phase's restricted lookup set.
     e["PKG_CONFIG_SYSROOT_DIR"] = target
     e["CFLAGS"]   = f"-I{prefix}/include"
+    # CXXFLAGS too (CMake ignores CPPFLAGS): OpenCV drops include dirs ending
+    # in /usr/include as "system", so its C++ sources only saw the target's
+    # zlib.h through this flag -- a fresh root failed without it, while the
+    # fake-cross test passed only because the host gcc found /usr/include.
+    e["CXXFLAGS"] = f"-I{prefix}/include"
     e["CPPFLAGS"] = f"-I{prefix}/include"
     # rpath-link the multiarch dir too: cross-deps installs libdbus-1 there
     # (see its build_meson("dbus") comment), and without it the linker can't
