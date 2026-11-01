@@ -5492,9 +5492,6 @@ KWIN_CROSS_DEPS = [
     ("libxcvt", "0.1.2",
      "https://www.x.org/releases/individual/lib/libxcvt-0.1.2.tar.xz",
      "meson", []),
-    ("libXi", "1.8.2",
-     "https://www.x.org/releases/individual/lib/libXi-1.8.2.tar.xz",
-     "autotools", ["--disable-docs", "--disable-specs"]),
     ("libXtst", "1.2.5",
      "https://www.x.org/releases/individual/lib/libXtst-1.2.5.tar.xz",
      "autotools", ["--disable-specs"]),
@@ -5529,7 +5526,7 @@ def phase_kwin_cross_deps(target):
 
     KWIN_CROSS_ONLY=lcms2,libXi limits a run to the named packages.
     """
-    log_phase("kwin-cross-deps", "Cross-build lcms2, libxcvt, libXi, libXtst, libxkbfile, libgudev, libwacom")
+    log_phase("kwin-cross-deps", "Cross-build lcms2, libxcvt, libXtst, libxkbfile, libgudev, libwacom")
     env = _cross_deps_env(target)
     prefix = f"{target}/usr"
     only = {n for n in os.environ.get("KWIN_CROSS_ONLY", "").split(",") if n}
@@ -11535,7 +11532,11 @@ def phase_gtk3(target):
 
     # --- Xorg client libraries GTK3's X11 backend needs and the image lacks. ---
     _only = {n for n in os.environ.get("GTK3_ONLY", "").split(",") if n}
-    for name, ver in (("libXcomposite", "0.4.6"), ("libXdamage", "1.1.6"), ("libXcursor", "1.2.3")):
+    # libXi too: gtk3's X11 backend requires it (a fresh root failed at
+    # "Dependency xi not found"); it used to come only from kwin-cross-deps,
+    # which runs much later.
+    for name, ver in (("libXcomposite", "0.4.6"), ("libXdamage", "1.1.6"), ("libXcursor", "1.2.3"),
+                      ("libXi", "1.8.2")):
         if _only and "xlibs" not in _only:
             break
         tar = os.path.join(src, f"{name}-{ver}.tar.xz")
@@ -11544,7 +11545,7 @@ def phase_gtk3(target):
         shutil.rmtree(sdir, ignore_errors=True)
         extract(tar, sdir)
         run(["./configure", f"--host={CROSS_TRIPLET}", "--prefix=/usr", "--libdir=/usr/lib",
-             "--disable-static", "--disable-docs"], cwd=sdir, env=env)
+             "--disable-static", "--disable-docs", "--disable-specs"], cwd=sdir, env=env)
         run(["make", f"-j{os.cpu_count() or 4}"], cwd=sdir, env=env)
         run(["make", "install", f"DESTDIR={target}"], cwd=sdir, env=env)
         log(f"gtk3: {name} {ver} installed", color=GREEN)
@@ -12749,7 +12750,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("mesa",            phase_mesa,                      "Compile Mesa stack"),
     ("qt-deps",         phase_qt_deps,                   "Compile Qt6 modules"),
     # libeis skipped: gitlab releases require auth; not in kwin's REQUIRED list (EIS feature optional)
-    ("kwin-cross-deps",    phase_kwin_cross_deps,        "Cross-build lcms2, libxcvt, libXi, libXtst, libxkbfile, libgudev, libwacom"),
+    ("kwin-cross-deps",    phase_kwin_cross_deps,        "Cross-build lcms2, libxcvt, libXtst, libxkbfile, libgudev, libwacom"),
     ("extra-cross-deps",   phase_extra_cross_deps,       "Cross-build libxslt, XScrnSaver, qrencode, lmdb, libarchive, ModemManager, pipewire, opencv"),
     ("rest-cross-deps",    phase_rest_cross_deps,        "Cross-build gcrypt, canberra, pulse, pcap, sensors, tesseract, plymouth, dmtx, yaml, stemmer, sqlite, curl"),
     ("flatpak-fwupd-cross-deps", phase_flatpak_fwupd_cross_deps, "Cross-build ostree, flatpak, fwupd (+ xz, fuse3, json-glib, gpgme, libxmlb, AppStream, libusb, libjcat)"),
