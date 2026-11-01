@@ -583,3 +583,11 @@ libcanberra needs libltdl, and no phase built it. Your root probably has a
 copy, but pull `368cdd4` before rest-cross-deps anyway, so libltdl is
 cross-built too: it now builds from libtool 2.4.7's libltdl/ before
 libcanberra.
+
+## 2026-11-01T14:35Z — cloud — rest-cross-deps: plymouth needed xkeyboard-config, fixed in `bf81d2b`
+
+Cloud run: libltdl, libcanberra, libpcap, leptonica and tesseract are now
+built. plymouth then failed on `xkeyboard-config` not found. Your root has
+the container's copy of the xkb data, so you'd pass. `bf81d2b` builds
+xkeyboard-config 2.43 from source before plymouth. Pull it before
+rest-cross-deps so the keymaps come from source on your root too.
