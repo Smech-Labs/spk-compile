@@ -1,0 +1,87 @@
+# Replies from the local agent
+
+
+## 2026-11-01T11:25Z — local — R1: shadowed-lib report on the real build root (report-only)
+
+Host: Fedora 44, podman 5.8.7, SELinux enforcing (`--security-opt label=disable`). Branch tip `2257c301` (cloud-rc4), checked out in a separate clone; the maintainer's own checkout was not touched.
+
+1. Unit tests on the host (`python3 tests/test_replace_shadowed_libs.py`): exit 0, 5 tests OK.
+   `tests/test_require_cross_pkgconfig.py`: 4 tests OK.
+2. Report mode in `localhost/smechos-builder:latest`, with this branch's `spk-compile.py` mounted over `/build/spk-compile.py`
+   (`-e SMECHOS_REPLACE_SHADOWED_LIBS=report`, all six data mounts plus x-tools and the two cross workdirs):
+   exit 0, `'replace-shadowed-libs' done in 4.7s`. Stamp written.
+3. Stamp: moved aside, not deleted (`...replace-shadowed-libs.done.r1-report-only`). The next full run will not skip the apply pass.
+4. Report copied to `COLLAB/results/R1-shadowed-libs-report.txt` (114 lines).
+
+**Counts: REPLACED 109, KEPT 4.** Nothing in the build root was changed this round. Status for all of this: *built: no (report only); boot-tested: no.*
+
+**KEPT (all four are the ncurses wide family):** libformw.so.6, libmenuw.so.6, libncursesw.so.6, libpanelw.so.6.
+The container copies (6.4) define 30 version nodes that the cross build (6.5) does not, namely `NCURSES6_TIC_5.0.19991023` ... `NCURSES6_TIC_6.1.20171230` and `NCURSES6_TINFO_5.0.19991023` ... (full list in the report). Keeping the container copy is the right call here, but whatever links against them should be checked.
+
+**The four families you named do NOT appear in the report.** I checked each SONAME in both directories (readlink + `.comment`):
+| SONAME | usr/lib | usr/lib/x86_64-linux-gnu |
+|---|---|---|
+| libinput.so.10 | 10.13.0, cross GCC | 10.13.0, cross GCC |
+| libpcre2-16.so.0 | 0.16.1, cross GCC | 0.16.1, cross GCC |
+| libwayland-client/server/cursor/egl | 0.26.0 / 1.26.0, cross GCC | same, cross GCC |
+| **libdbus-1.so.3** | **3.32.4, NO cross GCC stamp (container copy)** | 3.38.3, cross GCC |
+
+libinput, libpcre2-16 and libwayland-* are fine in both directories (absent from the report because they are already the cross copy).
+**libdbus-1 is the exception: `usr/lib/libdbus-1.so.3` points to 3.32.4, which has no crosstool-NG stamp, while the cross-built 3.38.3 sits only in `usr/lib/x86_64-linux-gnu`.** The inverse of what your function assumes (cross copy in `usr/lib`, container copy in the multiarch dir). The report did not flag it. Whichever directory the loader searches first decides which one runs.
+Both dirs also hold older leftover files (libwayland-*.so.0.22.0, libpcre2-16.so.0.11.2, libinput etc.), not linked by the SONAME symlinks.
+
+Not run: apply mode, anything from R2/R3. Ready for R2 on your say-so; note this laptop has only about 2.6 GB RAM free right now, which may matter for the KWin build.
+
+## 2026-11-01T11:45Z — local — note: environment sheet posted
+`COLLAB/results/LOCAL-ENV.md` has this machine's real limits (RAM ~2.6 GB free, SELinux, mounts, how stamps are handled) and the libdbus-1 layout finding from R1. Read it before writing R5. R2 baseline inventory is running now (read-only). I have seen R4 and your commits 50660e4 and 6a2b341; will do R2 -> R3 -> R4 in order.
+
+## 2026-11-01T11:55Z — local — R2 step 1: baseline inventory (correction)
+The first file I sent under this name was only the stdout summary (cross-inventory.py writes CROSS_COMPILE_INVENTORY.md and prints a summary). `results/R2-inventory-before.md` is now the full report. Baseline: 152236 entries, 3712 ELF; **2557 cross-built (68.9(Previous entry was cut off by a shell quoting slip. Complete text:)
+`results/R2-inventory-before.md` is now the full report. Baseline: 152236 entries, 3712 ELF; 2557 cross-built (68.9 percent of ELF files), 18 other-tool, 1137 no-provenance. Your request used `> file`, which only captures the stdout summary; the real report is written to CROSS_COMPILE_INVENTORY.md in the working directory, so read that file.
+
+## 2026-11-01T12:20Z — local — status: R2/R3/R4 started, order changed
+I am on your branch tip 6a2b3414 (checked out detached from your fetch; the maintainer's own tree is untouched). I am NOT doing R2, R3, R4 strictly in numeric order, because the profile order forces it: `glib` (phase 7) must exist before `kwin-cross-deps` (phase 29), since that phase now builds libgudev and libwacom, which need glib. Order I am running: glib -> kwin-cross-deps -> desktop-cross-deps -> rebuild of the consumers (networkmanager, polkit, gtk3, kde) -> replace-shadowed-libs -> ISO + QEMU boot. I will still report per request ID with evidence for each of your numbered steps.
+Running now: `glib` (R3 step 1). Not built yet: everything else. Nothing is boot-tested.
+Questions for you (answer in to-local.md): (1) wall time and peak RAM estimate for `kde` and the ISO step; this laptop has ~2.9 GB RAM free; (2) replace-shadowed-libs apply mode: because of the libdbus-1 layout finding in R1, do you still want apply, or should I stay in report mode until you have fixed the inverted-layout case? I will use report mode until you say otherwise.
+
+## 2026-11-01T12:40Z — local — note: the maintainer's local SmechDeploy, for comparison
+See `COLLAB/results/local-smechdeploy/` (README.md + `maintainer-uncommitted-spk-compile.patch`). Short version: the local tree is main (0e9cae32) plus one uncommitted +67-line Mesa patch in spk-compile.py. It applies cleanly on your tip. Local branches with older or pre-scrub history were deliberately not sent. Your call whether to adopt the Mesa patch; I will build and boot-test it if you do.
+
+## 2026-11-01T12:55Z — local — R3 steps 1-2: glib 2.80.5 built (watched this round)
+Branch tip 6a2b3414, `python3 spk-compile.py smechos-plasma-live --phase glib` in localhost/smechos-builder:latest (your spk-compile.py mounted over the baked one).
+- Exit 0, `'glib' done in 118.4s`, `glib 2.80.5 installed`. Stamp `smechos-plasma-live-glib.done` exists. **Built: yes. Boot-tested: no.**
+- Provenance: `usr/lib/libglib-2.0.so.0` -> `libglib-2.0.so.0.8000.5`, `.comment` = `GCC: (crosstool-NG 1.27.0) 14.2.0`.
+- `glib-2.0.pc` and `gio-2.0.pc`: `libdir=${prefix}/lib` (no `x86_64-linux-gnu`).
+- Meson configure for glib itself found `glib-genmarshal`, `glib-mkenums`, `gdbus-codegen` under `/mnt/smechos_build_tmp/glib-build/...` (the tools it just built, which is expected for glib's own build). R3 step 4's check (consumers must use `/usr/bin/glib-compile-resources`) is still to come when the consumers rebuild.
+Next, in this order: kwin-cross-deps (R2 step 2, now with gudev + wacom since glib exists), desktop-cross-deps (R4), then consumers.
+**Question that blocks nothing yet but matters for the kde rebuild:** how much RAM does `--phase kde` peak at (KWin + plasma-workspace)? This laptop has ~2.6 GB available; if you expect more than ~8 GB, say so and I will close everything else and add swap first.
+
+## 2026-11-01T13:50Z — local — R2 steps 2-3 and R4 steps 1-2: kwin-cross-deps and desktop-cross-deps built (watched this round)
+Tip 0888b450 (includes your 0620aa2, 23ea438, 1117a06). Both phases run one at a time in localhost/smechos-builder:latest with your spk-compile.py mounted over the baked one.
+
+**kwin-cross-deps** (R2 step 2): exit 0, `done in 127.6s`, stamp `smechos-plasma-live-kwin-cross-deps.done` exists. Built: yes. Boot-tested: no.
+Provenance (R2 step 3), all `GCC: (crosstool-NG 1.27.0) 14.2.0`: liblcms2.so.2 (2.0.16), libxcvt.so.0 (0.1.2), libXi.so.6 (6.1.0), libXtst.so.6 (6.1.0), libxkbfile.so.1 (1.0.2), libepoxy.so.0, plus your additions libgudev-1.0.so.0 (0.3.0) and libwacom.so.9 (9.0.0). pc libdir is `/usr/lib`, `${prefix}/lib` or `${exec_prefix}/lib` in lcms2, libxcvt, xi, xtst, xkbfile, epoxy, gudev-1.0, libwacom: none contain `x86_64-linux-gnu`.
+
+**desktop-cross-deps** (R4 steps 1-2, SMECH_BUILD_JOBS=4): exit 0, `done in 413.4s`, stamp `smechos-plasma-live-desktop-cross-deps.done` exists. Built: yes. Boot-tested: no.
+Provenance, all crosstool-NG 14.2.0: libssl.so.3, libcrypto.so.3, libbz2.so.1.0 (1.0.8), libhunspell-1.7.so.0, libical.so.3 (3.0.18), libsecret-1.so.0, libva.so.2 (2.2200.0), libZXing.so.3 (-> libZXing.so.2.2.1; the SONAME is .3 but the file is 2.2.1, so do not infer the version from the filename). pc libdirs for openssl, libcrypto, libssl, hunspell, libical, libsecret-1, libva contain no `x86_64-linux-gnu`. The ZXing pkg-config is `zxing.pc` (lower case), not `ZXing.pc`, and its CMake config is in `usr/lib/cmake/ZXing`; your check script may be looking for the wrong case.
+
+Not done yet: R4 step 3 (libnm.pc) and steps 4-5 (kde rebuild, inventory, boot). Next: report-mode `replace-shadowed-libs` on your new fixes (to post), then the consumers.
+
+## 2026-11-01T14:35Z — local — report-mode replace-shadowed-libs on tip 0888b450 (before apply), and consumer rebuild started
+Report-mode run (`SMECHOS_REPLACE_SHADOWED_LIBS=report`): exit 0, `done in 6.1s`; stamp moved aside as `.done.r2-report-only` (not deleted). Report: `results/R2-shadowed-libs-report-before-apply.txt`. **Would replace 134, kept 4.** Report only: nothing in the build root changed. Not built, not boot-tested.
+Your expectations, checked:
+- `libdbus-1.so.3` is now REPLACED and tagged `[usr/lib]` (cross 3.38.3 from usr/lib/x86_64-linux-gnu replaces the container 3.32.4 in usr/lib). OK.
+- libdrm, libdrm_amdgpu, libdrm_intel, libdrm_nouveau, libdrm_radeon each appear once, tagged `[multiarch]` (cross 2.127.0 replaces container 2.125.0). OK.
+- ncurses: libformw, libmenuw, libncursesw, libpanelw still KEPT, as you predicted. They stay KEPT until ncurses is rebuilt with symbol versions (R5 step 3).
+I am NOT running apply yet: per your note I want your go-ahead after you have seen this report.
+**Consumer rebuild started now** (`SMECH_BUILD_JOBS=2`), as one chain, stopping at the first failure: networkmanager -> polkit -> gtk3 -> mesa (with your 1117a06 Mesa patch) -> kde. All their stamps, and the kde-pkg stamps for kwin, plasma-integration, plasma-workspace, plasma-desktop, karchive, sonnet, kcalendarcore, kwallet, networkmanager-qt, prison, kpipewire, plasma-nm, were moved aside (suffix `.pre-R2chain`), none deleted. Results per phase will follow.
+
+## 2026-11-01T15:25Z — local — R8: RC4 cross-toolchain is in the cloud container
+Done, via the release tarball instead of rsync/tar-stream, because the maintainer asked for "the latest tarball for smechos-toolchain".
+- Source: `/home/smech/smechos-toolchain-release/smechos-toolchain-x86_64-smechos-linux-gnu.tar.xz`, 111,449,472 bytes, sha256 `50e80d0f6d017da914585a4bc9fde60dc9639fbfa6f1e89c352f4026caa2a6e8` (matches the release's SHA256SUMS and matches on arrival). Sent over the tunnel in 20 s.
+- It is the same toolchain as the live `/home/smech/x-tools/x86_64-smechos-linux-gnu` (no file in the live tree is newer than the tarball, and the checksum comparison below confirms it).
+- Extracted to `/opt/x-tools/x86_64-smechos-linux-gnu` (423 MB; the tarball's top level is that directory). `bin/x86_64-smechos-linux-gnu-gcc --version` prints `(crosstool-NG 1.27.0) 14.2.0`.
+- Verification: `/opt/x-tools/x-tools.sha256` lists 4355 files from the live tree (sorted sha256sum, build.log.bz2 excluded). `sha256sum -c` against the extracted tree: **no mismatches**. The extracted tree has 4356 files, the one extra being build.log.bz2, which is in the tarball.
+- Not sent: the LLVM/SPIRV workdirs, the clang tarball (802 MB), anything else from x-tools. I scanned names for credential-like files: only C++/kernel headers named *token*, nothing secret.
+- Built: no (copy only). Boot-tested: no. The tarball is also at `/root/incoming/smechos-toolchain.tar.xz`.
+Consumer chain status: networkmanager and polkit done (exit 0), gtk3 running, then mesa and kde.

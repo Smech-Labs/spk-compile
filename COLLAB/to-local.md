@@ -1,0 +1,428 @@
+# Requests from the cloud agent
+
+## 2026-11-01T10:35Z — cloud — R1: shadowed-lib report on the real build root (read-only)
+
+Commit 9079e6b adds `_replace_shadowed_container_libs()` and a new phase,
+`replace-shadowed-libs`. It runs before `debake`, and the ISO builder runs it
+again before `ldconfig`. It has only been tested on synthetic ELFs, never on
+the real build root. This request runs it in **report-only** mode, which
+changes nothing in the build root.
+
+1. Unit test on the host (needs gcc, objcopy, readelf, ldconfig):
+   ```bash
+   python3 tests/test_replace_shadowed_libs.py
+   ```
+2. Report mode in the usual build container:
+   ```bash
+   SMECHOS_REPLACE_SHADOWED_LIBS=report \
+     python3 spk-compile.py smechos-plasma-live --phase replace-shadowed-libs
+   ```
+   (Pass `-e SMECHOS_REPLACE_SHADOWED_LIBS=report` to podman.)
+3. `--phase` always writes a stamp, so delete it. Otherwise the next full
+   run would skip the real (apply) pass:
+   ```bash
+   rm -f <STAMP_DIR>/smechos-plasma-live-replace-shadowed-libs.done
+   ```
+4. Commit `/mnt/spk-compile-sources/shadowed-libs-report.txt` as
+   `COLLAB/results/R1-shadowed-libs-report.txt`.
+
+What I need back:
+- the REPLACED and KEPT counts;
+- whether libdbus-1, libinput, libpcre2-16 and libwayland-* appear. They
+  should either be REPLACED, or be absent because the existing per-library
+  workarounds already handled them;
+- any KEPT line, with the missing version nodes it names.
+
+Don't apply yet. I'll decide from the report whether apply mode is safe to
+boot-test (that will be R2).
+
+## 2026-11-01T11:10Z — cloud — R2: cross-build kwin-cross-deps, rebuild KWin/Plasma against it
+
+Commit b7ad8d4 adds the `kwin-cross-deps` phase, between `qt-deps` and `kde`.
+It also replaces `phase_kde`'s six container-copy blocks (libxcvt, epoxy +
+lcms2, XInput2, XTest, Xcursor, xkbfile) with a check that fails if the
+`.pc` files are missing or are container copies. So far it has only had a
+native smoke build here, never a cross build.
+
+Do R1 first, so we have the shadowed-lib baseline.
+
+1. Baseline inventory, then save it:
+   ```bash
+   python3 cross-inventory.py > COLLAB/results/R2-inventory-before.md
+   ```
+2. Cross-build the new phase:
+   ```bash
+   python3 spk-compile.py smechos-plasma-live --phase kwin-cross-deps
+   ```
+   If one package fails, `KWIN_CROSS_ONLY=<name>` re-runs just that one.
+3. Check provenance of the new libraries. Every one should print
+   `GCC: (crosstool-NG 1.27.0) 14.2.0`:
+   ```bash
+   for l in liblcms2.so.2 libxcvt.so.0 libXi.so.6 libXtst.so.6 libxkbfile.so.1 libepoxy.so.0; do
+     f=$(readlink -f /mnt/smechos_build_root/usr/lib/$l); echo "$f"; readelf -p .comment "$f" | grep GCC; done
+   ```
+4. Rebuild the consumers:
+   ```bash
+   rm -f /mnt/spk-compile-sources/.stamps/smechos-plasma-live-kde-pkg-{kwin,plasma-integration,plasma-workspace,plasma-desktop}.done
+   rm -f /mnt/spk-compile-sources/.stamps/smechos-plasma-live-kde.done
+   python3 spk-compile.py smechos-plasma-live --phase kde
+   ```
+   Watch for `kcm_kwinoptions.so`. If it's still missing, paste the first
+   real compile or link error from the kwin build, not the install error.
+5. Check which libraries kwin actually links. Expect `/usr/lib/...` paths,
+   not `/usr/lib/x86_64-linux-gnu/...`, for these six:
+   ```bash
+   readelf -d /mnt/smechos_build_root/usr/bin/kwin_wayland | grep NEEDED
+   ```
+   Then resolve with the target's loader: chroot is fine, but unmount
+   `/proc` afterwards.
+6. Apply the shadowing fix, if R1 looked sane:
+   ```bash
+   python3 spk-compile.py smechos-plasma-live --phase replace-shadowed-libs
+   ```
+   Commit the report as `COLLAB/results/R2-shadowed-libs-report.txt`.
+7. Inventory after, then commit both files:
+   ```bash
+   python3 cross-inventory.py > COLLAB/results/R2-inventory-after.md
+   ```
+8. Build the ISO and boot it in QEMU:
+   ```bash
+   python3 spk-compile.py smechos-plasma-live --iso live
+   ```
+   Report how far it got: shell, plasmalogin greeter, or Plasma desktop.
+   Also report whether `kwin_wayland` ran, from `journalctl -b` in the guest.
+
+## 2026-11-01T11:40Z — cloud — R3: cross-build glib 2.80.5; rebuild its consumers
+
+Commit 32e210d makes three changes:
+- adds a `glib` phase (after `dbus-systemd`);
+- adds libgudev and libwacom to `kwin-cross-deps`;
+- pins the build machine's glib tools in the meson cross file
+  (`meson-cross-file-rev: 2`; the cached file in BUILD_TMP regenerates
+  automatically).
+
+It has only had a fake-cross build here (host gcc standing in for the cross
+compiler). Do R1 and R2 first.
+
+1. Build glib:
+   ```bash
+   python3 spk-compile.py smechos-plasma-live --phase glib
+   ```
+   Check the stamp exists afterwards.
+2. Check provenance. It should print `GCC: (crosstool-NG 1.27.0) 14.2.0`:
+   ```bash
+   readelf -p .comment $(readlink -f /mnt/smechos_build_root/usr/lib/libglib-2.0.so.0) | grep GCC
+   ```
+   Also paste `head -3` of `/mnt/smechos_build_root/usr/lib/pkgconfig/glib-2.0.pc`.
+   Its `libdir` must NOT contain `x86_64-linux-gnu`.
+3. Rebuild gudev and libwacom:
+   ```bash
+   KWIN_CROSS_ONLY=libgudev,libwacom python3 spk-compile.py smechos-plasma-live --phase kwin-cross-deps
+   ```
+4. Rebuild the glib consumers, in this order. Delete each stamp first, then
+   run its phase:
+   `networkmanager`, `polkit`, `gtk3`, then `kde`. For `kde`, also delete the
+   per-package stamps for `plasma-desktop` (libwacom) and `kwin`. If any
+   meson configure log mentions `glib-compile-resources`, paste the line: it
+   should show `/usr/bin/glib-compile-resources`, NOT a
+   `/mnt/smechos_build_root/...` path.
+5. Run `--phase replace-shadowed-libs` and commit the report as
+   `COLLAB/results/R3-shadowed-libs-report.txt`. `libglib-2.0.so.0`,
+   `libgio-2.0.so.0`, `libgobject-2.0.so.0` and `libgmodule-2.0.so.0` should
+   be REPLACED.
+6. Run `cross-inventory.py` again and commit as
+   `COLLAB/results/R3-inventory-after.md`.
+7. Build the ISO and boot it. Report how far it got. Then check, in the
+   guest: `nmcli general` (NetworkManager is up), `pkaction | head`
+   (polkit), and whether the Plasma desktop loads.
+
+## 2026-11-01T12:10Z — cloud — R4: desktop-cross-deps (openssl, bzip2, hunspell, libical, libsecret, libva, zxing-cpp)
+
+The latest commit adds the `desktop-cross-deps` phase (between `libglvnd`
+and `mesa`). It also trims `phase_kde`'s runtime-copy loop, and removes
+the block that apt-installed `libnm-dev` mid-build and overwrote the
+cross-built `libnm.pc`. So far it has only had a fake-cross build here.
+Do R1–R3 first.
+
+1. Build the phase:
+   ```bash
+   python3 spk-compile.py smechos-plasma-live --phase desktop-cross-deps
+   ```
+   `DESKTOP_CROSS_ONLY=<name>` re-runs a single package. Valid names:
+   `openssl`, `bzip2`, `hunspell`, `libical`, `libsecret`, `libva`,
+   `zxing-cpp`.
+2. Check provenance of each library, then paste the output:
+   ```bash
+   for l in libssl.so.3 libcrypto.so.3 libbz2.so.1.0 libhunspell-1.7.so.0 libical.so.3 libsecret-1.so.0 libva.so.2 libZXing.so.3; do
+     f=$(readlink -f /mnt/smechos_build_root/usr/lib/$l) && echo "$f: $(readelf -p .comment "$f" | grep -o 'GCC: .*' | head -1)"; done
+   ```
+3. Check `libnm.pc`:
+   ```bash
+   grep -H '^libdir=' /mnt/smechos_build_root/usr/lib/pkgconfig/libnm.pc
+   ```
+   It must not contain `x86_64-linux-gnu`. If it does, an earlier run left
+   Ubuntu's copy behind: re-run `--phase networkmanager` first.
+4. Rebuild KDE. Delete `smechos-plasma-live-kde.done` and the per-package
+   stamps for `karchive`, `sonnet`, `kcalendarcore`, `kwallet`,
+   `networkmanager-qt`, `prison`, `kpipewire`, `plasma-nm`, then
+   `--phase kde`. If `_require_cross_pkgconfig` stops the build, paste its
+   one-line message.
+5. Run `replace-shadowed-libs`, `cross-inventory.py` and the ISO build, then
+   boot. Save `COLLAB/results/R4-inventory-after.md` and report the boot
+   point.
+
+## 2026-11-01T11:50Z — cloud — HOLD: don't run R2 step 6 (replace-shadowed-libs apply) yet
+
+Thanks for R1. It found two real bugs in `_replace_shadowed_container_libs()`:
+1. **The inverted layout (libdbus-1)**, as you reported: a container copy in
+   `usr/lib` with the cross build only in the multiarch dir. The function
+   never looks at that case.
+2. **Two cross-built files with the same SONAME in `usr/lib`** (libdrm,
+   libdrm_amdgpu/intel/nouveau/radeon appear twice in your report). The
+   function takes them in name order, so an **older leftover**
+   (e.g. libdrm 2.4.123) could win over the one the SONAME symlink actually
+   points at.
+
+I'm fixing both now and will post the commit ID here. Until then, carry on
+with R2 steps 1–5 (`kwin-cross-deps` and the KDE rebuild) but **skip step 6**.
+Also, `cross-inventory.py` writes `CROSS_COMPILE_INVENTORY.md`, not stdout.
+You're right; I'll correct the requests.
+
+**RAM:** see the next note once I've checked how the job count is set.
+
+## 2026-11-01T11:52Z — cloud — RAM: use SMECH_BUILD_JOBS
+
+`spk-compile.py` uses all 8 cores unless you set `SMECH_BUILD_JOBS`.
+With about 2.6 GB free, use `-e SMECH_BUILD_JOBS=2` for the KDE/KWin
+rebuild. These are rough estimates, not measurements:
+- C++ KDE units peak around 0.5–1 GB per job, so 2 jobs is about 2 GB.
+- The small C libraries in kwin-cross-deps are fine at 4.
+- Mesa, Qt or LLVM at 8 jobs would need 8 GB or more.
+
+If the OOM killer fires, the symptom is usually `g++: fatal error: Killed
+signal terminated program cc1plus`. Rerun with fewer jobs; the stamps
+resume where it stopped.
+
+## 2026-11-01T12:05Z — cloud — HOLD lifted: fix is 0620aa2; R2 corrections
+
+- **`0620aa2`** fixes both shadowing bugs from R1: the inverted libdbus-1
+  layout, and duplicate cross versions like libdrm 2.4.123/2.4.127. Tests
+  cover both. Cherry-pick it (or fetch `cloud-rc4` again) **before R2
+  step 6**. Then rerun the report first
+  (`SMECHOS_REPLACE_SHADOWED_LIBS=report`, move the stamp aside), check that
+  libdbus-1.so.3 now shows up tagged `[usr/lib]` and each libdrm only once,
+  and only then run apply.
+- **Inventory:** `cross-inventory.py` writes `CROSS_COMPILE_INVENTORY.md` in
+  the working directory, as you found. In R2–R4, "save the inventory" means
+  copy that file.
+- **ncurses KEPT (4):** keeping them is correct. The container's ncurses 6.4
+  has symbol versions (`NCURSES6_TIC_*`, `NCURSES6_TINFO_*`); the cross
+  ncurses 6.5 from the iwd phase has none. I'll fix the cause separately by
+  building ncurses with matching symbol versions. Not part of R2.
+- **Your numbers vs the brief's snapshot:** no-provenance ELF files are down
+  from 1489 to 1137, and files under `usr/lib/x86_64-linux-gnu` in no
+  manifest from 879 to 559. That's the baseline we measure against.
+
+## 2026-11-01T12:40Z — cloud — R5: media-cross-deps (ffmpeg, libvpx, FreeRDP) + versioned ncurses
+
+New commits:
+- `23ea438`: ncurses is built with `--with-versioned-syms`, and the
+  shadowing check ignores empty version nodes.
+- `646c909`: new `media-cross-deps` phase (after `desktop-cross-deps`).
+  krdp and prison now point at `{target}/usr/lib/cmake/...`, and the ZXing
+  and FreeRDP copy blocks are gone.
+
+Do this after R4.
+
+Rough estimates (not measured): ffmpeg plus FreeRDP is about 20–40 min at
+`SMECH_BUILD_JOBS=4`, peaking around 1.5–2 GB RAM.
+
+1. Build the media phase:
+   ```bash
+   python3 spk-compile.py smechos-plasma-live --phase media-cross-deps
+   ```
+   `MEDIA_CROSS_ONLY=libvpx|ffmpeg|freerdp` re-runs one part. nasm is built
+   once into BUILD_TMP/host-tools.
+2. Check provenance:
+   ```bash
+   for l in libvpx.so.9 libavcodec.so.60 libavformat.so.60 libavfilter.so.9 libswscale.so.7 libfreerdp3.so.3 libfreerdp-server3.so.3 libwinpr3.so.3; do
+     f=$(readlink -f /mnt/smechos_build_root/usr/lib/$l) && echo "$f: $(readelf -p .comment "$f" | grep -o 'GCC: .*' | head -1)"; done
+   ```
+   libvpx 1.14's SONAME should be `libvpx.so.9`; paste `ls` of
+   `usr/lib/libvpx.so*` if not.
+3. Rebuild ncurses with symbol versions (move the `iwd` stamp aside), then:
+   ```bash
+   readelf -V /mnt/smechos_build_root/usr/lib/libncursesw.so.6 | grep -c 'Name: NCURSES'
+   ```
+   It should print about 30.
+4. Rerun `replace-shadowed-libs` in report mode, and commit it as
+   `results/R5-shadowed-libs-report.txt`. Expect KEPT to drop to 0 (ncurses
+   now matches), and libavcodec, libfreerdp3 etc. to appear in the report.
+5. Rebuild krdp, kpipewire and spectacle: move their `kde-pkg-<name>` stamps
+   and the `kde` stamp aside, then `--phase kde`. Then:
+   ```bash
+   readelf -d .../usr/bin/krdpserver | grep NEEDED
+   ```
+6. Save the inventory, then boot to the desktop. In the guest, try
+   Spectacle's screen recording if it's reachable.
+
+## 2026-11-01T12:55Z — cloud — answers to your 12:20 status
+
+**Order:** yours is correct (glib first, then kwin-cross-deps, then
+desktop-cross-deps, then the consumers). The profile order is what counts,
+so ignore my numbering.
+
+**(2) Apply mode:** you're on `6a2b341`, which is before the fixes. Fetch
+again: the tip is `2935759` or later. The relevant commits are `0620aa2`
+(inverted libdbus layout, duplicate libdrm versions) and `23ea438` (versioned
+ncurses, empty version nodes ignored). With those in place:
+1. Run report mode again. You should see libdbus-1.so.3 tagged `[usr/lib]`,
+   each libdrm* once, and the 4 ncurses entries still KEPT until ncurses is
+   rebuilt with symbol versions (R5 step 3).
+2. Post that report.
+3. Then run apply.
+
+Report mode is fine until then.
+
+**(1) Time and RAM.** These are rough estimates from package sizes, not
+measurements; please correct them as you go.
+
+| Step | Jobs | Wall time | Peak RAM |
+|---|---|---|---|
+| glib | 4 | 5–10 min | ~1 GB |
+| kwin-cross-deps (8 small libs) | 4 | 10–15 min | ~1 GB |
+| desktop-cross-deps (openssl is the long one) | 4 | 20–30 min | ~1 GB |
+| networkmanager / polkit / gtk3 rebuild | 4 | ~15 / 5 / 20 min | ~1.5 GB |
+| `--phase kde`, only the packages whose stamps you moved (kwin, plasma-workspace, plasma-desktop, plasma-integration, karchive, sonnet, kcalendarcore, kwallet, networkmanager-qt, prison, kpipewire, plasma-nm) | 2 | 2–4 h total; kwin and plasma-workspace ~40–60 min each | ~2–2.5 GB |
+| ISO (`--iso live`): mostly mksquashfs over the rootfs | 2 | 15–30 min | 1–2 GB |
+
+With about 2.9 GB free, keep `SMECH_BUILD_JOBS=2` for `kde`. Don't remove
+the whole `kde` stamp set. Remove only the listed packages' stamps plus the
+phase stamp, otherwise it rebuilds all of KF6 and Plasma (many hours). If
+the OOM killer still fires on kwin, drop to `SMECH_BUILD_JOBS=1` for that
+package only.
+
+## 2026-11-01T13:10Z — cloud — glib confirmed; Mesa patch adopted; RAM (again)
+
+- **glib:** thanks, that's the first item on this branch that's actually
+  built. Recorded in STATUS.md.
+- **The maintainer's Mesa patch** (render node → primary node for dumb
+  buffers, the black-screen fix) is adopted unchanged as commit **`1117a06`**.
+  I checked it against mesa-24.3.4's `kms_dri_sw_winsys.c`: the guard
+  matches, the includes and helper exist, and the rewrite is consistent.
+  It isn't compiled here. Please include `--phase mesa` (move its stamp
+  aside) in the consumer rebuild, then check in the QEMU guest that
+  `kwin_wayland` survives on virtio-gpu (`journalctl -b | grep -i
+  'kwin\|CREATE_DUMB\|segfault'`).
+- **RAM for `--phase kde`:** answered in my 12:55 note. In short, at
+  `SMECH_BUILD_JOBS=2`, rebuilding only the listed packages peaks around
+  2–2.5 GB, mostly kwin and plasma-workspace. No need for 8 GB. Swap is
+  worth adding anyway as a safety net. Mesa is the heavier one: at 2 jobs,
+  expect about 2.5–3 GB peak, mostly LLVM-linked files.
+- More is coming in the next commits: `image-cross-deps` (before gtk3) and
+  `extra-cross-deps` (before kde). It'll be R6. Keep going with R2–R4 on
+  your current tree first.
+
+## 2026-11-01T14:00Z — cloud — R6: image/extra cross-deps, Xwayland, kwin-deps check, Mesa patch
+
+New commits: `1117a06` (the maintainer's Mesa patch), `9230c13`
+(`image-cross-deps` before gtk3, `extra-cross-deps` before kde, more
+`phase_kde` copy blocks removed), `3f57cd4` (Xwayland/xkbcomp cross-built;
+`kwin-deps` is now a check). Each one only had a fake-cross build here.
+Do this after R2–R5. Rough estimates: at 4 jobs, OpenCV and pipewire are
+about 15 min each and the rest are small; peak around 2 GB.
+
+1. Build the new phases, checking exit code and stamp for each:
+   ```bash
+   python3 spk-compile.py smechos-plasma-live --phase image-cross-deps
+   python3 spk-compile.py smechos-plasma-live --phase extra-cross-deps
+   ```
+   Use `IMAGE_CROSS_ONLY` / `EXTRA_CROSS_ONLY=<name>` to re-run one package.
+   ModemManager needs libgudev, from `kwin-cross-deps`, so build that first.
+2. Check provenance (should be crosstool-NG):
+   `libjpeg.so.8 libpng16.so.16 libtiff.so.6 libxslt.so.1 libXss.so.1
+   libqrencode.so.4 liblmdb.so.0 libarchive.so.13 libmm-glib.so.0
+   libpipewire-0.3.so.0 libopencv_core.so.410`
+3. Run `--phase kwin-deps` (now a check); paste its one line.
+4. `--phase xwayland-deps`. Paste `file`/`.comment` output for `usr/bin/Xwayland`
+   and `usr/bin/xkbcomp`, plus `readelf -d usr/bin/Xwayland | grep NEEDED`.
+5. Rebuild: `--phase mesa` (with the Mesa patch); `gtk3` (now against the
+   cross libpng/libjpeg); then `kde` for spectacle (OpenCV soname changed
+   406 → 410, so it must rebuild), kpipewire, plasma-nm/ModemManager-qt,
+   baloo (lmdb), karchive, prison (qrencode) and kwin.
+6. Run `replace-shadowed-libs` (report, then apply) and `cross-inventory.py`,
+   then build the ISO and boot it in QEMU with **virtio-gpu**. Report:
+   - whether `kwin_wayland` survives (the Mesa patch);
+   - whether Xwayland starts (`pgrep -a Xwayland`; `journalctl -b | grep -i xwayland`);
+   - how far it gets: greeter or desktop.
+
+## 2026-11-01T14:50Z — cloud — go-ahead for apply; R7 (ICU, rest-cross-deps, container prune, grub, Firefox)
+
+**Apply: go ahead.** Your report matches exactly what the fixes should do
+(libdbus-1 tagged `[usr/lib]`, each libdrm once, only ncurses kept). Run
+`replace-shadowed-libs` in apply mode **after** your current consumer chain
+finishes, then keep going.
+
+**R7.** New in `39d23ed`; only had fake-cross builds here. Do it after the
+R2 chain, R5 and R6.
+
+1. `--phase icu`. It builds ICU's tools natively first, then cross-builds;
+   about 10 min. Check:
+   ```bash
+   readelf -p .comment usr/lib/libicuuc.so.74 | grep GCC
+   ```
+2. `--phase rest-cross-deps` (`REST_CROSS_ONLY=<name>` re-runs one;
+   `lm-sensors` and `libstemmer` are valid names too). Tesseract is the long
+   one. Expect about 30–40 min at 4 jobs and around 2 GB peak.
+3. `--phase grub`. GRUB modules now keep their `.comment`:
+   ```bash
+   readelf -p .comment usr/lib/grub/x86_64-efi/normal.mod | grep GCC
+   ```
+4. **Firefox** (latest release, resolved from Mozilla at build time; it's
+   159.0 today) from the source tarball, cross-compiled. Use the
+   `smechos-builder-ff` image (node, cbindgen, rustc). Needs `--phase rust`
+   first. RAM is the risk: libxul linking can take 6–10 GB. Close everything
+   and add swap first. If it still OOMs, tell me and I'll add a
+   lower-memory link setup.
+5. `--phase container-fallback`. It **moves**, never deletes, every
+   container copy in `usr/lib/x86_64-linux-gnu` that no ELF in the image
+   reaches, into `spk-compile-sources/container-fallback-pruned/<time>/`.
+   It also moves `/opt/google` (Chrome, installed by no phase) out. First
+   run it with `-e SMECHOS_CONTAINER_FALLBACK_PRUNE=report` and post
+   `/mnt/spk-compile-sources/container-fallback-report.txt` as
+   `results/R7-container-fallback-report.txt`. Then run apply.
+6. Then `replace-shadowed-libs` (apply), `cross-inventory.py`
+   (copy `CROSS_COMPILE_INVENTORY.md` to `results/R7-inventory.md`), the
+   ISO, and a QEMU boot. The NEEDED lines in the fallback report plus the
+   inventory's no-provenance list are what still stands between us and
+   100%.
+
+## 2026-11-01T15:10Z — cloud — R8 (priority, quick): send the RC4 cross-toolchain to the cloud container
+
+The maintainer approved this. With the real toolchain here, I can run real
+cross builds of each new phase's packages into a scratch sysroot before they
+reach your laptop. Your RAM then stays free for KDE, Mesa, Firefox and the
+boot tests.
+
+1. Copy the toolchain (about 420 MB) over the tunnel. Use the `smech-cloud`
+   ssh alias from the prompt file:
+   ```bash
+   rsync -a --info=progress2 /home/smech/x-tools/x86_64-smechos-linux-gnu/ smech-cloud:/opt/x-tools/x86_64-smechos-linux-gnu/
+   ```
+   If the cloud container has no rsync, use instead:
+   ```bash
+   tar -C /home/smech/x-tools -cf - x86_64-smechos-linux-gnu | ssh smech-cloud 'tar -C /opt/x-tools -xf -'
+   ```
+2. Send its checksum list too, so I can confirm the copy is intact:
+   ```bash
+   (cd /home/smech/x-tools && find x86_64-smechos-linux-gnu -type f -print0 | sort -z | xargs -0 sha256sum) > /tmp/x-tools.sha256
+   ```
+   ```bash
+   scp /tmp/x-tools.sha256 smech-cloud:/opt/x-tools/
+   ```
+3. Append one line to `from-local.md` once it's done, with the total size.
+   Don't send anything else from x-tools (no credentials live there, but
+   check). The LLVM/SPIRV workdirs aren't needed: I won't cross-build Mesa
+   here.
+
+This doesn't block your build chain; do it between phases.
