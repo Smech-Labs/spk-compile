@@ -6314,6 +6314,14 @@ FLATPAK_FWUPD_CROSS = [
      "meson", ["-Dqt=false", "-Dgir=false", "-Ddocs=false", "-Dapidocs=false",
                "-Dinstall-docs=false", "-Dcompose=false", "-Dvapi=false", "-Dsystemd=true",
                "-Dstemming=true", "-Dsvg-support=false", "-Dzstd-support=true"]),
+    # e2fsprogs: libostree hard-requires libe2p (no configure switch), and the
+    # image had no cross-built mke2fs/e2fsck at all (Calamares formats ext4).
+    # libuuid/libblkid stay util-linux's (e2fsprogs' private copies would
+    # install the same SONAMEs over them).
+    ("e2fsprogs", "1.47.1",
+     "https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.1/e2fsprogs-1.47.1.tar.xz",
+     "autotools", ["--enable-elf-shlibs", "--disable-fsck", "--disable-uuidd", "--disable-nls",
+                   "--disable-fuse2fs", "BUILD_CC=gcc"]),
     ("libostree", "2025.6", "https://github.com/ostreedev/ostree/releases/download/v2025.6/libostree-2025.6.tar.xz",
      "autotools", ["--with-curl", "--without-soup", "--without-soup3", "--with-openssl",
                    "--with-gpgme", "--with-libarchive", "--with-libsystemd",
@@ -6351,7 +6359,7 @@ FLATPAK_FWUPD_CROSS = [
                "-Dfirmware-packager=false", "-Ddocs=disabled", "-Dintrospection=disabled"]),
 ]
 
-FLATPAK_FWUPD_PC = ("liblzma", "fuse3", "json-glib-1.0", "libassuan", "gpgme", "xmlb",
+FLATPAK_FWUPD_PC = ("liblzma", "fuse3", "json-glib-1.0", "libassuan", "gpgme", "xmlb", "e2p",
                     "appstream", "ostree-1", "flatpak", "libusb-1.0", "jcat", "fwupd")
 
 
@@ -6384,6 +6392,12 @@ def phase_flatpak_fwupd_cross_deps(target):
     gpgrt = [f"GPGRT_CONFIG={target}/usr/bin/gpgrt-config"]
     for name, ver, url, kind, args in FLATPAK_FWUPD_CROSS:
         if only and name not in only:
+            continue
+        if name == "e2fsprogs":
+            # install-libs as well: headers, e2p.pc and the static helpers
+            # libostree's configure looks for.
+            _cross_autotools_pkg(target, env, name, ver, url, args=args,
+                                 install_args=["install-libs"])
             continue
         if name in ("libassuan", "gpgme", "libostree"):
             # gpg-error.m4/libassuan.m4/gpgme.m4 look for gpgrt-config on the
