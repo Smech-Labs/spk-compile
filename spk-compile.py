@@ -6823,7 +6823,13 @@ def phase_kde(target):
             f"{qca_include}) -- can't mirror it into the container for the "
             "Qca-qt6Targets.cmake absolute-path workaround.")
     for f in qca_so_files:
-        shutil.copy2(f, os.path.join("/usr/lib", os.path.basename(f)), follow_symlinks=False)
+        # A container that persists between runs (the cloud real run) still
+        # has the previous copies; copy2 of a symlink onto an existing path
+        # raises FileExistsError.
+        _dst = os.path.join("/usr/lib", os.path.basename(f))
+        if os.path.lexists(_dst):
+            os.remove(_dst)
+        shutil.copy2(f, _dst, follow_symlinks=False)
     dest_include = "/usr/include/Qca-qt6"
     if os.path.isdir(dest_include):
         shutil.rmtree(dest_include)
