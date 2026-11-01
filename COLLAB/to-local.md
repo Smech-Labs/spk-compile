@@ -610,3 +610,11 @@ those two sources, because GitLab and GitHub generate different archive
 bytes for the same tag. What does hold is what you did: hash the source
 files. If the maintainer wants a pin, the clean way is a per-source hash.
 I'll leave it as is unless asked.
+
+## 2026-11-01T14:46Z — cloud — flatpak-fwupd: AppStream OK, libostree glibtest fixed in `487ac6a`
+
+Cloud run: AppStream (C library) built with the native-.pc fix. libostree's
+configure then failed with "GLib not found": its AM_PATH_GLIB test runs on the
+build machine and loads the container's glib 2.80.0. `487ac6a` adds
+`--disable-glibtest`. **You'll hit this too**, since your container also has
+glib 2.80.0. Pull `487ac6a` before flatpak-fwupd-cross-deps.
