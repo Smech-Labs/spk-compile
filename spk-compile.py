@@ -6173,6 +6173,125 @@ REST_CROSS_PC = ("gpg-error", "libgcrypt", "ogg", "vorbis", "vorbisfile", "sndfi
                  "yaml-0.1", "sqlite3", "libcurl")
 
 
+FLATPAK_FWUPD_CROSS = [
+    # xz again, cleanly: userland-glibc installs it with --prefix={target}/usr
+    # (no DESTDIR), so its liblzma.pc carries the staging path, which
+    # PKG_CONFIG_SYSROOT_DIR then doubles. ostree and libxmlb need liblzma.pc.
+    ("xz", "5.6.3", "https://github.com/tukaani-project/xz/releases/download/v5.6.3/xz-5.6.3.tar.xz",
+     "autotools", ["--disable-xzdec", "--disable-lzmadec", "--disable-doc", "--disable-nls"]),
+    ("fuse", "3.16.2", "https://github.com/libfuse/libfuse/releases/download/fuse-3.16.2/fuse-3.16.2.tar.gz",
+     "meson", ["-Dutils=true", "-Dexamples=false", "-Dtests=false", "-Duseroot=false",
+               "-Dudevrulesdir=/usr/lib/udev/rules.d", "-Dinitscriptdir="]),
+    ("json-glib", "1.10.6", "https://download.gnome.org/sources/json-glib/1.10/json-glib-1.10.6.tar.xz",
+     "meson", ["-Dintrospection=disabled", "-Ddocumentation=disabled", "-Dgtk_doc=disabled",
+               "-Dman=false", "-Dtests=false", "-Dnls=disabled", "-Dconformance=false",
+               "-Dinstalled_tests=false"]),
+    ("libassuan", "3.0.1", "https://gnupg.org/ftp/gcrypt/libassuan/libassuan-3.0.1.tar.bz2",
+     "autotools", ["--disable-doc"]),
+    ("gpgme", "1.24.1", "https://gnupg.org/ftp/gcrypt/gpgme/gpgme-1.24.1.tar.bz2",
+     "autotools", ["--enable-languages=cl", "--disable-gpg-test", "--disable-gpgsm-test",
+                   "--disable-gpgconf-test", "--disable-g13-test", "--disable-glibtest"]),
+    ("libxmlb", "0.3.21", "https://github.com/hughsie/libxmlb/releases/download/0.3.21/libxmlb-0.3.21.tar.xz",
+     "meson", ["-Dgtkdoc=false", "-Dintrospection=false", "-Dtests=false", "-Dstemmer=true",
+               "-Dcli=false", "-Dlzma=enabled", "-Dzstd=enabled"]),
+    # AppStream: the C library flatpak needs. phase_plasma_discover rebuilds the
+    # same version later with its Qt bindings, over the top of this one.
+    ("AppStream", APPSTREAM_VER,
+     f"https://www.freedesktop.org/software/appstream/releases/AppStream-{APPSTREAM_VER}.tar.xz",
+     "meson", ["-Dqt=false", "-Dgir=false", "-Ddocs=false", "-Dapidocs=false",
+               "-Dinstall-docs=false", "-Dcompose=false", "-Dvapi=false", "-Dsystemd=true",
+               "-Dstemming=true", "-Dsvg-support=false", "-Dzstd-support=true"]),
+    ("libostree", "2025.6", "https://github.com/ostreedev/ostree/releases/download/v2025.6/libostree-2025.6.tar.xz",
+     "autotools", ["--with-curl", "--without-soup", "--without-soup3", "--with-openssl",
+                   "--with-gpgme", "--with-libarchive", "--with-libsystemd",
+                   "--without-libmount", "--without-selinux", "--without-avahi",
+                   "--without-dracut", "--without-mkinitcpio", "--without-composefs",
+                   "--disable-man", "--disable-gtk-doc", "--disable-introspection",
+                   "--disable-installed-tests"]),
+    ("flatpak", "1.16.1", "https://github.com/flatpak/flatpak/releases/download/1.16.1/flatpak-1.16.1.tar.xz",
+     "meson", ["-Dgir=disabled", "-Dgtkdoc=disabled", "-Ddocbook_docs=disabled", "-Dman=disabled",
+               "-Ddconf=disabled", "-Dmalcontent=disabled", "-Dselinux_module=disabled",
+               "-Dlibzstd=enabled", "-Dsystemd=enabled", "-Dseccomp=enabled",
+               "-Dsystem_helper=enabled", "-Dxauth=enabled", "-Dwayland_security_context=enabled",
+               "-Dhttp_backend=curl", "-Dtests=false", "-Dinstalled_tests=false",
+               # Otherwise meson looks for fusermount3 on the BUILD machine's
+               # PATH; the cross-built one is {target}/usr/bin/fusermount3.
+               "-Dsystem_fusermount=/usr/bin/fusermount3"]),
+    ("libusb", "1.0.27", "https://github.com/libusb/libusb/releases/download/v1.0.27/libusb-1.0.27.tar.bz2",
+     "autotools", []),
+    ("libjcat", "0.2.3", "https://github.com/hughsie/libjcat/releases/download/0.2.3/libjcat-0.2.3.tar.xz",
+     "meson", ["-Dgtkdoc=false", "-Dintrospection=false", "-Dvapi=false", "-Dtests=false",
+               "-Dman=false", "-Dcli=false", "-Dgpg=true", "-Dpkcs7=true", "-Ded25519=true"]),
+    # fwupd: daemon + library; only what the desktop uses (LVFS metadata,
+    # polkit, systemd, libarchive, gnutls); no Python splash generator, no
+    # docs/tests/completions.
+    ("fwupd", "2.0.16", "https://github.com/fwupd/fwupd/releases/download/2.0.16/fwupd-2.0.16.tar.xz",
+     "meson", ["--auto-features=disabled", "-Dsystemd=enabled", "-Dpolkit=enabled",
+               "-Dlibarchive=enabled", "-Dgnutls=enabled", "-Dhsi=enabled", "-Dlibdrm=enabled",
+               "-Dlvfs=true", "-Dplugin_uefi_capsule_splash=false", "-Defi_binary=false",
+               "-Dman=false", "-Dtests=false", "-Dbash_completion=false", "-Dfish_completion=false",
+               "-Dfirmware-packager=false", "-Ddocs=disabled", "-Dintrospection=disabled"]),
+]
+
+FLATPAK_FWUPD_PC = ("liblzma", "fuse3", "json-glib-1.0", "libassuan", "gpgme", "xmlb",
+                    "appstream", "ostree-1", "flatpak", "libusb-1.0", "jcat", "fwupd")
+
+
+def _host_python_module(mod, pip_names):
+    """Make a pure-Python build-tool module importable for the build machine's
+    python3 (fwupd's meson needs jinja2): install it into BUILD_TMP/host-py
+    with pip when the container doesn't have it. Returns a PYTHONPATH entry
+    (or "" when already importable)."""
+    if subprocess.run(["python3", "-c", f"import {mod}"], capture_output=True).returncode == 0:
+        return ""
+    d = os.path.join(BUILD_TMP, "host-py")
+    if subprocess.run(["python3", "-c", f"import sys; sys.path.insert(0, '{d}'); import {mod}"],
+                      capture_output=True).returncode != 0:
+        run(["python3", "-m", "pip", "install", "--quiet", "--target", d] + pip_names)
+    return d
+
+
+def phase_flatpak_fwupd_cross_deps(target):
+    """Cross-build Flatpak and fwupd with everything they need: xz (clean
+    liblzma.pc), fuse3, json-glib, libassuan, gpgme, libxmlb, AppStream (C
+    library), libostree, flatpak (bundled bubblewrap and xdg-dbus-proxy),
+    libusb, libjcat and fwupd. phase_kde copied the container's libflatpak/
+    libostree with their headers and .pc files for flatpak-kcm; Discover's
+    flatpak backend and its AppStream build relied on a libxmlb no phase
+    built. FLATPAK_FWUPD_ONLY=<name>[,...] limits a run."""
+    log_phase("flatpak-fwupd-cross-deps", "Cross-build ostree, flatpak, fwupd and their dependencies")
+    env = _cross_deps_env(target)
+    prefix = f"{target}/usr"
+    only = {n for n in os.environ.get("FLATPAK_FWUPD_ONLY", "").split(",") if n}
+    gpgrt = [f"GPGRT_CONFIG={target}/usr/bin/gpgrt-config"]
+    for name, ver, url, kind, args in FLATPAK_FWUPD_CROSS:
+        if only and name not in only:
+            continue
+        if name in ("libassuan", "gpgme", "libostree"):
+            # gpg-error.m4/libassuan.m4/gpgme.m4 look for gpgrt-config on the
+            # build machine; point them at the target's (see libgcrypt).
+            args = args + gpgrt
+        if name == "AppStream":
+            # The release tarball nests an AppStream-<ver>/ directory.
+            sdir = _fetch_extract(target, name, ver, url)
+            inner = os.path.join(sdir, f"AppStream-{ver}")
+            _patch_appstream_native_version(inner if os.path.isdir(inner) else sdir)
+            meson_install(inner if os.path.isdir(inner) else sdir, prefix,
+                          extra_args=args + ["-Dlibdir=lib"], env=env,
+                          build_dir=os.path.join(BUILD_TMP, "appstream-c-build"),
+                          cross_file=_meson_cross_file(), pkg_name="appstream", pkg_version=ver)
+            continue
+        e = env
+        if name == "fwupd":
+            pp = _host_python_module("jinja2", ["jinja2", "markupsafe"])
+            if pp:
+                e = dict(env)
+                e["PYTHONPATH"] = pp + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        _cross_generic(target, e, name, ver, url, kind, args)
+    if not only:
+        _require_cross_pkgconfig(target, FLATPAK_FWUPD_PC, "flatpak-fwupd-cross-deps incomplete")
+
+
 def phase_kde(target):
     log_phase("kde", f"Compile KDE Frameworks {KF6_VER} + Plasma {PLASMA_VER}")
     _symlink_arch_libs(target)
@@ -6216,6 +6335,7 @@ def phase_kde(target):
     _require_cross_pkgconfig(target, ("polkit-gobject-1", "polkit-agent-1"), "run --phase polkit")
     _require_cross_pkgconfig(target, REST_CROSS_PC + ("icu-uc", "icu-i18n"),
                              "run --phase rest-cross-deps / icu")
+    _require_cross_pkgconfig(target, FLATPAK_FWUPD_PC, "run --phase flatpak-fwupd-cross-deps")
     _symlink_arch_libs(target)
 
     # Removed container copy (kde-bzip2-openssl-headers) -- now cross-built: openssl + bzip2: desktop-cross-deps.
@@ -6954,38 +7074,7 @@ def phase_kde(target):
         _mark_done(_profile, _gschemas_stamp)
         log("Copied GSettings desktop schemas into target rootfs", color=GREEN)
 
-    # flatpak-kcm's pkg_check_modules(REQUIRED flatpak>=0.11.8) -- flatpak.pc
-    # itself Requires: ostree-1 (Git-for-OS-binaries lib flatpak uses for
-    # its repo backend), which also was never copied. Both libflatpak-dev
-    # and libostree-dev are already installed in the Dockerfile's "Discover
-    # / PackageKit" apt line -- same container-copy gap as everything else
-    # in this phase, just a two-package chain instead of one. glib-2.0/
-    # gio-2.0/gio-unix-2.0 (flatpak.pc/ostree-1.pc's other Requires) are
-    # NOT copied here: confirmed via a real rootfs search that they're
-    # already present at {target}/usr/lib/pkgconfig/ (no arch subdir) --
-    # this pipeline cross-builds glib2 from source for an earlier
-    # consumer, with the same "no CMAKE_LIBRARY_ARCHITECTURE" plain-lib
-    # layout as KF6/Qt6.
-    _flatpak_hdr_stamp = "kde-flatpak-kcm-flatpak-ostree-headers"
-    if not _phase_done(_profile, _flatpak_hdr_stamp):
-        _flatpak_arch_libdir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-        ensure(_flatpak_arch_libdir)
-        for _libname in ("libflatpak", "libostree-1"):
-            for _f in glob.glob(f"/usr/lib/{MULTIARCH_TRIPLET}/{_libname}.so*"):
-                _dst = os.path.join(_flatpak_arch_libdir, os.path.basename(_f))
-                if not os.path.lexists(_dst):
-                    shutil.copy2(_f, _dst, follow_symlinks=False)
-        _symlink_arch_libs(target)
-        for _hdr_name in ("flatpak", "ostree-1"):
-            _dst_hdr = os.path.join(target, "usr", "include", _hdr_name)
-            if not os.path.isdir(_dst_hdr):
-                shutil.copytree(f"/usr/include/{_hdr_name}", _dst_hdr)
-        for _pc in ("flatpak.pc", "ostree-1.pc"):
-            _dst_pc = os.path.join(target, "usr", "lib", "pkgconfig", _pc)
-            if not os.path.isfile(_dst_pc):
-                shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/{_pc}", _dst_pc)
-        _mark_done(_profile, _flatpak_hdr_stamp)
-        log("Copied flatpak/ostree libs/headers/.pc into target rootfs", color=GREEN)
+    # Removed container copy (kde-flatpak-kcm-flatpak-ostree-headers) -- now cross-built: flatpak-fwupd-cross-deps.
 
     for mod in plasma:
         _kde_pkg(mod, PLASMA_VER, PLASMA_URL, target, env)
@@ -12596,6 +12685,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("kwin-cross-deps",    phase_kwin_cross_deps,        "Cross-build lcms2, libxcvt, libXi, libXtst, libxkbfile, libepoxy, libgudev, libwacom"),
     ("extra-cross-deps",   phase_extra_cross_deps,       "Cross-build libxslt, XScrnSaver, qrencode, lmdb, libarchive, ModemManager, pipewire, opencv"),
     ("rest-cross-deps",    phase_rest_cross_deps,        "Cross-build gcrypt, canberra, pulse, pcap, sensors, tesseract, plymouth, dmtx, yaml, stemmer, sqlite, curl"),
+    ("flatpak-fwupd-cross-deps", phase_flatpak_fwupd_cross_deps, "Cross-build ostree, flatpak, fwupd (+ xz, fuse3, json-glib, gpgme, libxmlb, AppStream, libusb, libjcat)"),
     ("kde",                phase_kde,                    "Compile KDE Frameworks + Plasma"),
     ("plasma-configure",phase_plasma_configure,          "Configure display manager (PLM, fallback SDDM)"),
     ("kwin-deps",       phase_kwin_deps,                 "Check KWin runtime libs are cross-built"),
