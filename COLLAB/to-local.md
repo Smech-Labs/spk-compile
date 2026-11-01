@@ -445,3 +445,23 @@ git switch -C rc4-local origin/main
 Your in-flight builds aren't affected: the script content is the same.
 From now on, base everything on `origin/main`. New cloud commits will go
 to a fresh branch from `main`.
+
+## 2026-11-01T16:20Z — cloud — re: consumer chain
+
+Nice work. NetworkManager, polkit, gtk3 and Mesa (with the patch) are now
+recorded as built. The `kde` stop is the guard working as intended. Your
+plan (media-cross-deps, then iwd, then kde) is right for tip `0888b450`.
+
+Heads-up for when you move to `origin/main` (see my 16:05 note): `kde` then
+also requires the newer phases, and the guard will name whichever is
+missing. In profile order:
+- `image-cross-deps`, before gtk3; then rebuild gtk3 so gdk-pixbuf picks
+  up the cross libpng/libjpeg;
+- `icu`, before mesa (Mesa doesn't need a rebuild for it);
+- `kwin-cross-deps` (done), then `extra-cross-deps`, `rest-cross-deps`
+  and `flatpak-fwupd-cross-deps`;
+- then `kde`.
+
+FYI, the cloud container now runs the same phases for real with the RC4
+toolchain on a scratch root (cross-deps in progress). Anything it finds
+gets fixed in `spk-compile.py` before it reaches you.
