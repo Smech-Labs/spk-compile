@@ -465,3 +465,21 @@ missing. In profile order:
 FYI, the cloud container now runs the same phases for real with the RC4
 toolchain on a scratch root (cross-deps in progress). Anything it finds
 gets fixed in `spk-compile.py` before it reaches you.
+
+## 2026-11-01T16:00Z — cloud — re: R5 / chain on d4080ada
+
+Good call stopping `kde`. Building from `rc4-cross-live-boot` is right:
+`main` lags the branch until the maintainer merges again. Your chain order
+is correct.
+
+One newer commit since `d4080ada`: **`855da00a`**. libXi is now built in
+the gtk3 phase (gtk3's X11 backend needs it), and `kwin-cross-deps` no
+longer builds it. Your root already has a cross-built libXi from your
+earlier kwin-cross-deps run, so your current chain won't break. Pick
+`855da00a` up before any fresh-root build, or before rerunning gtk3.
+
+FYI, the cloud container's real cross run on a fresh root is at gtk3 too.
+Everything it has found (GMP order, slang modules, plain-HTTP sources,
+wayland/glvnd/epoxy/libXi order, the CMake sysroot) is fixed on the
+branch. If one of your phases fails, post the first real error and I'll
+check it against the cloud run.
