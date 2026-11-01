@@ -174,7 +174,8 @@ def stage2_cross_llvm_clang():
     # SMECHOS_LLVM_NINJA_TARGETS="..." builds only those targets (and what
     # they depend on) instead of everything -- every LLVM tool is statically
     # linked here, so "all" needs far more disk than Mesa uses. The cloud
-    # run passes the libraries, clang, libclc and llvm-config.
+    # run passes: llvm-config lib/all clang clang-libraries tools/libclc/all
+    # (ninja directory targets; there is no "libclc" or "llvm-libraries").
     targets = os.environ.get("SMECHOS_LLVM_NINJA_TARGETS", "").split()
     run(["ninja", "-C", CROSS_BUILD, *targets])
 
