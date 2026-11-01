@@ -5265,6 +5265,96 @@ def _build_native_qtwaylandscanner_kde(bd, target):
     log(f"Built native qtwaylandscanner_kde at {binpath}", color=GREEN)
     return binpath
 
+def _require_cross_pkgconfig(target, names, hint):
+    """err() unless every pkg-config module in `names` is a cross-built one in
+    {target}/usr/{lib,share}/pkgconfig. A Debian/Ubuntu .pc copied from the
+    build container is recognised by its libdir pointing at the multiarch
+    dir (libdir=${prefix}/lib/x86_64-linux-gnu): those are exactly what made
+    kwin link the container's libraries after its own cross conversion. Every
+    cross build in this script configures --libdir=/usr/lib (or -Dlibdir=lib)
+    instead."""
+    bad = []
+    for n in names:
+        pc = next((p for p in (os.path.join(target, "usr", "lib", "pkgconfig", f"{n}.pc"),
+                               os.path.join(target, "usr", "share", "pkgconfig", f"{n}.pc"))
+                   if os.path.isfile(p)), None)
+        if pc is None:
+            bad.append(f"{n}.pc missing")
+            continue
+        with open(pc) as f:
+            libdir = next((l.split("=", 1)[1].strip() for l in f if l.startswith("libdir=")), "")
+        if MULTIARCH_TRIPLET in libdir:
+            bad.append(f"{n}.pc is a container copy (libdir={libdir})")
+    if bad:
+        err("Not cross-built in the target: " + "; ".join(bad) + f" -- {hint}.")
+
+
+# (name, version, url, build system, extra args). Dependency order: libXi
+# needs libX11/libXext/libXfixes (cross-deps); libXtst needs libXi; libepoxy
+# needs the GL/EGL headers libglvnd + mesa installed.
+KWIN_CROSS_DEPS = [
+    ("lcms2", "2.16",
+     "https://github.com/mm2/Little-CMS/releases/download/lcms2.16/lcms2-2.16.tar.gz",
+     "autotools", []),
+    ("libxcvt", "0.1.2",
+     "https://www.x.org/releases/individual/lib/libxcvt-0.1.2.tar.xz",
+     "meson", []),
+    ("libXi", "1.8.2",
+     "https://www.x.org/releases/individual/lib/libXi-1.8.2.tar.xz",
+     "autotools", ["--disable-docs", "--disable-specs"]),
+    ("libXtst", "1.2.5",
+     "https://www.x.org/releases/individual/lib/libXtst-1.2.5.tar.xz",
+     "autotools", ["--disable-specs"]),
+    ("libxkbfile", "1.1.3",
+     "https://www.x.org/releases/individual/lib/libxkbfile-1.1.3.tar.xz",
+     "meson", []),
+    ("libepoxy", "1.5.10",
+     "https://download.gnome.org/sources/libepoxy/1.5/libepoxy-1.5.10.tar.xz",
+     "meson", ["-Ddocs=false", "-Dtests=false", "-Dglx=yes", "-Degl=yes", "-Dx11=true"]),
+]
+
+
+def phase_kwin_cross_deps(target):
+    """Cross-build the X11 / colour-management libraries KWin and Plasma were
+    still getting from the build container: lcms2, libxcvt, libXi, libXtst,
+    libxkbfile and libepoxy. phase_kde used to copy each one's headers, .pc
+    and sometimes .so from the container, one stamp-guarded block per bug
+    report. It now calls _require_cross_pkgconfig() and fails if they are
+    missing or are container copies.
+
+    Every package installs with --libdir=/usr/lib, so a container copy of the
+    same SONAME may still sit in usr/lib/x86_64-linux-gnu from
+    _bootstrap_glibc_runtime. That's the case phase replace-shadowed-libs
+    (and the ISO builder) resolve; no per-library copy-in is needed here.
+
+    KWIN_CROSS_ONLY=lcms2,libXi limits a run to the named packages.
+    """
+    log_phase("kwin-cross-deps", "Cross-build lcms2, libxcvt, libXi, libXtst, libxkbfile, libepoxy")
+    env = _cross_deps_env(target)
+    prefix = f"{target}/usr"
+    only = {n for n in os.environ.get("KWIN_CROSS_ONLY", "").split(",") if n}
+    for name, ver, url, kind, args in KWIN_CROSS_DEPS:
+        if only and name not in only:
+            continue
+        if kind == "autotools":
+            _cross_autotools_pkg(target, env, name, ver, url, args=args)
+            continue
+        tar = os.path.join(sources(target), os.path.basename(url))
+        download(url, tar)
+        sdir = os.path.join(BUILD_TMP, f"{name}-src")
+        bdir = os.path.join(BUILD_TMP, f"{name}-build")
+        shutil.rmtree(sdir, ignore_errors=True)
+        shutil.rmtree(bdir, ignore_errors=True)
+        extract(tar, sdir)
+        meson_install(sdir, prefix, extra_args=args + ["-Dlibdir=lib"],
+                      env=env, build_dir=bdir, cross_file=_meson_cross_file(),
+                      pkg_name=name, pkg_version=ver)
+        log(f"kwin-cross-deps: {name} {ver} installed", color=GREEN)
+    if not only:
+        _require_cross_pkgconfig(target, ("lcms2", "libxcvt", "xi", "xtst", "xkbfile", "epoxy"),
+                                 "kwin-cross-deps did not install everything it builds")
+
+
 def phase_kde(target):
     log_phase("kde", f"Compile KDE Frameworks {KF6_VER} + Plasma {PLASMA_VER}")
     _symlink_arch_libs(target)
@@ -5490,132 +5580,16 @@ def phase_kde(target):
         _mark_done(_profile, _pcap_sensors_hdr_stamp)
         log("Copied pcap/ + sensors/ headers into target rootfs", color=GREEN)
 
-    # kwin's RandR mode-timing code (xdg_output/drm backends) needs
-    # libxcvt.h and links against libxcvt -- apt-installed in the image
-    # for exactly this (Dockerfile:212-213, with an explicit anticipatory
-    # comment), but unlike pcap/sensors/canberra above, libxcvt was NEVER
-    # cross-built/copied into target at all (confirmed: phase_kwin_deps'
-    # host-.so-copy loop lists libdrm/xkbcommon/libinput/libevdev/libmtdev
-    # but not libxcvt) -- so this needs header + .pc + the actual .so
-    # (both soname and real file; kwin's CMake REQUIRED pkg_check_modules
-    # call fails at configure time without the .pc, and linking would
-    # fail afterward without the .so).
-    _libxcvt_stamp = "kde-libxcvt"
-    if not _phase_done(_profile, _libxcvt_stamp):
-        _dst_libxcvt_hdr = os.path.join(target, "usr", "include", "libxcvt")
-        if not os.path.isdir(_dst_libxcvt_hdr):
-            shutil.copytree("/usr/include/libxcvt", _dst_libxcvt_hdr)
-        _dst_libxcvt_pc = os.path.join(target, "usr", "lib", "pkgconfig", "libxcvt.pc")
-        if not os.path.isfile(_dst_libxcvt_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/libxcvt.pc", _dst_libxcvt_pc)
-        for _so in ("libxcvt.so", "libxcvt.so.0", "libxcvt.so.0.1.2"):
-            _dst_so = os.path.join(target, "usr", "lib", _so)
-            if not os.path.exists(_dst_so):
-                shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/{_so}", _dst_so, follow_symlinks=False)
-        _mark_done(_profile, _libxcvt_stamp)
-        log("Copied libxcvt headers/.pc/.so into target rootfs", color=GREEN)
-
-    # kwin's core/drm_formats.h needs epoxy/gl.h, and core/colorpipelinestage.cpp
-    # + core/colortransformation.cpp need lcms2.h -- same bug class as libxcvt
-    # above, but the inverse gap: libepoxy.so*/liblcms2.so* are ALREADY in the
-    # target rootfs (both multiarch and top-level -- copied by an earlier phase,
-    # e.g. phase_mesa for epoxy), confirmed via `find`, but neither package's
-    # headers or .pc file were ever copied, so pkg_check_modules/find_package
-    # for epoxy succeeds (the .so + an ECM Findepoxy.cmake module already
-    # exist) while the actual #include lines fail at compile time instead of
-    # at configure time -- only surfaced once kwin's build got far enough to
-    # compile src/core/*.cpp, which a fresh container run hadn't done before
-    # (the pre-exe_wrapper-fix run that previously reached kwin's install step
-    # must have had a container-local /usr/include/epoxy accidentally
-    # resolved some other way, e.g. a stale un-sysrooted -isystem fallback
-    # that SELinux's per-run MCS mismatch then also silently broke).
-    _epoxy_lcms2_hdr_stamp = "kde-kwin-epoxy-lcms2-headers"
-    if not _phase_done(_profile, _epoxy_lcms2_hdr_stamp):
-        _dst_epoxy_hdr = os.path.join(target, "usr", "include", "epoxy")
-        if not os.path.isdir(_dst_epoxy_hdr):
-            shutil.copytree("/usr/include/epoxy", _dst_epoxy_hdr)
-        _dst_epoxy_pc = os.path.join(target, "usr", "lib", "pkgconfig", "epoxy.pc")
-        if not os.path.isfile(_dst_epoxy_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/epoxy.pc", _dst_epoxy_pc)
-        for _h in ("lcms2.h", "lcms2_plugin.h"):
-            _dst_h = os.path.join(target, "usr", "include", _h)
-            if not os.path.isfile(_dst_h):
-                shutil.copy2(f"/usr/include/{_h}", _dst_h)
-        _dst_lcms2_pc = os.path.join(target, "usr", "lib", "pkgconfig", "lcms2.pc")
-        if not os.path.isfile(_dst_lcms2_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/lcms2.pc", _dst_lcms2_pc)
-        _mark_done(_profile, _epoxy_lcms2_hdr_stamp)
-        log("Copied epoxy + lcms2 headers/.pc into target rootfs", color=GREEN)
-
-    # kwin's backends/x11/x11_windowed_output.cpp needs X11/extensions/XInput2.h
-    # -- same bug class yet again: libXi.so* is already in the target rootfs
-    # (confirmed via `find`), but libxi-dev's headers (XInput.h, XInput2.h)
-    # and xi.pc were never copied. This specific failure only surfaced once
-    # kwin's x11-windowed backend actually got compiled (gated behind the
-    # epoxy/lcms2 fix above succeeding first) -- it then silently killed the
-    # whole libkwin.so link (one failed .o in a SHARED_LIBRARY's input list
-    # skips the entire link, with no further message), which cascaded into
-    # skipping every KCM that links the full `kwin` target (kcm_kwinoptions
-    # was the one this surfaced as -- the exact same "install can't find
-    # kcm_kwinoptions.so" symptom from before the exe_wrapper fix, but this
-    # time a genuinely different, unrelated root cause producing an
-    # identical-looking symptom). Most sibling KCMs link only small helper
-    # libs (e.g. kcmkwincommon), not the full kwin target, so they were
-    # unaffected and installed fine.
-    _xinput2_hdr_stamp = "kde-kwin-xinput2-headers"
-    if not _phase_done(_profile, _xinput2_hdr_stamp):
-        _dst_x11ext = os.path.join(target, "usr", "include", "X11", "extensions")
-        ensure(_dst_x11ext)
-        for _h in ("XInput.h", "XInput2.h"):
-            _dst_h = os.path.join(_dst_x11ext, _h)
-            if not os.path.isfile(_dst_h):
-                shutil.copy2(f"/usr/include/X11/extensions/{_h}", _dst_h)
-        _dst_xi_pc = os.path.join(target, "usr", "lib", "pkgconfig", "xi.pc")
-        if not os.path.isfile(_dst_xi_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/xi.pc", _dst_xi_pc)
-        _mark_done(_profile, _xinput2_hdr_stamp)
-        log("Copied X11 XInput2 headers/.pc into target rootfs", color=GREEN)
-
-    # xembed-sni-proxy's xtestsender.cpp needs XTest.h (X11 Testing/Record
-    # extension) -- same gap, same fix, separate stamp (the xinput2 one
-    # above is already marked done on machines that hit this earlier, so
-    # reusing it would just skip and never copy XTest.h).
-    _xtest_hdr_stamp = "kde-kwin-xtest-headers"
-    if not _phase_done(_profile, _xtest_hdr_stamp):
-        _dst_x11ext2 = os.path.join(target, "usr", "include", "X11", "extensions")
-        ensure(_dst_x11ext2)
-        _dst_xtest_h = os.path.join(_dst_x11ext2, "XTest.h")
-        if not os.path.isfile(_dst_xtest_h):
-            shutil.copy2("/usr/include/X11/extensions/XTest.h", _dst_xtest_h)
-        _dst_xtst_pc = os.path.join(target, "usr", "lib", "pkgconfig", "xtst.pc")
-        if not os.path.isfile(_dst_xtst_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/xtst.pc", _dst_xtst_pc)
-        _mark_done(_profile, _xtest_hdr_stamp)
-        log("Copied X11 XTest headers/.pc into target rootfs", color=GREEN)
-
-    # plasma-integration's khintssettings.cpp (#include <X11/Xcursor/Xcursor.h>)
-    # needs libxcursor -- same "container-native -dev package never copied
-    # to target sysroot" gap as XTest/XInput2 above.
-    _xcursor_hdr_stamp = "kde-plasma-integration-xcursor"
-    if not _phase_done(_profile, _xcursor_hdr_stamp):
-        _xcursor_arch_libdir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-        ensure(_xcursor_arch_libdir)
-        for _f in glob.glob(f"/usr/lib/{MULTIARCH_TRIPLET}/libXcursor.so*"):
-            _dst = os.path.join(_xcursor_arch_libdir, os.path.basename(_f))
-            if not os.path.lexists(_dst):
-                shutil.copy2(_f, _dst, follow_symlinks=False)
-        _symlink_arch_libs(target)
-        _dst_xcursor_hdr_dir = os.path.join(target, "usr", "include", "X11", "Xcursor")
-        ensure(_dst_xcursor_hdr_dir)
-        _dst_xcursor_h = os.path.join(_dst_xcursor_hdr_dir, "Xcursor.h")
-        if not os.path.isfile(_dst_xcursor_h):
-            shutil.copy2("/usr/include/X11/Xcursor/Xcursor.h", _dst_xcursor_h)
-        _dst_xcursor_pc = os.path.join(target, "usr", "lib", "pkgconfig", "xcursor.pc")
-        if not os.path.isfile(_dst_xcursor_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/xcursor.pc", _dst_xcursor_pc)
-        _mark_done(_profile, _xcursor_hdr_stamp)
-        log("Copied libXcursor lib/headers/.pc into target rootfs", color=GREEN)
-
+    # KWin/Plasma's X11 and colour-management libraries are cross-built by
+    # the kwin-cross-deps phase (and libXcursor by gtk3). Until RC4 this spot
+    # copied each one's headers, .pc file and sometimes .so out of the build
+    # container (six stamp-guarded blocks, one per bug hit: libxcvt, epoxy +
+    # lcms2 headers, XInput2, XTest, Xcursor, xkbfile). Those container .pc
+    # files point at usr/lib/x86_64-linux-gnu, so kwin linked the container's
+    # libraries even after cross-converting. Fail loudly instead of copying.
+    _require_cross_pkgconfig(target, ("libxcvt", "epoxy", "lcms2", "xi", "xtst",
+                                      "xcursor", "xkbfile"),
+                             "run --phase kwin-cross-deps (and gtk3 for xcursor)")
     # plasma-desktop's CMakeLists.txt (line ~170) does a hard
     # pkg_check_modules(... REQUIRED libwacom) -- unlike the gaps above,
     # libwacom was never copied into the target sysroot AT ALL (not even
@@ -5691,32 +5665,6 @@ def phase_kde(target):
             shutil.copytree("/usr/share/X11/xkb", _dst_xkb_data)
         _mark_done(_profile, _xkbdata_stamp)
         log("Copied xkeyboard-config.pc + X11 xkb data into target rootfs", color=GREEN)
-
-    # kcms/keyboard/tastenbrett (plasma-desktop's keyboard-layout visualizer)
-    # #includes X11/extensions/XKBrules.h (from libxkbfile-dev, already
-    # apt-installed) and links libxkbfile -- genuinely missing from target
-    # entirely (not even the runtime .so), same as libwacom above: nothing
-    # earlier in the pipeline had a reason to copy it in.
-    _xkbfile_stamp = "kde-plasma-desktop-xkbfile"
-    if not _phase_done(_profile, _xkbfile_stamp):
-        _xkbfile_arch_libdir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-        ensure(_xkbfile_arch_libdir)
-        for _f in glob.glob(f"/usr/lib/{MULTIARCH_TRIPLET}/libxkbfile.so*"):
-            _dst = os.path.join(_xkbfile_arch_libdir, os.path.basename(_f))
-            if not os.path.lexists(_dst):
-                shutil.copy2(_f, _dst, follow_symlinks=False)
-        _symlink_arch_libs(target)
-        _dst_xkbfile_ext = os.path.join(target, "usr", "include", "X11", "extensions")
-        ensure(_dst_xkbfile_ext)
-        for _h in ("XKBrules.h", "XKBbells.h", "XKBconfig.h", "XKBfile.h", "XKM.h", "XKMformat.h"):
-            _dst_h = os.path.join(_dst_xkbfile_ext, _h)
-            if not os.path.isfile(_dst_h):
-                shutil.copy2(f"/usr/include/X11/extensions/{_h}", _dst_h)
-        _dst_xkbfile_pc = os.path.join(target, "usr", "lib", "pkgconfig", "xkbfile.pc")
-        if not os.path.isfile(_dst_xkbfile_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/xkbfile.pc", _dst_xkbfile_pc)
-        _mark_done(_profile, _xkbfile_stamp)
-        log("Copied libxkbfile lib/headers/.pc into target rootfs", color=GREEN)
 
     # plasma-workspace's digital-clock (timezonesi18n.h -> unicode/tznames.h)
     # and kicker (appentry.cpp -> unicode/translit.h) applets #include ICU
@@ -12407,6 +12355,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("mesa",            phase_mesa,                      "Compile Mesa stack"),
     ("qt-deps",         phase_qt_deps,                   "Compile Qt6 modules"),
     # libeis skipped: gitlab releases require auth; not in kwin's REQUIRED list (EIS feature optional)
+    ("kwin-cross-deps",    phase_kwin_cross_deps,        "Cross-build lcms2, libxcvt, libXi, libXtst, libxkbfile, libepoxy"),
     ("kde",                phase_kde,                    "Compile KDE Frameworks + Plasma"),
     ("plasma-configure",phase_plasma_configure,          "Configure display manager (PLM, fallback SDDM)"),
     ("kwin-deps",       phase_kwin_deps,                 "Copy KWin dependencies"),
