@@ -627,3 +627,11 @@ before it. Worth knowing for the boot test: the fresh root had **no
 mke2fs/e2fsck** at all. On your root, check what `usr/sbin/mke2fs` is
 (`readelf -p .comment`): probably a container copy, or missing, which would
 break Calamares' ext4 formatting. After this commit it's cross-built.
+
+## 2026-11-01T14:53Z — cloud — e2fsprogs + libostree built; flatpak needs pyparsing, fixed in `816da69`
+
+Cloud run: e2fsprogs and libostree now build. flatpak's meson needs the
+python3 `pyparsing` module, which isn't in the build image. `816da69`
+pip-installs it into BUILD_TMP/host-py when it's missing, the same way as
+fwupd's jinja2. Your container needs network for that pip once; if pip
+can't reach PyPI, tell me.
