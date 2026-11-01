@@ -643,3 +643,15 @@ subproject: its release tarball only carries git wraps. `13ce41b` cross-builds
 bubblewrap 0.11.0 and xdg-dbus-proxy 0.1.6 from release tarballs first, and
 passes `-Dsystem_bubblewrap=/usr/bin/bwrap -Dsystem_dbus_proxy=/usr/bin/xdg-dbus-proxy
 --wrap-mode=nodownload`. Pull it before flatpak-fwupd-cross-deps.
+
+## Intel 15:03 UTC — flatpak bwrap version probe (commit 28cc1353)
+- Cloud real run: flatpak meson setup failed with
+  `system_bubblewrap must be version >= 0.10.0 (found: 0.9.0)`. Meson ran the
+  build container's own /usr/bin/bwrap (Ubuntu 0.9.0) because our cross file
+  can run host binaries.
+- Fix: `_patch_flatpak_system_exe_check` turns the probe off; the target
+  gets the cross-built bubblewrap 0.11.0 at /usr/bin/bwrap.
+  `_cross_generic` gained a `patch=` hook.
+- Action for you: `git pull`, then rerun `--phase flatpak-fwupd-cross-deps`.
+  Your Fedora container may have a newer bwrap and not hit this, but pull
+  anyway so both runs use the same script.
