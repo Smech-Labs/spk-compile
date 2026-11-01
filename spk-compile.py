@@ -2289,17 +2289,23 @@ def phase_qt_deps(target):
     cmake_bin = shutil.which("cmake", path=_host_bin) or "cmake"
     ninja_bin = shutil.which("ninja", path=_host_bin) or "ninja"
 
-    # Wipe old Qt installation so build tools don't load stale sonames
-    for pattern in [f"{prefix}/lib/libQt6*.so*",
-                    f"{prefix}/lib/libQt6*.a",
-                    f"{prefix}/lib/libQt6*.prl"]:
-        for f in glob.glob(pattern):
-            try: os.remove(f)
-            except OSError: pass
-    for d in glob.glob(f"{prefix}/lib/cmake/Qt6*"):
-        shutil.rmtree(d, ignore_errors=True)
-    for d in glob.glob(f"{prefix}/include/Qt*"):
-        shutil.rmtree(d, ignore_errors=True)
+    # Wipe old Qt installation so build tools don't load stale sonames --
+    # except when resuming with QT6_FROM, which relies on the modules before
+    # it staying installed (the wipe removed the very qtbase it skips).
+    if not os.environ.get("QT6_FROM"):
+        for pattern in [f"{prefix}/lib/libQt6*.so*",
+                        f"{prefix}/lib/libQt6*.a",
+                        f"{prefix}/lib/libQt6*.prl"]:
+            for f in glob.glob(pattern):
+                try: os.remove(f)
+                except OSError: pass
+        for d in glob.glob(f"{prefix}/lib/cmake/Qt6*"):
+            shutil.rmtree(d, ignore_errors=True)
+        for d in glob.glob(f"{prefix}/include/Qt*"):
+            shutil.rmtree(d, ignore_errors=True)
+    elif not os.path.isfile(f"{prefix}/lib/cmake/Qt6/Qt6Config.cmake"):
+        err(f"QT6_FROM={os.environ['QT6_FROM']}: no Qt6 installed in the target to resume "
+            f"on; run qt-deps without QT6_FROM")
 
     # libSM.so/libICE.so are already in {target}/usr/lib (copied in by an
     # earlier phase) but their headers never were -- same "header carries no
