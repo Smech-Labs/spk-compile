@@ -639,7 +639,7 @@ def run(cmd, cwd=None, env=None, sudo=False, check=True):
         err(f"Command failed (exit {result.returncode}): {' '.join(str(c) for c in cmd)}")
     return result
 
-def download(url, dest, retries=5, backoff=(5, 15, 30, 60, 60)):
+def download(url, dest, retries=5, backoff=(5, 15, 30, 60, 60), mirrors=()):
     # www.x.org answers https://www.x.org/{releases,archive}/... with a 301 to
     # PLAIN http://www.x.org/archive/..., which then 301s to
     # https://xorg.freedesktop.org/archive/.... That middle hop fetched every
@@ -690,10 +690,23 @@ def download(url, dest, retries=5, backoff=(5, 15, 30, 60, 60)):
                     os.remove(part)
                 if attempt < retries:
                     delay = backoff[min(attempt - 1, len(backoff) - 1)]
+                    # Rate limited (429) or briefly unavailable (503): honour
+                    # Retry-After, else wait much longer than the normal
+                    # backoff (git.openldap.org 429'd five quick retries).
+                    if isinstance(e, urllib.error.HTTPError) and e.code in (429, 503):
+                        ra = (e.headers or {}).get("Retry-After", "")
+                        delay = min(int(ra), 600) if ra.isdigit() else min(120 * attempt, 600)
                     log(f"Download failed ({e}) -- retrying in {delay}s", color=YELLOW)
                     time.sleep(delay)
     finally:
         socket.setdefaulttimeout(_prev_timeout)
+    for m in mirrors:
+        log(f"Primary source failed; trying mirror {m}", color=YELLOW)
+        try:
+            download(m, dest, retries=retries, backoff=backoff)
+            return
+        except SystemExit:
+            continue
     err(f"download failed after {retries} attempts: {url} ({last_err})")
 
 def extract(tarball, dest, strip=1):
@@ -5998,6 +6011,11 @@ def _cross_lmdb(target, env):
     liblmdb.so.0 (baloo links it). Build with that SONAME, install by hand and
     write lmdb.pc as Ubuntu does."""
     before = _snapshot_tree(target)
+    # git.openldap.org rate-limits (HTTP 429, seen on the laptop): fall back to
+    # the official GitHub mirror of the same tag (same libraries/liblmdb layout).
+    tar = os.path.join(sources(target), f"lmdb-{LMDB_VER}" + LMDB_URL[LMDB_URL.index(".tar"):])
+    download(LMDB_URL, tar,
+             mirrors=(f"https://github.com/LMDB/lmdb/archive/refs/tags/LMDB_{LMDB_VER}.tar.gz",))
     sdir = _fetch_extract(target, "lmdb", LMDB_VER, LMDB_URL)
     mdir = os.path.join(sdir, "libraries", "liblmdb")
     run(["make", f"-j{nproc()}", f"CC={env['CC']}", f"AR={env['AR']}",
