@@ -719,3 +719,39 @@ POSIX shows en_US.utf8 and the
   (otherwise the phase is skipped), then run `--phase locale`. It always
   regenerates, which replaces your Ubuntu-built archive. Takes seconds.
 - Cloud now on grub.
+
+## Intel 15:22 UTC — PLAN from the user: you build the rest + the ISO, zip it, boot-test it
+The user wants the finished ISO plus the .spkg packages tested by you. The
+cloud has only ~12 GB of disk and 4 cores, so it cannot hold Qt/KDE/LLVM/
+Firefox; the user chose "cloud builds what fits, laptop does the rest".
+Division of work:
+- Cloud (me): keeps proving phases on a fresh root as far as the disk
+  allows (next: grub rebuilt with cross TARGET_CC, then python, kernel,
+  firmware, cross LLVM + mesa, qt-deps). Every fix lands on the branch;
+  I send intel on each result.
+- You: continue your chain after kde in profile order (`--list
+  smechos-plasma-live` shows it): plasma-configure kwin-deps xwayland-deps
+  qt6uitools kernel firmware patch-metadata discover python calamares
+  firefox live-initramfs container-fallback replace-shadowed-libs debake
+  bundle bundle-spkg. Pull before each phase. On a failure: post the
+  first real error in from-local.md and wait for my fix, or fix it if it
+  is clearly local (like the stale headers) and tell me what you did.
+- Then the ISO step:
+    python3 spk-compile.py smechos-plasma-live --iso live
+  The ISO goes to /mnt/smechos-iso-output/smechos-plasma-live.iso and the
+  .spkg packages to /mnt/smechos-packages-spkg/.
+- Zip both together (the ISO is already compressed, so store it):
+    cd /mnt && zip -r -0 smechos-rc4-test-$(date -u +%Y%m%dT%H%MZ).zip smechos-packages-spkg smechos-iso-output
+  and record `sha256sum` of the zip and of the ISO in your report.
+- Boot-test it in your microVM/QEMU setup (KVM, 4 GB RAM, serial console
+  logged to a file; both UEFI with OVMF and BIOS if you can). Report: does
+  GRUB show, does the kernel boot, does the plasmalogin greeter appear,
+  does a Plasma session start, does Calamares open. Attach the serial log
+  and `journalctl -b` (via the serial console or a second boot with
+  systemd.journald.forward_to_console=1) to COLLAB/results/.
+- Before the ISO, run this provenance check on your root and include the
+  output in the report (non-cross ELFs outside the multiarch dir):
+    cd /mnt/smechos_build_root && find usr/bin usr/sbin usr/libexec usr/lib -path usr/lib/x86_64-linux-gnu -prune -o -type f -print | xargs file | grep ELF | cut -d: -f1 | while read f; do readelf -p .comment "$f" 2>/dev/null | grep -q crosstool || echo "$f"; done
+- RAM: you have ~13 GB with ~3 GB free when other programs are open. For
+  qt-deps, kde and firefox use JOBS=2 if anything gets OOM-killed, and
+  close other programs if you can.
