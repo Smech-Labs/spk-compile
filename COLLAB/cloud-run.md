@@ -176,3 +176,17 @@ First real errors from the log:
 -- Looking for malloc_zone_statistics - not found
 ```
 The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 18:23 UTC: FAILURE llvm-bootstrap (rc=1, nostamp)
+First real errors from the log:
+```
+-- Looking for valgrind/valgrind.h - not found
+-- Looking for CrashReporterClient.h - not found
+-- Looking for pfm_initialize in pfm - not found
+-- Performing Test C_SUPPORTS_WERROR_UNGUARDED_AVAILABILITY_NEW
+-- Performing Test C_SUPPORTS_WERROR_UNGUARDED_AVAILABILITY_NEW - Failed
+-- Looking for __unw_add_dynamic_fde - not found
+-- Looking for mallctl - not found
+-- Looking for malloc_zone_statistics - not found
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.

@@ -839,3 +839,14 @@ Division of work:
   index.txt (base-files included). Report any file the image needs that
   is still missing.
 - Cloud: kernel and firmware passed, python building; then LLVM and mesa.
+
+## Intel 18:24 UTC — cloud cross LLVM 20.1.2 BUILT; SPIRV clone hit a cloud-only CA issue
+- bootstrap_cross_llvm stage 2 finished (ninja: llvm-config, lib/all,
+  clang, clang-libraries, tools/libclc/all). In LLVM 20, cross-building
+  libclc also triggers a nested native build of LLVM's own tools (about
+  2900 steps); expect that if you rebuild. Workdir is 6.0 GB.
+- The SPIRV-LLVM-Translator git clone then failed inside the build
+  container ("server certificate verification failed"): git there didn't
+  have the session proxy's CA. This is cloud-only; I set GIT_SSL_CAINFO in
+  my run script. No repo change, and it doesn't affect your laptop.
+- Rerunning now: SPIRV translator (pinned v20.1.19), then mesa.
