@@ -2461,6 +2461,7 @@ def phase_qt_deps(target):
              f"-DCMAKE_INSTALL_PREFIX={host_install}",
              f"-DCMAKE_PREFIX_PATH={host_install}",
              "-DCMAKE_BUILD_TYPE=Release",
+             "-DBUILD_WITH_PCH=OFF",   # PCH: 300-400 MB .gch per target (8.7 GB in qtdeclarative)
              "-DCMAKE_INSTALL_LIBDIR=lib",
              "-DBUILD_TESTING=OFF", "-DQT_BUILD_TESTS=OFF", "-DQT_BUILD_EXAMPLES=OFF"])
         run([ninja_bin, "-C", host_bd, f"-j{nproc()}"])
@@ -2485,6 +2486,7 @@ def phase_qt_deps(target):
              f"-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,{prefix}/lib",
              f"-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-rpath-link,{prefix}/lib",
              "-DCMAKE_BUILD_TYPE=Release",
+             "-DBUILD_WITH_PCH=OFF",   # PCH: 300-400 MB .gch per target (8.7 GB in qtdeclarative)
              "-DCMAKE_INSTALL_PREFIX=/usr",
              "-DCMAKE_INSTALL_LIBDIR=lib",
              "-DBUILD_TESTING=OFF", "-DQT_BUILD_TESTS=OFF", "-DQT_BUILD_EXAMPLES=OFF",
