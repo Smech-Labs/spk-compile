@@ -6425,11 +6425,17 @@ def phase_flatpak_fwupd_cross_deps(target):
                           cross_file=_meson_cross_file(), pkg_name="appstream", pkg_version=ver)
             continue
         e = env
-        if name == "fwupd":
-            pp = _host_python_module("jinja2", ["jinja2", "markupsafe"])
-            if pp:
-                e = dict(env)
-                e["PYTHONPATH"] = pp + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        # Build-time Python modules some meson builds import on the build
+        # machine: fwupd's code generators (jinja2), flatpak's
+        # variant-schema-compiler (pyparsing). Installed into BUILD_TMP only
+        # if the container lacks them.
+        host_py = {"fwupd": [("jinja2", ["jinja2", "markupsafe"])],
+                   "flatpak": [("pyparsing", ["pyparsing"])]}.get(name, [])
+        paths = [p for p in (_host_python_module(m, pkgs) for m, pkgs in host_py) if p]
+        if paths:
+            e = dict(env)
+            e["PYTHONPATH"] = ":".join(sorted(set(paths))) + (
+                ":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         _cross_generic(target, e, name, ver, url, kind, args)
     if not only:
         _require_cross_pkgconfig(target, FLATPAK_FWUPD_PC, "flatpak-fwupd-cross-deps incomplete")
