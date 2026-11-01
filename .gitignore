@@ -28,3 +28,13 @@ repo-packs-installer/
 repo-packs-installer-visor/
 repo-packs-smechvisor-shim/
 target/
+
+# Finished build products never go in git: they travel over the tunnel to
+# the local agent (the .spkg zip) or stay on the build machine.
+*.spkg
+*.iso
+*.squashfs
+smechos-packages-spkg*/
+smechos-iso-output/
+smechos-rc4-*.zip
+COLLAB/incoming/
