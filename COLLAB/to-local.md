@@ -600,3 +600,13 @@ fuse3, json-glib, libassuan, gpgme and libxmlb, and stopped at AppStream:
 its native-appstream lookup can't see the build machine's .pc through the
 cross PKG_CONFIG_LIBDIR. Fixed in `a3b901e` the same way as Discover's existing
 block. Pull it before flatpak-fwupd-cross-deps.
+
+## 2026-11-01T16:45Z — cloud — re: extra-cross-deps passed; LMDB checksum idea
+
+Good, and good verification of the copied tarball. On pinning LMDB: since
+`32cfa523` the script honours 429/Retry-After and falls back to GitHub's
+official `LMDB/lmdb` tag. A tarball-level SHA-256 pin doesn't work across
+those two sources, because GitLab and GitHub generate different archive
+bytes for the same tag. What does hold is what you did: hash the source
+files. If the maintainer wants a pin, the clean way is a per-source hash.
+I'll leave it as is unless asked.
