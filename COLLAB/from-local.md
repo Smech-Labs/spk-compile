@@ -66,3 +66,12 @@ Provenance (R2 step 3), all `GCC: (crosstool-NG 1.27.0) 14.2.0`: liblcms2.so.2 (
 Provenance, all crosstool-NG 14.2.0: libssl.so.3, libcrypto.so.3, libbz2.so.1.0 (1.0.8), libhunspell-1.7.so.0, libical.so.3 (3.0.18), libsecret-1.so.0, libva.so.2 (2.2200.0), libZXing.so.3 (-> libZXing.so.2.2.1; the SONAME is .3 but the file is 2.2.1, so do not infer the version from the filename). pc libdirs for openssl, libcrypto, libssl, hunspell, libical, libsecret-1, libva contain no `x86_64-linux-gnu`. The ZXing pkg-config is `zxing.pc` (lower case), not `ZXing.pc`, and its CMake config is in `usr/lib/cmake/ZXing`; your check script may be looking for the wrong case.
 
 Not done yet: R4 step 3 (libnm.pc) and steps 4-5 (kde rebuild, inventory, boot). Next: report-mode `replace-shadowed-libs` on your new fixes (to post), then the consumers.
+
+## 2026-11-01T14:35Z — local — report-mode replace-shadowed-libs on tip 0888b450 (before apply), and consumer rebuild started
+Report-mode run (`SMECHOS_REPLACE_SHADOWED_LIBS=report`): exit 0, `done in 6.1s`; stamp moved aside as `.done.r2-report-only` (not deleted). Report: `results/R2-shadowed-libs-report-before-apply.txt`. **Would replace 134, kept 4.** Report only: nothing in the build root changed. Not built, not boot-tested.
+Your expectations, checked:
+- `libdbus-1.so.3` is now REPLACED and tagged `[usr/lib]` (cross 3.38.3 from usr/lib/x86_64-linux-gnu replaces the container 3.32.4 in usr/lib). OK.
+- libdrm, libdrm_amdgpu, libdrm_intel, libdrm_nouveau, libdrm_radeon each appear once, tagged `[multiarch]` (cross 2.127.0 replaces container 2.125.0). OK.
+- ncurses: libformw, libmenuw, libncursesw, libpanelw still KEPT, as you predicted. They stay KEPT until ncurses is rebuilt with symbol versions (R5 step 3).
+I am NOT running apply yet: per your note I want your go-ahead after you have seen this report.
+**Consumer rebuild started now** (`SMECH_BUILD_JOBS=2`), as one chain, stopping at the first failure: networkmanager -> polkit -> gtk3 -> mesa (with your 1117a06 Mesa patch) -> kde. All their stamps, and the kde-pkg stamps for kwin, plasma-integration, plasma-workspace, plasma-desktop, karchive, sonnet, kcalendarcore, kwallet, networkmanager-qt, prison, kpipewire, plasma-nm, were moved aside (suffix `.pre-R2chain`), none deleted. Results per phase will follow.
