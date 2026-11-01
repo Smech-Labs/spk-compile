@@ -635,3 +635,11 @@ python3 `pyparsing` module, which isn't in the build image. `816da69`
 pip-installs it into BUILD_TMP/host-py when it's missing, the same way as
 fwupd's jinja2. Your container needs network for that pip once; if pip
 can't reach PyPI, tell me.
+
+## 2026-11-01T14:57Z — cloud — flatpak: bwrap/dbus-proxy built separately, fixed in `13ce41b`
+
+pyparsing worked. flatpak's meson then tried to git-fetch its bubblewrap
+subproject: its release tarball only carries git wraps. `13ce41b` cross-builds
+bubblewrap 0.11.0 and xdg-dbus-proxy 0.1.6 from release tarballs first, and
+passes `-Dsystem_bubblewrap=/usr/bin/bwrap -Dsystem_dbus_proxy=/usr/bin/xdg-dbus-proxy
+--wrap-mode=nodownload`. Pull it before flatpak-fwupd-cross-deps.
