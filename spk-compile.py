@@ -9680,60 +9680,118 @@ def _replace_shadowed_container_libs(target, apply=None):
     replaced, kept = [], []
     if not (os.path.isdir(top) and os.path.isdir(multi)):
         return replaced, kept
-    for name in sorted(os.listdir(top)):
-        new = os.path.join(top, name)
-        if not (name.startswith("lib") and ".so." in name) or os.path.islink(new) \
-                or not os.path.isfile(new) or not _is_cross_built(new):
-            continue
-        soname, new_vd = _elf_soname_and_verdefs(new)
-        if not soname:
-            continue
-        old_link = os.path.join(multi, soname)
-        if not os.path.lexists(old_link):
-            continue
-        old_real = os.path.realpath(old_link)
-        if not os.path.isfile(old_real) or os.path.samefile(old_real, new) \
-                or _is_cross_built(old_real):
-            continue
-        _old_soname, old_vd = _elf_soname_and_verdefs(old_real)
+
+    def _vkey(name):
+        return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", name)]
+
+    def _cross_by_soname(d):
+        """SONAME -> the cross-built file in d that counts: the one d's own
+        SONAME link resolves to, else the highest-versioned one. Several
+        cross builds of one library can sit side by side after a version
+        bump (libdrm 2.4.123 next to 2.4.127, seen on the real build root);
+        taking them in name order let the older one win."""
+        groups = {}
+        for name in os.listdir(d):
+            path = os.path.join(d, name)
+            if not (name.startswith("lib") and ".so." in name) or os.path.islink(path) \
+                    or not os.path.isfile(path) or not _is_cross_built(path):
+                continue
+            soname, vd = _elf_soname_and_verdefs(path)
+            if soname:
+                groups.setdefault(soname, []).append((path, vd))
+        chosen = {}
+        for soname, files in groups.items():
+            link = os.path.join(d, soname)
+            cur = os.path.realpath(link) if os.path.lexists(link) else None
+            pick = next((f for f in files if f[0] == cur), None) \
+                or max(files, key=lambda f: _vkey(os.path.basename(f[0])))
+            chosen[soname] = pick
+        return chosen
+
+    def _abi_missing(old_real, new_vd):
         # *_PRIVATE_<version> nodes (LIBDBUS_PRIVATE_1.14.10 vs 1.16.2) are
         # renamed every release by design and only the library's own
         # package's binaries bind to them -- exactly the dbus case this
         # function exists for, so they never count as an ABI downgrade.
-        missing = sorted(v for v in old_vd - new_vd if "PRIVATE" not in v.upper())
-        if missing:
-            kept.append((soname, new, old_real,
-                         "container copy defines version node(s) the cross build lacks: "
-                         + ", ".join(missing)))
-            continue
-        # Every container file in the multiarch dir that is this SONAME:
-        # the SONAME entry itself and its versioned real files (soname.*).
-        victims = []
-        for cand in [old_link] + glob.glob(glob.escape(old_link) + ".*"):
+        _s, old_vd = _elf_soname_and_verdefs(old_real)
+        return sorted(v for v in old_vd - new_vd if "PRIVATE" not in v.upper())
+
+    def _victims(d, soname):
+        """Every container file in d for this SONAME: the SONAME entry and its
+        versioned real files (soname.*), plus symlinks to them."""
+        out = []
+        link = os.path.join(d, soname)
+        for cand in [link] + glob.glob(glob.escape(link) + ".*"):
+            if not os.path.lexists(cand):
+                continue
             if os.path.islink(cand):
-                victims.append(cand)
+                tgt = os.path.realpath(cand)
+                if not os.path.isfile(tgt) or not _is_cross_built(tgt):
+                    out.append(cand)
             elif os.path.isfile(cand) and not _is_cross_built(cand) \
                     and _elf_soname_and_verdefs(cand)[0] == soname:
-                victims.append(cand)
-        detail = "removed: " + ", ".join(sorted(os.path.basename(v) for v in victims))
-        replaced.append((soname, new, old_real, detail))
-        if not apply:
+                out.append(cand)
+        return out
+
+    def _repoint_dangling(d, removed, link_target):
+        for other in os.listdir(d):
+            p = os.path.join(d, other)
+            if os.path.islink(p) and os.path.basename(os.readlink(p)) in removed \
+                    and not os.path.exists(p):
+                os.remove(p)
+                os.symlink(link_target, p)
+
+    def _consider(soname, new, new_vd, shadow_dir, direction):
+        old_link = os.path.join(shadow_dir, soname)
+        if not os.path.lexists(old_link):
+            return None
+        old_real = os.path.realpath(old_link)
+        if not os.path.isfile(old_real) or os.path.samefile(old_real, new) \
+                or _is_cross_built(old_real):
+            return None
+        missing = _abi_missing(old_real, new_vd)
+        if missing:
+            kept.append((soname, new, old_real,
+                         f"[{direction}] container copy defines version node(s) the cross "
+                         "build lacks: " + ", ".join(missing)))
+            return None
+        victims = _victims(shadow_dir, soname)
+        replaced.append((soname, new, old_real, f"[{direction}] removed: "
+                         + ", ".join(sorted(os.path.basename(v) for v in victims))))
+        return victims
+
+    # Direction 1 (the common one): cross build in usr/lib, container copy in
+    # the multiarch dir, which ld.so.conf searches first. Copy the cross
+    # build in (a copy, not a symlink: ldconfig re-points a SONAME link at
+    # the highest-numbered file in a directory).
+    for soname, (new, new_vd) in sorted(_cross_by_soname(top).items()):
+        victims = _consider(soname, new, new_vd, multi, "multiarch")
+        if victims is None or not apply:
             continue
         removed = {os.path.basename(v) for v in victims}
         for v in victims:
             os.remove(v)
-        dst = os.path.join(multi, name)
-        shutil.copy2(new, dst)
+        name = os.path.basename(new)
+        shutil.copy2(new, os.path.join(multi, name))
         if name != soname:
-            os.symlink(name, old_link)
-        # Dev links (libfoo.so) and anything else in the multiarch dir that
-        # pointed at a file just removed would now dangle: re-point them.
-        for other in os.listdir(multi):
-            p = os.path.join(multi, other)
-            if os.path.islink(p) and os.path.basename(os.readlink(p)) in removed \
-                    and not os.path.exists(p):
-                os.remove(p)
-                os.symlink(name, p)
+            os.symlink(name, os.path.join(multi, soname))
+        _repoint_dangling(multi, removed, name)
+
+    # Direction 2 (inverted, libdbus-1 on the real build root): the cross
+    # build lives only in the multiarch dir and usr/lib still holds a
+    # container copy. The runtime loader already prefers the multiarch dir,
+    # but every link step's -L{target}/usr/lib picks up the container copy.
+    # Point usr/lib's SONAME at the cross build instead.
+    for soname, (new, new_vd) in sorted(_cross_by_soname(multi).items()):
+        victims = _consider(soname, new, new_vd, top, "usr/lib")
+        if victims is None or not apply:
+            continue
+        removed = {os.path.basename(v) for v in victims}
+        for v in victims:
+            os.remove(v)
+        rel = f"{MULTIARCH_TRIPLET}/{os.path.basename(new)}"
+        os.symlink(rel, os.path.join(top, soname))
+        _repoint_dangling(top, removed, rel)
 
     report = os.path.join(sources(target), "shadowed-libs-report.txt")
     with open(report, "w") as f:

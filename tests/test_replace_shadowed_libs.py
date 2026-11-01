@@ -77,6 +77,27 @@ class ReplaceShadowedLibs(unittest.TestCase):
         L(os.path.join(self.multi, "libdbus-1.so.3.32.4"), "libdbus-1.so.3",
           ["LIBDBUS_1_3", "LIBDBUS_PRIVATE_1.14.10"], None)
         os.symlink("libdbus-1.so.3.32.4", os.path.join(self.multi, "libdbus-1.so.3"))
+        # 1d. inverted layout (libdbus-1 on the real build root, R1): cross
+        # build only in the multiarch dir, container copy in usr/lib, with a
+        # dev link chain libinv.so -> libinv.so.3 -> libinv.so.3.32.4.
+        L(os.path.join(self.multi, "libinv.so.3.38.3"), "libinv.so.3", ["INV_1", "INV_2"], CROSS)
+        os.symlink("libinv.so.3.38.3", os.path.join(self.multi, "libinv.so.3"))
+        L(os.path.join(self.top, "libinv.so.3.32.4"), "libinv.so.3", ["INV_1"], None)
+        os.symlink("libinv.so.3.32.4", os.path.join(self.top, "libinv.so.3"))
+        os.symlink("libinv.so.3", os.path.join(self.top, "libinv.so"))
+        # 1e. two cross builds of one library in usr/lib (libdrm 2.4.123 next
+        # to 2.4.127, R1); the SONAME link points at the newer one, which
+        # must win even though the older one sorts first.
+        L(os.path.join(self.top, "libdrmx.so.2.4.123"), "libdrmx.so.2", ["DRM_1"], CROSS)
+        L(os.path.join(self.top, "libdrmx.so.2.4.127"), "libdrmx.so.2", ["DRM_1"], CROSS)
+        os.symlink("libdrmx.so.2.4.127", os.path.join(self.top, "libdrmx.so.2"))
+        L(os.path.join(self.multi, "libdrmx.so.2.4.120"), "libdrmx.so.2", ["DRM_1"], None)
+        os.symlink("libdrmx.so.2.4.120", os.path.join(self.multi, "libdrmx.so.2"))
+        # 1f. same, but no SONAME link in usr/lib: the highest version wins.
+        L(os.path.join(self.top, "libnolink.so.1.9.0"), "libnolink.so.1", ["NL_1"], CROSS)
+        L(os.path.join(self.top, "libnolink.so.1.10.0"), "libnolink.so.1", ["NL_1"], CROSS)
+        L(os.path.join(self.multi, "libnolink.so.1.2.0"), "libnolink.so.1", ["NL_1"], None)
+        os.symlink("libnolink.so.1.2.0", os.path.join(self.multi, "libnolink.so.1"))
         # 2. ABI downgrade: container defines BAR_3 that the cross build lacks.
         L(os.path.join(self.top, "libbar.so.2.0.0"), "libbar.so.2", ["BAR_1"], CROSS)
         L(os.path.join(self.multi, "libbar.so.2.5.0"), "libbar.so.2", ["BAR_1", "BAR_3"], None)
@@ -118,7 +139,8 @@ class ReplaceShadowedLibs(unittest.TestCase):
     def test_report_only_changes_nothing(self):
         before = sorted(os.listdir(self.multi))
         replaced, kept = spk._replace_shadowed_container_libs(self.target, apply=False)
-        self.assertEqual(sorted(r[0] for r in replaced), ["libdbus-1.so.3", "libfoo.so.1"])
+        self.assertEqual(sorted(r[0] for r in replaced),
+                         ["libdbus-1.so.3", "libdrmx.so.2", "libfoo.so.1", "libinv.so.3", "libnolink.so.1"])
         self.assertEqual(sorted(os.listdir(self.multi)), before)
 
     def test_env_disable(self):
@@ -131,7 +153,8 @@ class ReplaceShadowedLibs(unittest.TestCase):
         self.assertFalse(spk._is_cross_built(root(self.cache()["libfoo.so.1"])))
 
         replaced, kept = spk._replace_shadowed_container_libs(self.target)
-        self.assertEqual(sorted(r[0] for r in replaced), ["libdbus-1.so.3", "libfoo.so.1"])
+        self.assertEqual(sorted(r[0] for r in replaced),
+                         ["libdbus-1.so.3", "libdrmx.so.2", "libfoo.so.1", "libinv.so.3", "libnolink.so.1"])
         self.assertEqual([k[0] for k in kept], ["libbar.so.2"])
         self.assertIn("BAR_3", kept[0][3])
 
@@ -145,9 +168,22 @@ class ReplaceShadowedLibs(unittest.TestCase):
         for n in ("libbar.so.2.5.0", "libkf.so.6.1.0", "libonly.so.3.0.0", "libdeb.so.1.0.0"):
             self.assertIn(n, names)
 
+        # 1e/1f: the version the SONAME link names (or the highest) won.
+        self.assertEqual(os.readlink(os.path.join(self.multi, "libdrmx.so.2")), "libdrmx.so.2.4.127")
+        self.assertEqual(os.readlink(os.path.join(self.multi, "libnolink.so.1")), "libnolink.so.1.10.0")
+        self.assertNotIn("libdrmx.so.2.4.123", names)
+        # 1d: usr/lib's SONAME and dev link now reach the cross build.
+        self.assertNotIn("libinv.so.3.32.4", os.listdir(self.top))
+        self.assertEqual(os.readlink(os.path.join(self.top, "libinv.so.3")),
+                         f"{spk.MULTIARCH_TRIPLET}/libinv.so.3.38.3")
+        self.assertTrue(spk._is_cross_built(os.path.realpath(os.path.join(self.top, "libinv.so"))))
+
         c = self.cache()
         self.assertTrue(spk._is_cross_built(root(c["libfoo.so.1"])), c["libfoo.so.1"])
         self.assertTrue(spk._is_cross_built(root(c["libdbus-1.so.3"])), c["libdbus-1.so.3"])
+        for so in ("libinv.so.3", "libdrmx.so.2", "libnolink.so.1"):
+            self.assertTrue(spk._is_cross_built(root(c[so])), (so, c[so]))
+        self.assertTrue(os.path.realpath(root(c["libdrmx.so.2"])).endswith("2.4.127"), c["libdrmx.so.2"])
         self.assertFalse(spk._is_cross_built(root(c["libbar.so.2"])))   # kept on purpose
         with open(os.path.join(os.path.dirname(self.target), "spk-compile-sources",
                                "shadowed-libs-report.txt")) as f:
