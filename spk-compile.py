@@ -953,6 +953,9 @@ def _meson_cross_file():
         """))
     return path
 
+_CMAKE_TOOLCHAIN_REV = "# smechos-cmake-toolchain rev 2 (host python pinned)"
+
+
 def _cmake_cross_toolchain_file():
     """Generate (once per process) a CMake toolchain file pointing at the
     RC4/FNDE cross-toolchain (CROSS_TRIPLET), for CMake-based cross phases
@@ -993,13 +996,15 @@ def _cmake_cross_toolchain_file():
         with open(path) as f:
             cached_txt = f.read()
         expected_cc = f"{CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-gcc"
-        if f"set(CMAKE_C_COMPILER   {expected_cc})" in cached_txt and os.path.isfile(expected_cc):
+        if (f"set(CMAKE_C_COMPILER   {expected_cc})" in cached_txt and os.path.isfile(expected_cc)
+                and _CMAKE_TOOLCHAIN_REV in cached_txt):
             return path
         log(f"Stale {path} (doesn't match this process's CROSS_TOOLCHAIN_BIN "
             f"= {CROSS_TOOLCHAIN_BIN}, or that compiler doesn't exist here) "
             "-- regenerating.", color=YELLOW)
     ensure(BUILD_TMP)
     wrapper = _cross_exe_wrapper()
+    host_py = shutil.which("python3", path="/usr/bin:/bin") or "/usr/bin/python3"
     with open(path, "w") as f:
         f.write(textwrap.dedent(f"""\
             set(CMAKE_SYSTEM_NAME Linux)
@@ -1010,6 +1015,14 @@ def _cmake_cross_toolchain_file():
             set(CMAKE_RANLIB       {CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-ranlib)
             set(CMAKE_STRIP        {CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-strip)
             set(CMAKE_CROSSCOMPILING_EMULATOR "{wrapper}")
+            # Build-time scripts (breeze-icons' generate-24px-versions.py
+            # needs lxml, ...) run on the build machine: never the target's
+            # cross-built python3, which FindPython otherwise picks from the
+            # target prefix once the python phase has run.
+            set(Python3_EXECUTABLE {host_py} CACHE FILEPATH "build machine python")
+            set(Python_EXECUTABLE  {host_py} CACHE FILEPATH "build machine python")
+            set(PYTHON_EXECUTABLE  {host_py} CACHE FILEPATH "build machine python")
+            {_CMAKE_TOOLCHAIN_REV}
         """))
     return path
 
