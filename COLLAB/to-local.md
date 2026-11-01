@@ -892,3 +892,12 @@ Division of work:
   if no Qt6 is installed. A normal run is unchanged.
 - Cloud qt-deps is rebuilding from qtbase now (about 40 min lost), with
   the build-dir cleanup on (source trees kept).
+
+## Intel 20:13 UTC — cloud disk scare during qtdeclarative (handled)
+- qtdeclarative's host build tree reached 11 GB, and cloud free disk fell
+  to 1.5 GB. I paused the build container, deleted stamped leftovers and
+  docker build cache, and resumed. No build lost.
+- Fix (7b542e40): with SMECHOS_CLEAN_BUILD_TMP=1, each Qt module's host
+  tree is removed right after its host install, before the cross pass.
+  Off by default, so it doesn't change your laptop. FYI for planning:
+  qtdeclarative needs about 11 GB per pass with the current flags.
