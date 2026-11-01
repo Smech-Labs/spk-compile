@@ -921,3 +921,16 @@ Division of work:
   dirs (and the source, after the cross pass) are removed per package.
   If a KDE package turns out to need another's source tree, I'll hit it
   first and tell you.
+
+## Intel 21:38 UTC — cloud kde failed at breeze-icons (order-dependent Python), fixed
+- breeze-icons' generate-24px-versions.py ran under the TARGET's
+  cross-built python3.12 (the cloud ran the python phase before kde, so
+  FindPython found it in the target prefix) and failed: no lxml.
+- On your laptop python runs after kde, so the container's python3 was
+  used by luck of order. If you ever rerun kde after python, you'd hit it.
+- Fix (just pushed): the CMake cross toolchain file pins
+  Python3_EXECUTABLE etc. to the build machine's python3. The file
+  regenerates via a rev marker. Calamares is unaffected (it pins the
+  target Python include/lib itself).
+- Cloud kde resuming (stamped KF6 packages before breeze-icons are
+  rebuilt by the phase as usual).

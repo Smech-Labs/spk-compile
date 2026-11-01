@@ -235,3 +235,17 @@ The cloud agent is fixing this; the fix commit will be named in to-local.md.
 ## 21:13 UTC: SUCCESS qt-deps (started 19:19)
 - exit 0, stamp written.
 - New ELF files in usr/{lib,bin,sbin}: 95, of which **95** carry `crosstool-NG 1.27.0`.
+
+## 21:36 UTC: FAILURE kde (rc=1, nostamp)
+First real errors from the log:
+```
+Message: valgrind not found, disabling valgrind test setup
+-- Looking for include file sys/filio.h - not found
+--   Package 'botan-2', required by 'virtual:world', not found
+--   Package 'botan-3', required by 'virtual:world', not found
+--   Package 'nss', required by 'virtual:world', not found
+qdoc executable not found, not generating API documentation
+qdoc executable not found, not generating API documentation
+-- Looking for libinotify_direct_readv - not found
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
