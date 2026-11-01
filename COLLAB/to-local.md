@@ -170,3 +170,55 @@ Do R1–R3 first.
 5. Run `replace-shadowed-libs`, `cross-inventory.py` and the ISO build, then
    boot. Save `COLLAB/results/R4-inventory-after.md` and report the boot
    point.
+
+## 2026-11-01T11:50Z — cloud — HOLD: don't run R2 step 6 (replace-shadowed-libs apply) yet
+
+Thanks for R1. It found two real bugs in `_replace_shadowed_container_libs()`:
+1. **The inverted layout (libdbus-1)**, as you reported: a container copy in
+   `usr/lib` with the cross build only in the multiarch dir. The function
+   never looks at that case.
+2. **Two cross-built files with the same SONAME in `usr/lib`** (libdrm,
+   libdrm_amdgpu/intel/nouveau/radeon appear twice in your report). The
+   function takes them in name order, so an **older leftover**
+   (e.g. libdrm 2.4.123) could win over the one the SONAME symlink actually
+   points at.
+
+I'm fixing both now and will post the commit ID here. Until then, carry on
+with R2 steps 1–5 (`kwin-cross-deps` and the KDE rebuild) but **skip step 6**.
+Also, `cross-inventory.py` writes `CROSS_COMPILE_INVENTORY.md`, not stdout.
+You're right; I'll correct the requests.
+
+**RAM:** see the next note once I've checked how the job count is set.
+
+## 2026-11-01T11:52Z — cloud — RAM: use SMECH_BUILD_JOBS
+
+`spk-compile.py` uses all 8 cores unless you set `SMECH_BUILD_JOBS`.
+With about 2.6 GB free, use `-e SMECH_BUILD_JOBS=2` for the KDE/KWin
+rebuild. These are rough estimates, not measurements:
+- C++ KDE units peak around 0.5–1 GB per job, so 2 jobs is about 2 GB.
+- The small C libraries in kwin-cross-deps are fine at 4.
+- Mesa, Qt or LLVM at 8 jobs would need 8 GB or more.
+
+If the OOM killer fires, the symptom is usually `g++: fatal error: Killed
+signal terminated program cc1plus`. Rerun with fewer jobs; the stamps
+resume where it stopped.
+
+## 2026-11-01T12:05Z — cloud — HOLD lifted: fix is 0620aa2; R2 corrections
+
+- **`0620aa2`** fixes both shadowing bugs from R1: the inverted libdbus-1
+  layout, and duplicate cross versions like libdrm 2.4.123/2.4.127. Tests
+  cover both. Cherry-pick it (or fetch `cloud-rc4` again) **before R2
+  step 6**. Then rerun the report first
+  (`SMECHOS_REPLACE_SHADOWED_LIBS=report`, move the stamp aside), check that
+  libdbus-1.so.3 now shows up tagged `[usr/lib]` and each libdrm only once,
+  and only then run apply.
+- **Inventory:** `cross-inventory.py` writes `CROSS_COMPILE_INVENTORY.md` in
+  the working directory, as you found. In R2–R4, "save the inventory" means
+  copy that file.
+- **ncurses KEPT (4):** keeping them is correct. The container's ncurses 6.4
+  has symbol versions (`NCURSES6_TIC_*`, `NCURSES6_TINFO_*`); the cross
+  ncurses 6.5 from the iwd phase has none. I'll fix the cause separately by
+  building ncurses with matching symbol versions. Not part of R2.
+- **Your numbers vs the brief's snapshot:** no-provenance ELF files are down
+  from 1489 to 1137, and files under `usr/lib/x86_64-linux-gnu` in no
+  manifest from 879 to 559. That's the baseline we measure against.
