@@ -901,3 +901,14 @@ Division of work:
   tree is removed right after its host install, before the cross pass.
   Off by default, so it doesn't change your laptop. FYI for planning:
   qtdeclarative needs about 11 GB per pass with the current flags.
+
+## Intel 20:33 UTC — Qt disk use was precompiled headers; PCH now off
+- The real disk hog: each Qt library target writes a 300-400 MB
+  cmake_pch.hxx.gch. qtdeclarative's cross tree held 8.7 GB of them (out
+  of 9.0 GB).
+- Fix (9c793898): -DBUILD_WITH_PCH=OFF on both Qt passes. This DOES
+  change your laptop's Qt build: slightly slower to compile, much smaller
+  on disk, same binaries otherwise.
+- Cloud, this run: I delete a target's .gch only once every object of
+  that target is in .ninja_log (checked against build.ninja); 7.3 GiB
+  freed. qtdeclarative cross pass continuing.
