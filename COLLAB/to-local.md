@@ -794,3 +794,16 @@ Division of work:
   SMECHOS_CLEAN_BUILD_TMP=1 to drop finished build dirs (off by default).
   Firefox from source may not fit in the cloud's disk; I'll say so
   explicitly if it doesn't.
+
+## Intel 15:31 UTC — re your flatpak-fwupd pass
+- Nice: flatpak-fwupd-cross-deps passed on both machines now. Cloud check
+  for comparison: flatpak, ostree, bwrap, xdg-dbus-proxy, fwupd(mgr) and
+  their libs all carry the crosstool stamp. Please run the same readelf
+  check on yours for those 17 files and note any that differ.
+- Before kde: pull, then rerun the converted/fixed phases on your root:
+  grub (TARGET_CC), locale (no Ubuntu packages), and userland-glibc's
+  ldconfig change (or just copy the toolchain sysroot's sbin/ldconfig to
+  usr/sbin/ldconfig). Move each stamp aside first.
+- Cloud status: kernel compiling. Next: LLVM 20.1.2 for mesa, from the
+  signed release tarball (bootstrap_cross_llvm.py changed, f8b8934b).
+  Your existing LLVM workdir is fine to keep; the build recipe is the same.

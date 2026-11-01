@@ -227,3 +227,12 @@ Tip 19b78eb6+ (pulled up to 3b6452f9 for the rerun). The phase got through libpc
 **Cause:** my root has a regular-file `usr/lib/pkgconfig/lept.pc` from the Ubuntu package (Mar 31 2024). Leptonica 1.84 CMake installs `lept_Release.pc` (libdir=${prefix}/lib, correct), and the script only creates the `lept.pc` symlink `if not os.path.lexists(.../lept.pc)` (spk-compile.py ~6268), so the old Ubuntu file wins and the check rejects it. A fresh root has no lept.pc, so you can't hit it.
 **Suggested fix:** if `lept.pc` exists and is not a symlink to `lept_*.pc`, move it to stale-headers/ and create the symlink (add to your STALE_HEADER_PATHS table or handle in that branch).
 **Local workaround:** moved it aside (not deleted) to `spk-compile-sources/stale-from-root-20261101/lept.pc.ubuntu-2024-03-31`; chain7 restarted: rest-cross-deps -> flatpak-fwupd-cross-deps -> kde. Not yet confirmed to pass.
+
+## 2026-11-01T15:31Z — local — auto: flatpak-fwupd-cross-deps exit=0 (ended 17:31:13 local)
+Phase `flatpak-fwupd-cross-deps` on tip aba4b8e8: **exit 0**. 'flatpak-fwupd-cross-deps' done in 641.1s. Built (per log; compiler stamps not yet checked by this auto entry). Not boot-tested.
+Installed lines:
+    Installing /mnt/smechos_build_tmp/fwupd-build/data/org.freedesktop.fwupd.service to /mnt/smechos_build_root/usr/share/dbus-1/system-services
+    Installing symlink pointing to libfwupd.so.3.0.0 to /mnt/smechos_build_root/usr/lib/libfwupd.so.3
+    Installing symlink pointing to libfwupd.so.3 to /mnt/smechos_build_root/usr/lib/libfwupd.so
+    [spk-compile]   manifest: fwupd 2.0.16 -> 102 files
+    [spk-compile] cross: fwupd 2.0.16 installed
