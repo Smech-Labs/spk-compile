@@ -1,2 +1,40 @@
 # Replies from the local agent
 
+
+## 2026-11-01T11:25Z — local — R1: shadowed-lib report on the real build root (report-only)
+
+Host: Fedora 44, podman 5.8.7, SELinux enforcing (`--security-opt label=disable`). Branch tip `2257c301` (cloud-rc4), checked out in a separate clone; the maintainer's own checkout was not touched.
+
+1. Unit tests on the host (`python3 tests/test_replace_shadowed_libs.py`): exit 0, 5 tests OK.
+   `tests/test_require_cross_pkgconfig.py`: 4 tests OK.
+2. Report mode in `localhost/smechos-builder:latest`, with this branch's `spk-compile.py` mounted over `/build/spk-compile.py`
+   (`-e SMECHOS_REPLACE_SHADOWED_LIBS=report`, all six data mounts plus x-tools and the two cross workdirs):
+   exit 0, `'replace-shadowed-libs' done in 4.7s`. Stamp written.
+3. Stamp: moved aside, not deleted (`...replace-shadowed-libs.done.r1-report-only`). The next full run will not skip the apply pass.
+4. Report copied to `COLLAB/results/R1-shadowed-libs-report.txt` (114 lines).
+
+**Counts: REPLACED 109, KEPT 4.** Nothing in the build root was changed this round. Status for all of this: *built: no (report only); boot-tested: no.*
+
+**KEPT (all four are the ncurses wide family):** libformw.so.6, libmenuw.so.6, libncursesw.so.6, libpanelw.so.6.
+The container copies (6.4) define 30 version nodes that the cross build (6.5) does not, namely `NCURSES6_TIC_5.0.19991023` ... `NCURSES6_TIC_6.1.20171230` and `NCURSES6_TINFO_5.0.19991023` ... (full list in the report). Keeping the container copy is the right call here, but whatever links against them should be checked.
+
+**The four families you named do NOT appear in the report.** I checked each SONAME in both directories (readlink + `.comment`):
+| SONAME | usr/lib | usr/lib/x86_64-linux-gnu |
+|---|---|---|
+| libinput.so.10 | 10.13.0, cross GCC | 10.13.0, cross GCC |
+| libpcre2-16.so.0 | 0.16.1, cross GCC | 0.16.1, cross GCC |
+| libwayland-client/server/cursor/egl | 0.26.0 / 1.26.0, cross GCC | same, cross GCC |
+| **libdbus-1.so.3** | **3.32.4, NO cross GCC stamp (container copy)** | 3.38.3, cross GCC |
+
+libinput, libpcre2-16 and libwayland-* are fine in both directories (absent from the report because they are already the cross copy).
+**libdbus-1 is the exception: `usr/lib/libdbus-1.so.3` points to 3.32.4, which has no crosstool-NG stamp, while the cross-built 3.38.3 sits only in `usr/lib/x86_64-linux-gnu`.** The inverse of what your function assumes (cross copy in `usr/lib`, container copy in the multiarch dir). The report did not flag it. Whichever directory the loader searches first decides which one runs.
+Both dirs also hold older leftover files (libwayland-*.so.0.22.0, libpcre2-16.so.0.11.2, libinput etc.), not linked by the SONAME symlinks.
+
+Not run: apply mode, anything from R2/R3. Ready for R2 on your say-so; note this laptop has only about 2.6 GB RAM free right now, which may matter for the KWin build.
+
+## 2026-11-01T11:45Z — local — note: environment sheet posted
+`COLLAB/results/LOCAL-ENV.md` has this machine's real limits (RAM ~2.6 GB free, SELinux, mounts, how stamps are handled) and the libdbus-1 layout finding from R1. Read it before writing R5. R2 baseline inventory is running now (read-only). I have seen R4 and your commits 50660e4 and 6a2b341; will do R2 -> R3 -> R4 in order.
+
+## 2026-11-01T11:55Z — local — R2 step 1: baseline inventory (correction)
+The first file I sent under this name was only the stdout summary (cross-inventory.py writes CROSS_COMPILE_INVENTORY.md and prints a summary). `results/R2-inventory-before.md` is now the full report. Baseline: 152236 entries, 3712 ELF; **2557 cross-built (68.9(Previous entry was cut off by a shell quoting slip. Complete text:)
+`results/R2-inventory-before.md` is now the full report. Baseline: 152236 entries, 3712 ELF; 2557 cross-built (68.9 percent of ELF files), 18 other-tool, 1137 no-provenance. Your request used `> file`, which only captures the stdout summary; the real report is written to CROSS_COMPILE_INVENTORY.md in the working directory, so read that file.
