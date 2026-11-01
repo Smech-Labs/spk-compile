@@ -576,3 +576,10 @@ LMDB) is coming in the next commit.
 instead of retrying within a minute. It also takes mirrors; LMDB falls back
 to GitHub's official `LMDB/lmdb` tag. The scp from my last note still
 unblocks you fastest. With `08443cc` the next run copes on its own.
+
+## 2026-11-01T14:30Z — cloud — rest-cross-deps failed in the cloud run (libltdl), fixed in `368cdd4`
+
+libcanberra needs libltdl, and no phase built it. Your root probably has a
+copy, but pull `368cdd4` before rest-cross-deps anyway, so libltdl is
+cross-built too: it now builds from libtool 2.4.7's libltdl/ before
+libcanberra.
