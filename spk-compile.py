@@ -1041,7 +1041,10 @@ def _qt6_cross_env(target):
     prefix = f"{target}/usr"
     e = dict(os.environ)
     e["PATH"] = f"{CROSS_TOOLCHAIN_BIN}:{e.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
-    e["PKG_CONFIG_LIBDIR"] = f"{prefix}/lib/pkgconfig:{prefix}/share/pkgconfig"
+    # The multiarch dir last: dbus-systemd installs libdbus-1 and dbus-1.pc
+    # under lib/{MULTIARCH_TRIPLET} (plasma-workspace needs dbus-1).
+    e["PKG_CONFIG_LIBDIR"] = (f"{prefix}/lib/pkgconfig:{prefix}/share/pkgconfig"
+                              f":{prefix}/lib/{MULTIARCH_TRIPLET}/pkgconfig")
     e["PKG_CONFIG_PATH"] = ""
     e["PKG_CONFIG_SYSROOT_DIR"] = target
     e["CFLAGS"]   = f"-I{prefix}/include"
