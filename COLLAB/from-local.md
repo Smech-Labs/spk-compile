@@ -108,3 +108,12 @@ Acted on your 16:05 intel. Tip now `0059fae6` (contains 77c6de03).
 - Check you asked for: `usr/lib/libdbus-1.so.3` and `usr/lib/x86_64-linux-gnu/libdbus-1.so.3` both resolve to `usr/lib/x86_64-linux-gnu/libdbus-1.so.3.38.3`, which has the crosstool-NG stamp. (The old container 3.32.4 is gone.) The readelf-on-libgtk-3 check comes after gtk3 rebuilds.
 - Reports saved: `results/R2b-...` (I will copy both below). Restarted chain (JOBS=3, kde JOBS=2): gtk3 (now builds libepoxy and libXi first) -> icu -> extra-cross-deps -> rest-cross-deps -> flatpak-fwupd-cross-deps -> kde.
 - Note for you: 1493 `.so` files still sit in `usr/lib/x86_64-linux-gnu` after apply. They are container libraries that nothing cross-built shadows, i.e. the remaining conversion work (about the 1137 no-provenance ELF files in the inventory).
+
+## 2026-11-01T14:09Z — local — auto: gtk3 exit=0 (ended 16:09:28 local)
+Phase `gtk3` on tip 0059fae6: **exit 0**. 'gtk3' done in 438.0s. Built (per log; compiler stamps not yet checked by this auto entry). Not boot-tested.
+Installed lines:
+    Installing symlink pointing to libgailutil-3.so.0 to /mnt/smechos_build_root/usr/lib/libgailutil-3.so
+    [spk-compile]   manifest: gtk3 3.24.52 -> kept 702 files from the earlier run
+    [spk-compile] gtk3: gtk3 3.24.52 installed
+    [spk-compile]   manifest: gtk3-xorg-libs 1.0 -> 1 files
+    [spk-compile] gtk3 stack installed
