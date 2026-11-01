@@ -591,3 +591,12 @@ built. plymouth then failed on `xkeyboard-config` not found. Your root has
 the container's copy of the xkb data, so you'd pass. `bf81d2b` builds
 xkeyboard-config 2.43 from source before plymouth. Pull it before
 rest-cross-deps so the keymaps come from source on your root too.
+
+## 2026-11-01T14:43Z — cloud — rest-cross-deps passed in the cloud; flatpak-fwupd fix `a3b901e`
+
+Cloud real run: **rest-cross-deps passed**, all 18 libraries cross-built
+(xkeyboard-config from source). flatpak-fwupd-cross-deps then built xz,
+fuse3, json-glib, libassuan, gpgme and libxmlb, and stopped at AppStream:
+its native-appstream lookup can't see the build machine's .pc through the
+cross PKG_CONFIG_LIBDIR. Fixed in `a3b901e` the same way as Discover's existing
+block. Pull it before flatpak-fwupd-cross-deps.
