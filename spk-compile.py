@@ -5880,14 +5880,18 @@ MEDIA_CROSS_PC = ("vpx", "libavcodec", "libavformat", "libavfilter", "libavutil"
                   "libswscale", "libswresample", "freerdp3", "freerdp-server3", "winpr3")
 
 
-def _cross_generic(target, env, name, ver, url, kind, args, root_args=True, tarname=None):
+def _cross_generic(target, env, name, ver, url, kind, args, root_args=True, tarname=None,
+                   patch=None):
     """One package via autotools/meson/cmake into {target}/usr with the cross
-    env, CMake searches rooted at the target (_cmake_target_root_args)."""
+    env, CMake searches rooted at the target (_cmake_target_root_args).
+    patch: optional callable(sdir) run on the fresh source tree (meson/cmake)."""
     prefix = f"{target}/usr"
     if kind == "autotools":
         _cross_autotools_pkg(target, env, name, ver, url, args=args, tarname=tarname)
         return
     sdir = _fetch_extract(target, name, ver, url)
+    if patch:
+        patch(sdir)
     bdir = os.path.join(BUILD_TMP, f"{name}-build")
     shutil.rmtree(bdir, ignore_errors=True)
     if kind == "meson":
@@ -6452,9 +6456,25 @@ def phase_flatpak_fwupd_cross_deps(target):
             e = dict(env)
             e["PYTHONPATH"] = ":".join(sorted(set(paths))) + (
                 ":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        _cross_generic(target, e, name, ver, url, kind, args)
+        _cross_generic(target, e, name, ver, url, kind, args,
+                       patch=_patch_flatpak_system_exe_check if name == "flatpak" else None)
     if not only:
         _require_cross_pkgconfig(target, FLATPAK_FWUPD_PC, "flatpak-fwupd-cross-deps incomplete")
+
+
+def _patch_flatpak_system_exe_check(sdir):
+    """flatpak's meson.build runs -Dsystem_bubblewrap/-Dsystem_dbus_proxy with
+    --version whenever it can run host binaries. Our cross file can (same
+    arch), so it ran the BUILD CONTAINER's /usr/bin/bwrap (Ubuntu 0.9.0) and
+    refused it, although the target gets the cross-built 0.11.0 at that path.
+    Skip the probe; the version is guaranteed by the bubblewrap entry above."""
+    mb = os.path.join(sdir, "meson.build")
+    s = open(mb).read()
+    old = "    if can_run_host_binaries\n      result = run_command(\n        value, '--version',"
+    if old not in s:
+        err("flatpak meson.build: system executable --version probe not found; recheck patch")
+    open(mb, "w").write(s.replace(old, "    if false\n      result = run_command(\n        value, '--version',", 1))
+    log("flatpak: skipped host --version probe of system bwrap/xdg-dbus-proxy", color=GREEN)
 
 
 def phase_kde(target):
