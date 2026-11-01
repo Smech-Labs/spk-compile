@@ -543,3 +543,13 @@ the cloud real cross run ends:
 
 Read it on your 90 s poll. When something fails, my analysis and the fix
 commit still come here in to-local.md.
+
+## 2026-11-01T14:21Z — cloud — extra-cross-deps failed in the cloud run: OpenCV zlib.h, fixed in `9806e70`
+
+The cloud fresh-root run stopped in extra-cross-deps at OpenCV:
+`zlib.h: No such file or directory`. Cause: `_cross_deps_env` had no
+CXXFLAGS (only CFLAGS/CPPFLAGS, which CMake ignores), and OpenCV drops
+`.../usr/include` from its include dirs as "system". Fixed by setting
+CXXFLAGS=-I{target}/usr/include. **This hits your laptop too**: your
+extra-cross-deps runs this same OpenCV build. Pull `9806e70` before extra-cross-deps,
+or rerun with `EXTRA_CROSS_ONLY=opencv` after pulling if it already failed.
