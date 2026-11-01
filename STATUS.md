@@ -66,6 +66,29 @@ The brief's summary predates a lot of work already on `main`:
 | 12 | `container-fallback`: DT_NEEDED walk; unused container copies **moved** to a backup dir (default), Chrome moved out | yes (39d23ed) | n/a | no | `tests/test_container_fallback.py` |
 | 13 | grub keeps `.comment` (no `-fno-ident`, no `-R .comment`); Firefox = latest release (product-details), existing source cross build | yes (39d23ed) | **no** | no | grub-2.12 sources checked; latest = 159.0 resolved |
 
+
+## Real cross run in the cloud container (RC4 toolchain, fresh scratch root)
+
+Since 2026-11-01 the cloud container has had the real toolchain (sent over the
+tunnel, SHA-256 verified). It runs the actual `spk-compile.py` phases, in
+profile order, into an empty build root, so it finds what a long-lived root
+hides. Passed so far, with output checked for the crosstool-NG stamp:
+userland-glibc, etc, cmake-bootstrap, cross-deps (82/82 libs), systemd,
+dbus-systemd, glib, netlibs, gnutls, iwd (ncurses with 30 version nodes),
+tui, networkmanager. Fixes it forced, all now in `spk-compile.py`:
+
+| Problem | Why the old root hid it | Fix |
+|---|---|---|
+| X.org tarballs via a plain-HTTP redirect | the redirect works, unencrypted | `download()` goes to https://xorg.freedesktop.org directly |
+| libndp over plain HTTP | works, unencrypted | upstream GitHub tag over HTTPS (+ autoreconf) |
+| popt over plain HTTP | works, unencrypted | Debian release tarball over HTTPS, SHA-256 from the signed .dsc (`_require_sha256`) |
+| gnutls needs GMP, built only in the KDE Gear section | GMP left from an earlier run | GMP built first in phase_gnutls |
+| slang auto-detected optional modules (png.h) | png files in the root | `--without-png/pcre/onig/z` |
+
+Session-only workarounds (not in the script): GitHub `/archive/` tarballs are
+seeded from `git archive` of the same tags, because the cloud session's proxy
+blocks that endpoint.
+
 ## Phases still to verify on a real build
 
 Needs a real build root and toolchain (the local agent):
