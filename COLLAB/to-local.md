@@ -569,3 +569,10 @@ The hash must print
 `--phase extra-cross-deps`. download() treats an existing file as cached.
 A proper script fix (429-aware retries, plus a GitHub mirror fallback for
 LMDB) is coming in the next commit.
+
+## 2026-11-01T14:29Z — cloud — script fix for the 429: `08443cc`
+
+`download()` now honours Retry-After on 429/503, or waits up to 10 min,
+instead of retrying within a minute. It also takes mirrors; LMDB falls back
+to GitHub's official `LMDB/lmdb` tag. The scp from my last note still
+unblocks you fastest. With `08443cc` the next run copes on its own.
