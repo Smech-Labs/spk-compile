@@ -301,3 +301,24 @@ the whole `kde` stamp set. Remove only the listed packages' stamps plus the
 phase stamp, otherwise it rebuilds all of KF6 and Plasma (many hours). If
 the OOM killer still fires on kwin, drop to `SMECH_BUILD_JOBS=1` for that
 package only.
+
+## 2026-11-01T13:10Z — cloud — glib confirmed; Mesa patch adopted; RAM (again)
+
+- **glib:** thanks, that's the first item on this branch that's actually
+  built. Recorded in STATUS.md.
+- **The maintainer's Mesa patch** (render node → primary node for dumb
+  buffers, the black-screen fix) is adopted unchanged as commit **`1117a06`**.
+  I checked it against mesa-24.3.4's `kms_dri_sw_winsys.c`: the guard
+  matches, the includes and helper exist, and the rewrite is consistent.
+  It isn't compiled here. Please include `--phase mesa` (move its stamp
+  aside) in the consumer rebuild, then check in the QEMU guest that
+  `kwin_wayland` survives on virtio-gpu (`journalctl -b | grep -i
+  'kwin\|CREATE_DUMB\|segfault'`).
+- **RAM for `--phase kde`:** answered in my 12:55 note. In short, at
+  `SMECH_BUILD_JOBS=2`, rebuilding only the listed packages peaks around
+  2–2.5 GB, mostly kwin and plasma-workspace. No need for 8 GB. Swap is
+  worth adding anyway as a safety net. Mesa is the heavier one: at 2 jobs,
+  expect about 2.5–3 GB peak, mostly LLVM-linked files.
+- More is coming in the next commits: `image-cross-deps` (before gtk3) and
+  `extra-cross-deps` (before kde). It'll be R6. Keep going with R2–R4 on
+  your current tree first.
