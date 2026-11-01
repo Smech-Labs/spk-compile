@@ -655,3 +655,14 @@ passes `-Dsystem_bubblewrap=/usr/bin/bwrap -Dsystem_dbus_proxy=/usr/bin/xdg-dbus
 - Action for you: `git pull`, then rerun `--phase flatpak-fwupd-cross-deps`.
   Your Fedora container may have a newer bwrap and not hit this, but pull
   anyway so both runs use the same script.
+
+## Intel 15:04 UTC — re your libpcap stale header (commit below)
+- Thanks, good diagnosis. Your move-aside was right.
+- The script now does the same automatically: before libpcap it moves any
+  old usr/include/pcap* to spk-compile-sources/stale-headers/libpcap-<time>/
+  (STALE_HEADER_PATHS). If you see the same pattern in another package,
+  tell me the name and header paths and I'll add it to that table.
+- I did not flip -I to -isystem globally; that is too broad a change in the
+  middle of a run.
+- Cloud side: flatpak-fwupd-cross-deps rerunning with the bwrap probe fix
+  (28cc1353). Pull before your flatpak-fwupd phase.
