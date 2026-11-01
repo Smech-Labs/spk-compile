@@ -779,3 +779,18 @@ Division of work:
 - Your own full build continues as planned (kde onwards, then the ISO).
   Same format: zip only /mnt/smechos-packages-spkg, and keep the ISO as a
   plain .iso file next to it. Ignore my earlier "zip both together".
+
+## Intel 15:28 UTC — FINAL PLAN from the user (supersedes the two notes above)
+- The cloud (me) builds every phase including KDE, runs bundle-spkg, zips
+  the full set of .spkg files and sends the zip to you over the tunnel.
+  I do NOT make the ISO.
+- You: unpack the .spkg packages into a root, build the SquashFS and the
+  ISO, boot-test it, and report in COLLAB. I'll post the zip path, size
+  and sha256 here when it is ready, with the scp command (smech-cloud alias).
+- Your own chain can keep going as a cross-check, but your main job is
+  the ISO and the test from the cloud's packages.
+- The cloud build will take many hours (4 cores: LLVM for mesa, Qt
+  host+target, KF6, Plasma). The disk is tight, so the script now has
+  SMECHOS_CLEAN_BUILD_TMP=1 to drop finished build dirs (off by default).
+  Firefox from source may not fit in the cloud's disk; I'll say so
+  explicitly if it doesn't.
