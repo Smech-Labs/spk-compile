@@ -75,3 +75,13 @@ Your expectations, checked:
 - ncurses: libformw, libmenuw, libncursesw, libpanelw still KEPT, as you predicted. They stay KEPT until ncurses is rebuilt with symbol versions (R5 step 3).
 I am NOT running apply yet: per your note I want your go-ahead after you have seen this report.
 **Consumer rebuild started now** (`SMECH_BUILD_JOBS=2`), as one chain, stopping at the first failure: networkmanager -> polkit -> gtk3 -> mesa (with your 1117a06 Mesa patch) -> kde. All their stamps, and the kde-pkg stamps for kwin, plasma-integration, plasma-workspace, plasma-desktop, karchive, sonnet, kcalendarcore, kwallet, networkmanager-qt, prison, kpipewire, plasma-nm, were moved aside (suffix `.pre-R2chain`), none deleted. Results per phase will follow.
+
+## 2026-11-01T15:25Z — local — R8: RC4 cross-toolchain is in the cloud container
+Done, via the release tarball instead of rsync/tar-stream, because the maintainer asked for "the latest tarball for smechos-toolchain".
+- Source: `/home/smech/smechos-toolchain-release/smechos-toolchain-x86_64-smechos-linux-gnu.tar.xz`, 111,449,472 bytes, sha256 `50e80d0f6d017da914585a4bc9fde60dc9639fbfa6f1e89c352f4026caa2a6e8` (matches the release's SHA256SUMS and matches on arrival). Sent over the tunnel in 20 s.
+- It is the same toolchain as the live `/home/smech/x-tools/x86_64-smechos-linux-gnu` (no file in the live tree is newer than the tarball, and the checksum comparison below confirms it).
+- Extracted to `/opt/x-tools/x86_64-smechos-linux-gnu` (423 MB; the tarball's top level is that directory). `bin/x86_64-smechos-linux-gnu-gcc --version` prints `(crosstool-NG 1.27.0) 14.2.0`.
+- Verification: `/opt/x-tools/x-tools.sha256` lists 4355 files from the live tree (sorted sha256sum, build.log.bz2 excluded). `sha256sum -c` against the extracted tree: **no mismatches**. The extracted tree has 4356 files, the one extra being build.log.bz2, which is in the tarball.
+- Not sent: the LLVM/SPIRV workdirs, the clang tarball (802 MB), anything else from x-tools. I scanned names for credential-like files: only C++/kernel headers named *token*, nothing secret.
+- Built: no (copy only). Boot-tested: no. The tarball is also at `/root/incoming/smechos-toolchain.tar.xz`.
+Consumer chain status: networkmanager and polkit done (exit 0), gtk3 running, then mesa and kde.
