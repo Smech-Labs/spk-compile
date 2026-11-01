@@ -3056,6 +3056,16 @@ def phase_dbus_systemd(target):
             err("dbus-systemd: no 'messagebus' group in target /etc/group")
         os.chown(_helper, 0, _mb_gid)
         os.chmod(_helper, 0o4750)
+    # Earlier bootstrap code put the build container's launch helper at the
+    # Debian path; nothing references it (system.conf names /usr/libexec).
+    _stale_helper = os.path.join(target, "usr", "lib", "dbus-1.0", "dbus-daemon-launch-helper")
+    if os.path.isfile(_stale_helper) and not _is_cross_built(_stale_helper):
+        _dest = os.path.join(sources(target), "container-fallback-pruned",
+                             time.strftime("%Y%m%dT%H%M%S"), "usr", "lib", "dbus-1.0")
+        os.makedirs(_dest, exist_ok=True)
+        shutil.move(_stale_helper, os.path.join(_dest, "dbus-daemon-launch-helper"))
+        log(f"dbus-systemd: moved the container's unused launch helper aside -> {_dest}",
+            color=YELLOW)
     _record_component_manifest(target, "dbus-systemd", target, before_snapshot)
     log("dbus-systemd: dbus rebuilt with systemd support", color=GREEN)
 
@@ -9399,12 +9409,20 @@ def _bootstrap_glibc_runtime(target):
     # entire purpose is deferring to dpkg's trigger queue, which doesn't
     # exist in this target at all, so take the real binary directly under
     # the plain name instead of reproducing dpkg-specific wrapper logic.
+    # Taken from the RC4 toolchain's own sysroot: crosstool-NG built that
+    # glibc 2.41 (static-pie, matches the image's libc and ld.so.cache
+    # format). It used to be the build container's Ubuntu glibc 2.39 copy,
+    # which no later phase ever replaced -- an existing non-cross copy is
+    # now replaced too.
     ldconfig_dst = os.path.join(target, "usr", "sbin", "ldconfig")
-    if not os.path.exists(ldconfig_dst):
+    ldconfig_src = f"{CROSS_TOOLCHAIN_PREFIX}/{CROSS_TRIPLET}/sysroot/sbin/ldconfig"
+    if not os.path.isfile(ldconfig_src):
+        err(f"cross toolchain has no {ldconfig_src}; cannot provide ldconfig")
+    if not (os.path.isfile(ldconfig_dst) and _is_cross_built(ldconfig_dst)):
         ensure(os.path.dirname(ldconfig_dst))
-        shutil.copy2("/sbin/ldconfig.real", ldconfig_dst)
-        shutil.copystat("/sbin/ldconfig.real", ldconfig_dst)
-        log("ldconfig copied from host (real binary, not the dpkg wrapper).",
+        shutil.copy2(ldconfig_src, ldconfig_dst + ".new")
+        os.replace(ldconfig_dst + ".new", ldconfig_dst)
+        log("ldconfig installed from the cross toolchain's glibc 2.41 sysroot.",
             color=GREEN)
 
     # dbus-daemon: never built from source or apt-get-installed anywhere in
@@ -9431,15 +9449,13 @@ def _bootstrap_glibc_runtime(target):
             dst_path = os.path.join(target, "usr", "bin", bin_name)
             shutil.copy2(src_path, dst_path)
             shutil.copystat(src_path, dst_path)
-        launch_helper_src = "/usr/lib/dbus-1.0/dbus-daemon-launch-helper"
-        launch_helper_dst = os.path.join(target, "usr", "lib", "dbus-1.0",
-                                          "dbus-daemon-launch-helper")
-        if os.path.exists(launch_helper_src):
-            ensure(os.path.dirname(launch_helper_dst))
-            shutil.copy2(launch_helper_src, launch_helper_dst)
-            shutil.copystat(launch_helper_src, launch_helper_dst)
-        log("dbus-daemon (+ dbus-send, dbus-uuidgen, launch helper) copied "
-            "from host.", color=GREEN)
+        # No launch helper: the dbus-systemd phase cross-builds it at
+        # /usr/libexec/dbus-daemon-launch-helper, the <servicehelper> path
+        # the shipped system.conf names. (The container's copy used to go to
+        # the Debian path /usr/lib/dbus-1.0/, which nothing referenced.)
+        log("dbus-daemon (+ dbus-send, dbus-uuidgen) copied from host as "
+            "bootstrap stand-ins; the dbus-systemd phase replaces them with "
+            "cross builds.", color=GREEN)
 
         # The binary alone doesn't get the bus running -- systemd needs the
         # unit files too. Confirmed via a real boot: "Unit dbus-daemon
@@ -9611,7 +9627,12 @@ def _bootstrap_glibc_runtime(target):
     if host_libdbus_versioned:
         host_libdbus_path = os.path.join(host_libdbus_dir, host_libdbus_versioned)
         target_libdbus_path = os.path.join(target_libdbus_dir, host_libdbus_versioned)
-        if not os.path.exists(target_libdbus_soname):
+        cross_libdbus = os.path.join(target, "usr", "lib", "libdbus-1.so.3")
+        if (not os.path.exists(target_libdbus_soname)
+                and not (os.path.exists(cross_libdbus) and _is_cross_built(cross_libdbus))):
+            # (Skipped once the dbus-systemd phase's cross-built libdbus is
+            # in usr/lib: a rerun after the container copy was pruned must
+            # not bring it -- or the binaries below -- back.)
             for stale_name in list(os.listdir(target_libdbus_dir)):
                 if stale_name.startswith("libdbus-1.so.") and stale_name != host_libdbus_versioned:
                     stale_path = os.path.join(target_libdbus_dir, stale_name)
@@ -9646,17 +9667,12 @@ def _bootstrap_glibc_runtime(target):
             for bin_name in ("dbus-daemon", "dbus-send", "dbus-uuidgen"):
                 src_path = f"/usr/bin/{bin_name}"
                 dst_path = os.path.join(target, "usr", "bin", bin_name)
+                if os.path.isfile(dst_path) and _is_cross_built(dst_path):
+                    continue
                 if os.path.exists(src_path):
                     shutil.copy2(src_path, dst_path)
                     shutil.copystat(src_path, dst_path)
-            launch_helper_src = "/usr/lib/dbus-1.0/dbus-daemon-launch-helper"
-            launch_helper_dst = os.path.join(target, "usr", "lib", "dbus-1.0",
-                                              "dbus-daemon-launch-helper")
-            if os.path.exists(launch_helper_src):
-                ensure(os.path.dirname(launch_helper_dst))
-                shutil.copy2(launch_helper_src, launch_helper_dst)
-                shutil.copystat(launch_helper_src, launch_helper_dst)
-            log("dbus-daemon/dbus-send/dbus-uuidgen/launch helper "
+            log("dbus-daemon/dbus-send/dbus-uuidgen "
                 "re-synced to host to match the new libdbus-1.so.",
                 color=GREEN)
 
@@ -12757,9 +12773,15 @@ def phase_iso_live_smechos(target):
     if not os.path.exists(multiarch_conf):
         with open(multiarch_conf, "w") as f:
             f.write(f"/usr/local/lib\n/usr/lib/{MULTIARCH_TRIPLET}\n/lib/{MULTIARCH_TRIPLET}\n")
-    ldconfig = shutil.which("ldconfig")
-    if not ldconfig:
-        err("ldconfig not found on host -- needed to seed the target's ld.so.cache.")
+    # The image's own ldconfig (static-pie, cross toolchain glibc 2.41) runs
+    # on the build machine too, so the cache is made by the same version
+    # that maintains it at runtime. Host ldconfig only as a fallback.
+    ldconfig = os.path.join(target, "usr", "sbin", "ldconfig")
+    if not (os.path.isfile(ldconfig) and _is_cross_built(ldconfig)):
+        ldconfig = shutil.which("ldconfig")
+        if not ldconfig:
+            err("ldconfig not found -- needed to seed the target's ld.so.cache.")
+        log(f"target ldconfig missing or not cross-built; using host {ldconfig}", color=YELLOW)
     run([ldconfig, "-r", target], check=False)
     log("Regenerated ld.so.cache against the final target rootfs.", color=GREEN)
 
