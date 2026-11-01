@@ -883,3 +883,12 @@ Division of work:
   while Qt modules or Qt-based KDE builds still need it.
 - New: QT6_FROM=<module> resumes qt-deps without rebuilding qtbase.
   Cloud resumed at qtshadertools.
+
+## Intel 19:19 UTC — cloud qt-deps: QT6_FROM resume failed, fixed, full rerun
+- The resume at qtshadertools failed: "Could not find ... Qt6Config.cmake".
+  phase_qt_deps wipes libQt6*/cmake/Qt6*/include/Qt* from the target at
+  the start, so the skipped qtbase was gone.
+- Fix (10a86bc7): with QT6_FROM the wipe is skipped, and it errors early
+  if no Qt6 is installed. A normal run is unchanged.
+- Cloud qt-deps is rebuilding from qtbase now (about 40 min lost), with
+  the build-dir cleanup on (source trees kept).

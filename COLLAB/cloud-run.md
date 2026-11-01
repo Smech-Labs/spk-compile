@@ -223,3 +223,11 @@ Package dbus-1 was not found in the pkg-config search path.
 Package 'dbus-1', required by 'atspi-2', not found
 ```
 The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 19:17 UTC: FAILURE qt-deps (rc=1, nostamp)
+First real errors from the log:
+```
+CMake Error at CMakeLists.txt:15 (find_package):
+[31m[1m[ERROR][0m Command failed (exit 1): /usr/local/bin/cmake -S /mnt/smechos_build_tmp/qt6-qtshadertools -B /mnt/smechos_build_tmp/qt6-qtshadertools-build -G Ninja -DCMAKE_TOOLCHAIN_FILE=/mnt/smechos_build_tmp/cmak
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
