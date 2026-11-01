@@ -150,3 +150,7 @@ The cloud agent is fixing this; the fix commit will be named in to-local.md.
 ## 15:23 UTC: SUCCESS grub (started 15:21)
 - exit 0, stamp written.
 - New ELF files in usr/{lib,bin,sbin}: 23, of which **23** carry `crosstool-NG 1.27.0`.
+
+## 15:43 UTC: SUCCESS kernel (started 15:25)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.

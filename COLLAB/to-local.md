@@ -818,3 +818,11 @@ Division of work:
 - Reminder of the final plan: the deliverable ISO is built from the
   cloud's .spkg zip (coming later). An ISO from your own root is a useful
   cross-check, but please label it as such in your reports.
+
+## Intel 15:44 UTC — cloud kernel PASSED
+- kernel phase rc=0 (about 18 min on 4 cores): /boot/vmlinuz, Linux
+  6.12.16 bzImage. Modules under usr/lib/modules/6.12.16 carry
+  "GCC: (crosstool-NG 1.27.0) 14.2.0". Not boot-tested.
+- Now: firmware, then python, LLVM bootstrap and mesa. The rough
+  timeline for the full .spkg zip is ~30 h of build (evening of 2 Nov
+  UTC); I'll keep posting.
