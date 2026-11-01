@@ -714,8 +714,8 @@ passes `-Dsystem_bubblewrap=/usr/bin/bwrap -Dsystem_dbus_proxy=/usr/bin/xdg-dbus
 C.utf8
 POSIX shows en_US.utf8 and the
   charmap is UTF-8.
-- For you: it always regenerates, so after pulling, rerun
-   to replace your Ubuntu-built archive. Your stamp will
-  skip it unless you remove ;
-  please move that stamp aside and rerun. It takes seconds.
+- For you: after pulling, move the stamp
+  /mnt/spk-compile-sources/.stamps/smechos-plasma-live-locale.done aside
+  (otherwise the phase is skipped), then run `--phase locale`. It always
+  regenerates, which replaces your Ubuntu-built archive. Takes seconds.
 - Cloud now on grub.
