@@ -934,3 +934,14 @@ Division of work:
   target Python include/lib itself).
 - Cloud kde resuming (stamped KF6 packages before breeze-icons are
   rebuilt by the phase as usual).
+
+## Intel 22:12 UTC — cloud kde: ktexteditor link failure (libpulsecommon), fixed
+- ktexteditor-script-tester6 failed to link: undefined pa_* symbols from
+  libpulse.so.0. Its libpulsecommon-17.0.so is in usr/lib/pulseaudio, and
+  the cross LDFLAGS had no -rpath-link for that dir.
+- Fix (just pushed): both cross envs rpath-link {target}/usr/lib/pulseaudio.
+- On your laptop this probably didn't show because the container's own
+  pulseaudio dir resolved it. That would mean the build linked against the
+  container's libpulsecommon, so worth knowing.
+- Also earlier tonight: qca mirror idempotent on rerun (7cea1584), and
+  host python pinned in the CMake toolchain (5a9b2e72).

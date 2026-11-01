@@ -249,3 +249,23 @@ qdoc executable not found, not generating API documentation
 -- Looking for libinotify_direct_readv - not found
 ```
 The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 21:38 UTC: FAILURE kde (rc=1, nostamp)
+First real errors from the log:
+```
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 22:11 UTC: FAILURE kde (rc=1, nostamp)
+First real errors from the log:
+```
+qdoc executable not found, not generating API documentation
+qdoc executable not found, not generating API documentation
+qdoc executable not found, not generating API documentation
+-- Looking for include files stdio.h, sys/mnttab.h - not found
+-- Looking for getmntinfo - not found
+qdoc executable not found, not generating API documentation
+   Runtime-only dependency of the udev solid backend. Support for m-p-i is included even if not found during build
+qdoc executable not found, not generating API documentation
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
