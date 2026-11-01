@@ -4900,7 +4900,7 @@ def _kde_pkg(name, version, base_url, target, env, profile="smechos-plasma-live"
         # find_package(ZXing CONFIG) succeed; target rootfs gets the real
         # runtime .so copied in the same way as libical/libhunspell/etc.
         "prison":            ["-DWITH_ZXING=ON",
-                              f"-DZXing_DIR={target}/usr/lib/{MULTIARCH_TRIPLET}/cmake/ZXing"],
+                              f"-DZXing_DIR={target}/usr/lib/cmake/ZXing"],
         # union's default CSS theme-input plugin (BUILD_INPUT_CSS=ON) hard-
         # requires find_package(cxx-rust-cssparser) -- a Rust crate wrapped
         # via cxx-qt/corrosion. This pipeline has no cross-compiled Rust
@@ -4980,9 +4980,9 @@ def _kde_pkg(name, version, base_url, target, env, profile="smechos-plasma-live"
         # (their own baked relative-path math requires it), so hint
         # find_package() straight at each one's directory, same technique
         # as "prison"'s ZXing_DIR above.
-        "krdp": [f"-DFreeRDP_DIR={target}/usr/lib/{MULTIARCH_TRIPLET}/cmake/FreeRDP3",
-                 f"-DWinPR_DIR={target}/usr/lib/{MULTIARCH_TRIPLET}/cmake/WinPR3",
-                 f"-DFreeRDP-Server_DIR={target}/usr/lib/{MULTIARCH_TRIPLET}/cmake/FreeRDP-Server3"],
+        "krdp": [f"-DFreeRDP_DIR={target}/usr/lib/cmake/FreeRDP3",
+                 f"-DWinPR_DIR={target}/usr/lib/cmake/WinPR3",
+                 f"-DFreeRDP-Server_DIR={target}/usr/lib/cmake/FreeRDP-Server3"],
         # Matches the Fedora SRPM's own %conf exactly (plasma-login-manager.spec):
         # PAM_OS_CONFIGURATION=fedora selects upstream's own Fedora-flavored PAM
         # templates (data/pam/fedora/plasmalogin*) -- phase_plasma_configure's
@@ -5569,7 +5569,8 @@ def phase_desktop_cross_deps(target):
                           build_dir=bdir, cross_file=_meson_cross_file(),
                           pkg_name=name, pkg_version=ver)
         else:
-            cmake_install(sdir, prefix, extra_args=args + ["-DCMAKE_INSTALL_LIBDIR=lib"],
+            cmake_install(sdir, prefix, extra_args=args + _cmake_target_root_args(target)
+                          + ["-DCMAKE_INSTALL_LIBDIR=lib"],
                           env=env, build_dir=bdir, pkg_name=name, pkg_version=ver, cross=True)
         log(f"desktop-cross-deps: {name} {ver} installed", color=GREEN)
     if not only:
@@ -5579,6 +5580,157 @@ def phase_desktop_cross_deps(target):
 # What phase_kde now requires to be cross-built instead of copying it.
 DESKTOP_CROSS_PC = ("libssl", "libcrypto", "bzip2", "hunspell", "libical", "libsecret-1",
                     "libva", "zxing", "libnm", "xcb-xtest")
+
+
+def _cmake_target_root_args(target):
+    """CMake args that root every find_library/find_path/find_package search
+    at the target, for the packages that pass them. _cmake_cross_toolchain_file()
+    sets no CMAKE_FIND_ROOT_PATH, so without these a cross build's CMake
+    happily finds the BUILD CONTAINER's /usr/lib/x86_64-linux-gnu (ICU,
+    zlib, ...) and the cross linker links it. Programs stay host-side
+    (build tools like perl/python). Not yet applied to every cmake_install()
+    caller -- see STATUS.md."""
+    return [f"-DCMAKE_FIND_ROOT_PATH={target}",
+            "-DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY",
+            "-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY",
+            "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY",
+            "-DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER"]
+
+
+NASM_VER = "2.16.03"
+NASM_URL = f"https://www.nasm.us/pub/nasm/releasebuilds/{NASM_VER}/nasm-{NASM_VER}.tar.xz"
+LIBVPX_VER = "1.14.1"
+LIBVPX_URL = f"https://github.com/webmproject/libvpx/archive/refs/tags/v{LIBVPX_VER}.tar.gz"
+FFMPEG_VER = "6.1.6"
+FFMPEG_URL = f"https://ffmpeg.org/releases/ffmpeg-{FFMPEG_VER}.tar.xz"
+FREERDP_VER = "3.32.1"
+FREERDP_URL = f"https://pub.freerdp.com/releases/freerdp-{FREERDP_VER}.tar.gz"
+
+# Server-side FreeRDP for krdp only: every optional dependency is set
+# explicitly so nothing is auto-detected from wherever CMake happens to look.
+FREERDP_CMAKE_ARGS = [
+    "-DWITH_SERVER=ON", "-DWITH_SERVER_CHANNELS=ON", "-DWITH_CHANNELS=ON",
+    "-DWITH_CLIENT=OFF", "-DWITH_CLIENT_SDL=OFF", "-DWITH_CLIENT_CHANNELS=OFF",
+    "-DWITH_SAMPLE=OFF", "-DWITH_PROXY=OFF", "-DWITH_SHADOW=OFF",
+    "-DWITH_PLATFORM_SERVER=OFF", "-DWITH_WINPR_TOOLS=ON",
+    "-DWITH_MANPAGES=OFF", "-DWITH_DOCUMENTATION=OFF", "-DBUILD_TESTING=OFF",
+    "-DWITH_X11=OFF", "-DWITH_WAYLAND=OFF", "-DWITH_CUPS=OFF", "-DWITH_PCSC=OFF",
+    "-DWITH_PKCS11=OFF", "-DWITH_KRB5=OFF", "-DWITH_FUSE=OFF", "-DWITH_ALSA=OFF",
+    "-DWITH_PULSE=OFF", "-DWITH_OSS=OFF", "-DWITH_SNDIO=OFF",
+    "-DWITH_FFMPEG=OFF", "-DWITH_DSP_FFMPEG=OFF", "-DWITH_VIDEO_FFMPEG=OFF",
+    "-DWITH_SWSCALE=OFF", "-DWITH_CAIRO=OFF", "-DWITH_OPENH264=OFF", "-DWITH_JPEG=OFF",
+    "-DWITH_AAD=OFF", "-DWITH_JSON_DISABLED=ON", "-DWITH_UNICODE_BUILTIN=ON",
+    "-DWITH_LIBSYSTEMD=OFF", "-DWITH_SMARTCARD_EMULATE=OFF", "-DCHANNEL_URBDRC=OFF",
+    "-DWITH_FAAD2=OFF", "-DWITH_FAAC=OFF", "-DWITH_SOXR=OFF", "-DWITH_GSM=OFF",
+    "-DWITH_LAME=OFF", "-DWITH_OPUS=OFF", "-DWITH_URIPARSER=OFF", "-DWITH_OPENCL=OFF",
+    "-DWITH_CCACHE=OFF", "-DWITH_CLANG_FORMAT=OFF", "-DUSE_VERSION_FROM_GIT_TAG=OFF",
+]
+
+
+def _host_nasm():
+    """nasm for ffmpeg/libvpx x86 assembly. It runs on the build machine, so it
+    is built natively with the container's gcc into BUILD_TMP/host-tools
+    (once) instead of changing the build image."""
+    tools = os.path.join(BUILD_TMP, "host-tools")
+    nasm = os.path.join(tools, "bin", "nasm")
+    if os.access(nasm, os.X_OK):
+        out = subprocess.run([nasm, "-v"], capture_output=True, text=True).stdout
+        if NASM_VER in out:
+            return nasm
+    tar = os.path.join(BUILD_TMP, os.path.basename(NASM_URL))
+    download(NASM_URL, tar)
+    sdir = os.path.join(BUILD_TMP, "host-nasm-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+    henv = {k: v for k, v in os.environ.items()
+            if k not in ("CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "PKG_CONFIG_LIBDIR",
+                         "PKG_CONFIG_PATH", "PKG_CONFIG_SYSROOT_DIR")}
+    henv["CC"], _ = _detect_gcc()
+    run(["./configure", f"--prefix={tools}"], cwd=sdir, env=henv)
+    run(["make", f"-j{nproc()}", "nasm", "ndisasm"], cwd=sdir, env=henv)
+    ensure(os.path.join(tools, "bin"))
+    shutil.copy2(os.path.join(sdir, "nasm"), nasm)
+    return nasm
+
+
+def _fetch_extract(target, name, ver, url):
+    tar = os.path.join(sources(target), f"{name}-{ver}" + url[url.index(".tar"):])
+    download(url, tar)
+    sdir = os.path.join(BUILD_TMP, f"{name}-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+    return sdir
+
+
+def phase_media_cross_deps(target):
+    """Cross-build the media/remote-desktop libraries phase_kde copied from the
+    build container: ffmpeg (libavcodec/-format/-filter/-util, libswscale,
+    libswresample; kpipewire, krdp, spectacle recording) with libvpx for its
+    VP8/VP9 software encoder, and server-side FreeRDP/WinPR 3 for krdp.
+
+    Same release series as the container's copies, so KDE's ABI does not move:
+    ffmpeg 6.1.x (libavcodec.so.60) and FreeRDP 3.32.1. ffmpeg runs with
+    --disable-autodetect and only VAAPI, libdrm, zlib, bzip2 and libvpx
+    enabled. No H.264 software encoder yet (Ubuntu's ffmpeg links x264);
+    kpipewire falls back to VP8/VP9 or VAAPI H.264.
+
+    MEDIA_CROSS_ONLY=libvpx,ffmpeg,freerdp limits a run.
+    """
+    log_phase("media-cross-deps", f"Cross-build libvpx {LIBVPX_VER}, ffmpeg {FFMPEG_VER}, FreeRDP {FREERDP_VER}")
+    env = _cross_deps_env(target)
+    prefix = f"{target}/usr"
+    only = {n for n in os.environ.get("MEDIA_CROSS_ONLY", "").split(",") if n}
+    nasm = _host_nasm()
+    aenv = dict(env)
+    aenv["PATH"] = f"{os.path.dirname(nasm)}:{aenv['PATH']}"
+
+    if not only or "libvpx" in only:
+        before = _snapshot_tree(target)
+        sdir = _fetch_extract(target, "libvpx", LIBVPX_VER, LIBVPX_URL)
+        venv = dict(aenv)
+        venv["CROSS"] = f"{CROSS_TRIPLET}-"
+        run(["./configure", "--target=x86_64-linux-gcc", "--prefix=/usr", "--libdir=/usr/lib",
+             "--enable-shared", "--disable-static", "--enable-pic", "--as=nasm",
+             "--enable-vp8", "--enable-vp9", "--disable-examples", "--disable-tools",
+             "--disable-docs", "--disable-unit-tests"], cwd=sdir, env=venv)
+        run(["make", f"-j{nproc()}"], cwd=sdir, env=venv)
+        run(["make", "install", f"DESTDIR={target}"], cwd=sdir, env=venv)
+        _record_component_manifest(target, "libvpx", target, before, pkg_version=LIBVPX_VER)
+        log(f"media-cross-deps: libvpx {LIBVPX_VER} installed", color=GREEN)
+
+    if not only or "ffmpeg" in only:
+        before = _snapshot_tree(target)
+        sdir = _fetch_extract(target, "ffmpeg", FFMPEG_VER, FFMPEG_URL)
+        run(["./configure", "--prefix=/usr", "--libdir=/usr/lib", "--shlibdir=/usr/lib",
+             "--incdir=/usr/include", "--enable-cross-compile",
+             f"--cross-prefix={CROSS_TRIPLET}-", "--arch=x86_64", "--target-os=linux",
+             "--pkg-config=pkg-config", f"--x86asmexe={nasm}",
+             f"--extra-cflags=-I{prefix}/include",
+             f"--extra-ldflags=-L{prefix}/lib -Wl,-rpath-link,{prefix}/lib",
+             "--enable-shared", "--disable-static", "--enable-pic",
+             "--disable-programs", "--disable-doc", "--disable-autodetect",
+             "--enable-pthreads", "--enable-zlib", "--enable-bzlib",
+             "--enable-libdrm", "--enable-vaapi", "--enable-libvpx"], cwd=sdir, env=aenv)
+        run(["make", f"-j{nproc()}"], cwd=sdir, env=aenv)
+        run(["make", "install", f"DESTDIR={target}"], cwd=sdir, env=aenv)
+        _record_component_manifest(target, "ffmpeg", target, before, pkg_version=FFMPEG_VER)
+        log(f"media-cross-deps: ffmpeg {FFMPEG_VER} installed", color=GREEN)
+
+    if not only or "freerdp" in only:
+        sdir = _fetch_extract(target, "freerdp", FREERDP_VER, FREERDP_URL)
+        bdir = os.path.join(BUILD_TMP, "freerdp-build")
+        shutil.rmtree(bdir, ignore_errors=True)
+        cmake_install(sdir, prefix, extra_args=FREERDP_CMAKE_ARGS + _cmake_target_root_args(target)
+                      + ["-DCMAKE_INSTALL_LIBDIR=lib"], env=env, build_dir=bdir,
+                      pkg_name="freerdp", pkg_version=FREERDP_VER, cross=True)
+        log(f"media-cross-deps: FreeRDP {FREERDP_VER} installed", color=GREEN)
+
+    if not only:
+        _require_cross_pkgconfig(target, MEDIA_CROSS_PC, "media-cross-deps did not install everything")
+
+
+MEDIA_CROSS_PC = ("vpx", "libavcodec", "libavformat", "libavfilter", "libavutil",
+                  "libswscale", "libswresample", "freerdp3", "freerdp-server3", "winpr3")
 
 
 def phase_kde(target):
@@ -5615,19 +5767,12 @@ def phase_kde(target):
     # openssl, bzip2, hunspell, libical, libsecret, libva and zxing-cpp are
     # cross-built by desktop-cross-deps; libnm by the networkmanager phase and
     # libxcb-xtest by cross-deps' libxcb. What is left here is still copied
-    # from the build container: see STATUS.md (ffmpeg, freerdp, opencv and
-    # libmm-glib serve optional features -- krdp, kpipewire recording,
-    # spectacle, ModemManager-qt).
+    # from the build container: see STATUS.md (opencv for spectacle, libmm-glib
+    # for ModemManager-qt). ffmpeg and FreeRDP: media-cross-deps.
     _require_cross_pkgconfig(target, DESKTOP_CROSS_PC, "run --phase desktop-cross-deps")
+    _require_cross_pkgconfig(target, MEDIA_CROSS_PC, "run --phase media-cross-deps")
     for libname, glob_pat in ((n, f"/usr/lib/{MULTIARCH_TRIPLET}/{pat}") for n, pat in (
                                ("libmm-glib", "libmm-glib.so*"),
-                               ("libavcodec", "libavcodec.so*"),
-                               ("libavutil", "libavutil.so*"),
-                               ("libavformat", "libavformat.so*"),
-                               ("libavfilter", "libavfilter.so*"),
-                               ("libswscale", "libswscale.so*"),
-                               ("libfreerdp", "libfreerdp*.so*"),
-                               ("libwinpr", "libwinpr*.so*"),
                                ("libopencv_core", "libopencv_core.so*"),
                                ("libopencv_imgproc", "libopencv_imgproc.so*"))):
         stamp = f"kde-{libname}-runtime"
@@ -5863,41 +6008,8 @@ def phase_kde(target):
         _mark_done(_profile, _canberra_hdr_stamp)
         log("Copied canberra.h header into target rootfs", color=GREEN)
 
-    # baloo's engine/positiondb.h needs lmdb.h -- same pattern again:
-    # liblmdb.so is already cross-built and present in the target (both
-    # multiarch and top-level), only the header was never copied. Single
-    # flat header, no multiarch-split sub-file.
-    # prison's WITH_ZXING=ON (pkg_extra below) assumed find_package(ZXing
-    # CONFIG) would resolve the same way it did in the native build this
-    # was first written for -- but that relied on the container's own
-    # CMAKE_PREFIX_PATH fallback, which a cross build's restricted
-    # -DCMAKE_PREFIX_PATH={target}/usr never has. libZXing.so is already
-    # copied into target (same runtime-copy loop as libical/libhunspell
-    # above); only ZXingConfig.cmake's whole directory + the header + the
-    # .pc file were never copied. Deliberately copied to the MULTIARCH
-    # cmake subdir (matching the container's own layout exactly), not the
-    # plain one: ZXingTargets.cmake's generated relocation logic always
-    # strips exactly 4 path components off CMAKE_CURRENT_LIST_FILE to
-    # recover its install prefix (calibrated for Debian's real
-    # lib/<triplet>/cmake/<pkg> depth) -- placing it at the plain 3-deep
-    # lib/cmake/ZXing would make that math land one directory too high.
-    # Since this toolchain file never sets CMAKE_LIBRARY_ARCHITECTURE,
-    # find_package's own search never tries the multiarch suffix pattern on
-    # its own, so prison's pkg_extra also pins -DZXing_DIR= directly at
-    # this exact path rather than relying on search heuristics.
-    _zxing_stamp = "kde-zxing-cmake"
-    if not _phase_done(_profile, _zxing_stamp):
-        _dst_zxing_cmake = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET, "cmake", "ZXing")
-        if not os.path.isdir(_dst_zxing_cmake):
-            shutil.copytree(f"/usr/lib/{MULTIARCH_TRIPLET}/cmake/ZXing", _dst_zxing_cmake)
-        _dst_zxing_hdr = os.path.join(target, "usr", "include", "ZXing")
-        if not os.path.isdir(_dst_zxing_hdr):
-            shutil.copytree("/usr/include/ZXing", _dst_zxing_hdr)
-        _dst_zxing_pc = os.path.join(target, "usr", "lib", "pkgconfig", "zxing.pc")
-        if not os.path.isfile(_dst_zxing_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/zxing.pc", _dst_zxing_pc)
-        _mark_done(_profile, _zxing_stamp)
-        log("Copied ZXing cmake config + header + .pc into target rootfs", color=GREEN)
+    # prison's ZXing (config, header, .pc) is cross-built by desktop-cross-deps;
+    # its pkg_extra points ZXing_DIR at {target}/usr/lib/cmake/ZXing.
 
     # prison's own KF6Prison lib (not just its optional ZXing scanner path)
     # unconditionally includes qrencode.h/dmtx.h once QRencode/Dmtx are
@@ -6823,81 +6935,9 @@ def phase_kde(target):
         _mark_done(_profile, _ffmpeg_hdr_stamp)
         log("Copied ffmpeg/libva headers/.pc into target rootfs", color=GREEN)
 
-    # krdp (KDE's RDP remote-desktop server backend) does
-    # find_package(FreeRDP 3.1 REQUIRED)/find_package(WinPR 3.1 REQUIRED)/
-    # find_package(FreeRDP-Server 3.1 REQUIRED) -- a CMake CONFIG-mode find,
-    # not pkg-config, unlike every other dependency fixed in this phase so
-    # far. freerdp3-dev/libwinpr3-dev are already installed in the
-    # Dockerfile (confirmed via dpkg -L) but, same as always, never copied
-    # into the target rootfs.
-    #
-    # v1 copied the cmake configs to
-    # {target}/usr/lib/{MULTIARCH_TRIPLET}/cmake/<Pkg> and STILL failed with
-    # "FindFreeRDP.cmake not provided". Root cause, confirmed by reading
-    # cmake-cross-smechos.cmake directly: this toolchain file never sets
-    # CMAKE_LIBRARY_ARCHITECTURE, and plain CMake Config-mode find_package()
-    # only probes <prefix>/lib/<arch>/cmake/<name>* when that variable is
-    # set (normally auto-detected from the native compiler on a real
-    # Debian/Ubuntu host, which a custom cross toolchain never gets) --
-    # confirmed empirically too, since the same cmake log shows "Found
-    # KF6GuiAddons: /mnt/smechos_build_root/usr/lib/cmake/..." (plain
-    # lib/cmake, no arch subdir) for every already-working KF6/Qt6 package.
-    # Rather than move the files (their own baked relative-path math in
-    # FreeRDPConfig.cmake/FreeRDPTargets.cmake assumes exactly 4 levels up
-    # to reach the prefix, i.e. lib/<arch>/cmake/<Pkg>/file.cmake -- moving
-    # them up one level to plain lib/cmake/<Pkg> would make that math
-    # overshoot and land one directory above the target's usr/, breaking
-    # FreeRDP_INCLUDE_DIR's own set_and_check EXISTS guard), keep them at
-    # the v1 location and instead point find_package() straight at it via
-    # the per-package <Pkg>_DIR cmake-cache-variable hint CMake always
-    # honors in Config mode (same technique "prison"'s ZXing_DIR hint uses
-    # just below, in pkg_extra) -- see the "krdp" entry in pkg_extra.
-    # v2: even with FreeRDP/WinPR_DIR hints making find_package() succeed,
-    # configure still failed -- WinPRTargets.cmake imports winpr-makecert/
-    # winpr-hash as real IMPORTED executable targets pointing at
-    # {prefix}/bin/winpr-makecert3 etc, which libwinpr3-dev never ships
-    # (confirmed via dpkg -L) -- a separate apt package, winpr3-utils, now
-    # added to the Dockerfile. Same "installed in container, never copied
-    # to target" gap, just for binaries instead of libs/headers this time.
-    _freerdp_hdr_stamp = "kde-krdp-freerdp-winpr-headers-v2"
-    if not _phase_done(_profile, _freerdp_hdr_stamp):
-        _freerdp_arch_libdir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-        ensure(_freerdp_arch_libdir)
-        for _libname in ("libfreerdp3", "libfreerdp-client3", "libfreerdp-server3",
-                          "libfreerdp-shadow3", "libfreerdp-shadow-subsystem3",
-                          "libwinpr3", "libwinpr-tools3"):
-            for _f in glob.glob(f"/usr/lib/{MULTIARCH_TRIPLET}/{_libname}.so*"):
-                _dst = os.path.join(_freerdp_arch_libdir, os.path.basename(_f))
-                if not os.path.lexists(_dst):
-                    shutil.copy2(_f, _dst, follow_symlinks=False)
-        _symlink_arch_libs(target)
-        for _hdr_name in ("freerdp3", "winpr3"):
-            _dst_hdr = os.path.join(target, "usr", "include", _hdr_name)
-            if not os.path.isdir(_dst_hdr):
-                shutil.copytree(f"/usr/include/{_hdr_name}", _dst_hdr)
-        _dst_cmake_root = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET, "cmake")
-        ensure(_dst_cmake_root)
-        for _cmake_pkg in ("FreeRDP3", "FreeRDP-Client3", "FreeRDP-Server3",
-                           "FreeRDP-Shadow3", "WinPR3", "WinPR-tools3"):
-            _dst_cmake_pkg = os.path.join(_dst_cmake_root, _cmake_pkg)
-            if not os.path.isdir(_dst_cmake_pkg):
-                shutil.copytree(
-                    f"/usr/lib/{MULTIARCH_TRIPLET}/cmake/{_cmake_pkg}", _dst_cmake_pkg)
-        for _pc in ("freerdp3.pc", "freerdp-client3.pc", "freerdp-server3.pc",
-                    "freerdp-shadow3.pc", "winpr3.pc", "winpr-tools3.pc"):
-            _dst_pc = os.path.join(target, "usr", "lib", "pkgconfig", _pc)
-            if not os.path.isfile(_dst_pc):
-                shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/{_pc}", _dst_pc)
-        _dst_bindir = os.path.join(target, "usr", "bin")
-        ensure(_dst_bindir)
-        for _bin in ("winpr-makecert3", "winpr-hash3"):
-            _src_bin = f"/usr/bin/{_bin}"
-            _dst_bin = os.path.join(_dst_bindir, _bin)
-            if os.path.isfile(_src_bin) and not os.path.isfile(_dst_bin):
-                shutil.copy2(_src_bin, _dst_bin)
-                os.chmod(_dst_bin, 0o755)
-        _mark_done(_profile, _freerdp_hdr_stamp)
-        log("Copied FreeRDP/WinPR libs/headers/cmake-configs/.pc into target rootfs", color=GREEN)
+    # krdp's FreeRDP/WinPR (libs, headers, CMake configs, .pc, winpr tools) are
+    # cross-built by media-cross-deps; krdp's pkg_extra points at
+    # {target}/usr/lib/cmake/{FreeRDP3,WinPR3,FreeRDP-Server3}.
 
     # plymouth-kcm's own bundled cmake/FindPlymouth.cmake shells out to
     # pkg-config directly (exec_program(${PKG_CONFIG_EXECUTABLE} ARGS
@@ -12575,6 +12615,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("libinput",           phase_libinput,               f"Build libinput {LIBINPUT_VER}"),
     ("libglvnd",       phase_libglvnd,                  "Cross-build libglvnd (GL/EGL/GLX dispatch)"),
     ("desktop-cross-deps", phase_desktop_cross_deps,     "Cross-build openssl, bzip2, hunspell, libical, libsecret, libva, zxing-cpp"),
+    ("media-cross-deps",   phase_media_cross_deps,       "Cross-build libvpx, ffmpeg 6.1, FreeRDP 3 (server)"),
     ("mesa",            phase_mesa,                      "Compile Mesa stack"),
     ("qt-deps",         phase_qt_deps,                   "Compile Qt6 modules"),
     # libeis skipped: gitlab releases require auth; not in kwin's REQUIRED list (EIS feature optional)
