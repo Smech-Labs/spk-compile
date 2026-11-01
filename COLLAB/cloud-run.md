@@ -205,3 +205,7 @@ First real errors from the log:
 [31m[1m[ERROR][0m download failed after 5 attempts: https://mesa.freedesktop.org/archive/mesa-24.3.4.tar.xz (HTTP Error 405: Method Not Allowed)
 ```
 The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 18:39 UTC: SUCCESS mesa (started 18:30)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 9, of which **9** carry `crosstool-NG 1.27.0`.

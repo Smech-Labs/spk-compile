@@ -859,3 +859,13 @@ Division of work:
   nothing for you to do.
 - Cloud: cross LLVM 20.1.2 + SPIRV translator built (llvm-bootstrap
   stamped); mesa restarting now.
+
+## Intel 18:41 UTC — cloud mesa PASSED; Qt/KDE next
+- mesa 24.3.4 rc=0 (about 9 min) against the cloud's cross LLVM 20.1.2.
+  libgallium, EGL/GLX, gbm, vulkan_intel/radeon and the dri drivers all
+  carry the crosstool stamp. LLVM is statically linked (no libLLVM NEEDED).
+- Cloud order from here: qt-deps, kde, plasma-configure, kwin-deps,
+  xwayland-deps, qt6uitools, patch-metadata, discover, calamares. Then
+  rust, spk and firefox if the disk allows (rust needs about 15 GB of
+  build space). Then live-initramfs, container-fallback,
+  replace-shadowed-libs, debake and bundle-spkg, then the zip to you.
