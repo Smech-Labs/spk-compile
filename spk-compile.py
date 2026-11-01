@@ -6130,6 +6130,11 @@ REST_CROSS_DEPS = [
      "meson", ["--auto-features=disabled", "-Ddaemon=false", "-Dclient=true", "-Ddoxygen=false",
                "-Dman=false", "-Dtests=false", "-Ddatabase=simple", "-Dglib=enabled",
                "-Ddbus=enabled", "-Dbashcompletiondir=no", "-Dzshcompletiondir=no"]),
+    # libltdl (libtool's dlopen wrapper): libcanberra's configure requires it
+    # ("Unable to find libltdl" on a fresh root; the build image's libltdl-dev
+    # hid it in the fake-cross test). Built from libtool's own libltdl/ subdir.
+    ("libltdl", "2.4.7", "https://ftp.gnu.org/gnu/libtool/libtool-2.4.7.tar.xz",
+     "libltdl", ["--enable-ltdl-install"]),
     ("libcanberra", "0.30", "https://0pointer.de/lennart/projects/libcanberra/libcanberra-0.30.tar.xz",
      "autotools", ["--disable-oss", "--disable-gstreamer", "--disable-gtk", "--disable-gtk3",
                    "--disable-tdb", "--disable-lynx", "--enable-alsa", "--enable-pulse",
@@ -6234,6 +6239,18 @@ def phase_rest_cross_deps(target):
             # its prefix from its own location.
             args = args + [f"GPGRT_CONFIG={target}/usr/bin/gpgrt-config",
                            f"--with-libgpg-error-prefix={target}/usr"]
+        if kind == "libltdl":
+            before = _snapshot_tree(target)
+            sdir = os.path.join(_fetch_extract(target, name, ver, url), "libltdl")
+            run(["./configure", f"--host={CROSS_TRIPLET}", "--prefix=/usr", "--libdir=/usr/lib",
+                 "--disable-static", *args], cwd=sdir, env=env)
+            run(["make", f"-j{nproc()}"], cwd=sdir, env=env)
+            run(["make", "install", f"DESTDIR={target}"], cwd=sdir, env=env)
+            for la in glob.glob(os.path.join(target, "usr", "lib", "*.la")):
+                os.remove(la)
+            _record_component_manifest(target, name, target, before, pkg_version=ver)
+            log(f"cross: {name} {ver} installed", color=GREEN)
+            continue
         _cross_generic(target, env, name, ver, url, kind, args)
         if name == "leptonica":
             # leptonica 1.84's CMake install names the file lept_<BUILD_TYPE>.pc
@@ -6248,7 +6265,7 @@ def phase_rest_cross_deps(target):
         _cross_libstemmer(target, env)
     if not only:
         _require_cross_pkgconfig(target, REST_CROSS_PC, "rest-cross-deps did not install everything")
-        for so in ("libsensors.so.5", "libstemmer.so.0d", "libdmtx.so.0"):
+        for so in ("libsensors.so.5", "libstemmer.so.0d", "libdmtx.so.0", "libltdl.so.7"):
             p = os.path.realpath(os.path.join(target, "usr", "lib", so))
             if not os.path.isfile(p) or not _is_cross_built(p):
                 err(f"rest-cross-deps: {so} missing or not cross-built")
