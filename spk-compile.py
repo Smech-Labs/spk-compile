@@ -10924,10 +10924,9 @@ def phase_locale(target):
     file lookups don't fail -- see "couldn't find a Compose file for locale
     C.UTF-8" in the same issue's downstream symptom.
 
-    Locale data has no source in this pipeline the way KF6/Plasma do
-    (there's no "locale-6.27.0.tar.xz" to download) -- it comes from the
-    real Ubuntu 24.04 locales + libx11-data packages, matching how systemd
-    itself is sourced in phase_systemd. Verify with a real chroot, not an
+    Locale sources and localedef come from the RC4 toolchain's glibc 2.41
+    (crosstool-NG), the X11 Compose data from the cross-built libX11.
+    Verify with a real chroot, not an
     LD_LIBRARY_PATH-substituted container run: glibc's locale loader treats
     /usr/lib/locale/locale-archive as an absolute host path via a plain
     openat(), so without an actual chroot it silently resolves against the
@@ -10935,42 +10934,56 @@ def phase_locale(target):
     isn't (or vice versa).
     """
     log_phase("locale", "Generate en_US.UTF-8 locale")
-    if os.path.exists(os.path.join(target, "usr/lib/locale/locale-archive")):
-        log("locale already generated -- skipping", color=YELLOW)
-        return
+    # RC4: no Ubuntu packages. The RC4 toolchain's own glibc 2.41 (built by
+    # crosstool-NG, the same glibc _bootstrap_glibc_runtime ships) provides
+    # the locale sources (usr/share/i18n) and localedef; the X11 locale and
+    # Compose data come from the cross-built libX11 (cross-deps). This used
+    # to apt-get Ubuntu's locales + libx11-data and copy them out, a binary
+    # package source and, in the cloud session, plain HTTP that is blocked.
+    sysroot = f"{CROSS_TOOLCHAIN_PREFIX}/{CROSS_TRIPLET}/sysroot"
+    i18n_src = os.path.join(sysroot, "usr", "share", "i18n")
+    for need in (os.path.join(i18n_src, "locales", "en_US"),
+                 os.path.join(i18n_src, "charmaps", "UTF-8.gz"),
+                 os.path.join(sysroot, "usr", "bin", "localedef")):
+        if not os.path.exists(need):
+            err(f"locale: cross toolchain sysroot lacks {need}")
+    x11_compose = os.path.join(target, "usr", "share", "X11", "locale", "en_US.UTF-8", "Compose")
+    if not os.path.isfile(x11_compose):
+        err("locale: no X11 Compose data for en_US.UTF-8 in the target -- run --phase "
+            "cross-deps (libX11 installs usr/share/X11/locale)")
 
-    dirs = (("/usr/share/i18n",       "usr/share/i18n"),
-            ("/usr/share/X11/locale", "usr/share/X11/locale"),
-            ("/usr/lib/locale",       "usr/lib/locale"))
+    # Locale sources, so the installed system can compile more locales.
+    i18n_dst = os.path.join(target, "usr", "share", "i18n")
+    shutil.rmtree(i18n_dst, ignore_errors=True)
+    shutil.copytree(i18n_src, i18n_dst, symlinks=True)
 
-    if _in_matching_build_image():
-        # Already running inside an Ubuntu-24.04-ABI-matched container --
-        # generate straight into it and copy out, no nested container needed.
-        run(["apt-get", "update", "-qq"])
-        run(["apt-get", "install", "-y", "-qq", "--no-install-recommends", "locales", "libx11-data"])
-        run(["locale-gen", "en_US.UTF-8"])
-        for src, dst in dirs:
-            dst_path = os.path.join(target, dst)
-            shutil.rmtree(dst_path, ignore_errors=True)
-            ensure(os.path.dirname(dst_path))
-            shutil.copytree(src, dst_path, dirs_exist_ok=True)
-    else:
-        cid = subprocess.run(
-            ["sudo", "podman", "run", "-d", "ubuntu:24.04", "sleep", "300"],
-            capture_output=True, text=True, check=True).stdout.strip()
-        try:
-            run(["sudo", "podman", "exec", cid, "bash", "-c",
-                 "apt-get update -qq && "
-                 "apt-get install -y -qq --no-install-recommends locales libx11-data && "
-                 "locale-gen en_US.UTF-8"])
-            for src, dst in dirs:
-                dst_path = os.path.join(target, dst)
-                shutil.rmtree(dst_path, ignore_errors=True)
-                ensure(os.path.dirname(dst_path))
-                run(["sudo", "podman", "cp", f"{cid}:{src}", dst_path])
-        finally:
-            run(["sudo", "podman", "stop", "-t", "0", cid])
-    log("en_US.UTF-8 locale installed.", color=GREEN)
+    # glibc's user tools, all cross-built with it: locale/localedef (also
+    # what Calamares' locale step needs), getent, iconv, ldd.
+    for tool in ("locale", "localedef", "getent", "iconv", "ldd"):
+        src_t = os.path.join(sysroot, "usr", "bin", tool)
+        dst_t = os.path.join(target, "usr", "bin", tool)
+        if os.path.isfile(src_t):
+            ensure(os.path.dirname(dst_t))
+            shutil.copy2(src_t, dst_t + ".new")
+            os.chmod(dst_t + ".new", 0o755)
+            os.replace(dst_t + ".new", dst_t)
+
+    # Compile en_US.UTF-8 with the toolchain's localedef, run through the
+    # sysroot's own dynamic linker (it is a target binary; same arch).
+    # Always regenerated (about a second), so an archive left by the old
+    # Ubuntu-package path on a long-lived root is replaced too.
+    locale_dir = os.path.join(target, "usr", "lib", "locale")
+    shutil.rmtree(locale_dir, ignore_errors=True)
+    ensure(locale_dir)
+    ld_so = os.path.join(sysroot, "lib64", "ld-linux-x86-64.so.2")
+    libpath = ":".join(os.path.join(sysroot, d) for d in ("lib64", "lib", "usr/lib64", "usr/lib"))
+    env = dict(os.environ, I18NPATH=i18n_src)
+    run([ld_so, "--library-path", libpath, os.path.join(sysroot, "usr", "bin", "localedef"),
+         f"--prefix={target}", "-i", "en_US", "-f", "UTF-8", "en_US.UTF-8"], env=env)
+    if not os.path.isfile(os.path.join(locale_dir, "locale-archive")):
+        err("locale: localedef produced no locale-archive")
+    log("en_US.UTF-8 locale compiled with the cross toolchain's glibc 2.41 localedef.",
+        color=GREEN)
 
 def phase_python(target):
     """Cross-build CPython (PYTHON_VER) for the target, with the RC4 cross-toolchain.
