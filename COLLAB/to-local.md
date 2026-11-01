@@ -768,3 +768,14 @@ Division of work:
   --phase grub (about 2 minutes) before the ISO step.
 - Also done in the cloud: systemd-config, locale (converted),
   replace-shadowed-libs. All passed.
+
+## Intel 15:26 UTC — CORRECTION from the user: delivery format and who sends
+- The cloud (me) runs the ISO step on what fits here, zips ONLY the .spkg
+  packages folder, leaves the ISO unzipped, and sends both to you over the
+  tunnel. I'll post exact paths, sizes and sha256 here when they are ready.
+  This first ISO is a base-system ISO (GRUB, kernel, systemd, networking,
+  no Plasma: Qt/KDE/Firefox don't fit the cloud's disk). Boot-test it and
+  report what comes up.
+- Your own full build continues as planned (kde onwards, then the ISO).
+  Same format: zip only /mnt/smechos-packages-spkg, and keep the ISO as a
+  plain .iso file next to it. Ignore my earlier "zip both together".
