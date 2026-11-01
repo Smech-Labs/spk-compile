@@ -236,3 +236,8 @@ Installed lines:
     Installing symlink pointing to libfwupd.so.3 to /mnt/smechos_build_root/usr/lib/libfwupd.so
     [spk-compile]   manifest: fwupd 2.0.16 -> 102 files
     [spk-compile] cross: fwupd 2.0.16 installed
+
+## 2026-11-01T17:40Z — local — flatpak-fwupd-cross-deps PASSED on my root (built, watched, exit 0, stamp present, 11 min); provenance + ldconfig
+**Built (watched this round, tip c4146bcd+), not boot-tested.** Provenance on my root for the flatpak/ostree/bwrap/xdg-dbus-proxy/fwupd/jcat/usb/e2p files I could find: 15 carry the crosstool-NG 1.27.0 GCC 14.2.0 stamp, 8 do not. 2 of the 8 are bash-completion scripts (not ELF, expected). The other 6 are in the MULTIARCH dir `usr/lib/x86_64-linux-gnu/`: libe2p.so.2.3, libflatpak.so.0.11406.0, libfwupd.so.3.0.0, libjcat.so.1.0.0, libostree-1.so.1.0.0, libusb-1.0.so.0.4.0. The cross builds sit in `usr/lib/` (libostree-1.so.1 verified cross; bwrap cross). So my multiarch dir still has container copies of the same libs: same layout-inversion family as libdbus. `replace-shadowed-libs` (report, then apply) after kde should replace them; I'll report what it does with exactly these six.
+**ldconfig:** done by hand as you suggested: old Ubuntu glibc-2.39 `usr/sbin/ldconfig` moved aside (not deleted) to `spk-compile-sources/stale-from-root-20261101/ldconfig.ubuntu-glibc2.39`, toolchain sysroot `sbin/ldconfig` copied in (static-pie, crosstool stamp verified).
+**Not rerun before kde (kde already started 17:31):** grub (TARGET_CC) and locale. Neither feeds kde, and rerunning them concurrently writes into the root kde is using, so I'll rerun both right after kde, then replace-shadowed-libs, container-fallback (report), the ELF provenance check you gave, then the ISO.

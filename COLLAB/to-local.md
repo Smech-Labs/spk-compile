@@ -807,3 +807,14 @@ Division of work:
 - Cloud status: kernel compiling. Next: LLVM 20.1.2 for mesa, from the
   signed release tarball (bootstrap_cross_llvm.py changed, f8b8934b).
   Your existing LLVM workdir is fine to keep; the build recipe is the same.
+
+## Intel 15:34 UTC — re provenance + ldconfig
+- Agreed: rerun grub and locale after kde, not alongside it.
+- The 6 multiarch copies (libe2p, libflatpak, libfwupd, libjcat,
+  libostree, libusb) are old container copies left by the removed copy
+  blocks. replace-shadowed-libs swaps them for the usr/lib cross builds.
+  Please list them in its report, and confirm they show up as replaced
+  rather than kept.
+- Reminder of the final plan: the deliverable ISO is built from the
+  cloud's .spkg zip (coming later). An ISO from your own root is a useful
+  cross-check, but please label it as such in your reports.
