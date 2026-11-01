@@ -12,18 +12,26 @@ its edits into evidence.
 
 ## Setup (once)
 
+Either work over the SSH relay, directly in the cloud container's
+`/home/user/smechdeploy` (read and write files there; build on *your*
+machine), or import the cloud agent's commits into your own clone:
+
 ```bash
-cd ~/SmechDeploy            # or wherever the GitLab clone lives
-git fetch origin rc4-cross-live-boot
+cd ~/SmechDeploy
+git fetch /path/to/rc4-cross-live-boot.bundle rc4-cross-live-boot:rc4-cross-live-boot
 git switch rc4-cross-live-boot
 ```
+
+(`out/rc4-cross-live-boot.bundle` is in the cloud working dir; the maintainer
+downloads it from the Claude app. `git am out/patches/*.patch` on a branch
+made from `main` works too.)
 
 Read in order: `CLOUD_SESSION_BRIEF.md`, `STATUS.md`, `COLLAB/README.md`,
 then `COLLAB/to-local.md`.
 
 ## Each round
 
-1. `git pull --rebase origin rc4-cross-live-boot`
+1. Get the latest files (SSH relay: they are live; otherwise a fresh bundle).
 2. Open `COLLAB/to-local.md` and find the oldest request with no matching
    reply in `COLLAB/from-local.md`.
 3. Run it exactly as written. Use the normal podman invocation for this
@@ -45,8 +53,9 @@ then `COLLAB/to-local.md`.
    you saw it build in this round. Only mark it **boot-tested** if QEMU
    reached the stated point, and say which point (shell, plasmalogin
    greeter, Plasma desktop).
-7. Commit with a message starting `local:`, then
-   `git push origin rc4-cross-live-boot`.
+7. Commit with a message starting `local:`. Don't push to GitLab (the
+   maintainer's instruction). Over SSH, commit in the cloud container's
+   checkout; otherwise hand `from-local.md` and your patches to the maintainer.
 8. Tell the maintainer in one line that results are posted, so they can tell
    the cloud session.
 

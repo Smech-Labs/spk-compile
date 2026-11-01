@@ -48,7 +48,7 @@ The brief's summary predates a lot of work already on `main`:
 | # | Item | Converted | Built | Boot-tested | Verified so far |
 |---|---|---|---|---|---|
 | 1 | `_replace_shadowed_container_libs()` + phase `replace-shadowed-libs` + ISO-time call | yes (9079e6b) | n/a | no | `tests/test_replace_shadowed_libs.py`: 5 tests on synthetic ELFs, with `ldconfig -r` resolution checked before and after. Real build root: pending (R1) |
-| 2 | Phase `kwin-cross-deps` (lcms2, libxcvt, libepoxy, libXi, libXtst, libxkbfile) replacing the container copies in `phase_kde` | in progress | no | no | — |
+| 2 | Phase `kwin-cross-deps` (lcms2 2.16, libxcvt 0.1.2, libXi 1.8.2, libXtst 1.2.5, libxkbfile 1.1.3, libepoxy 1.5.10). `phase_kde`'s six container-copy blocks replaced by `_require_cross_pkgconfig()` | yes (b7ad8d4) | **no** (native smoke build only, see right) | no | Options checked against the upstream tarballs. **Native** host-gcc smoke build of all six with the phase's exact flags in `smechdeploy:unstable-0e9cae3`: all rc=0, `.pc` names and libdirs as expected. `tests/test_require_cross_pkgconfig.py`: 4 tests. Cross build: pending (R2) |
 
 ## Phases still to verify on a real build
 
@@ -56,8 +56,15 @@ Needs a real build root and toolchain (the local agent):
 
 - R1: run item 1 in report mode on `/mnt/smechos_build_root`.
 - Item 1 in apply mode → rebuild the ISO → boot to the Plasma desktop in QEMU.
-- Item 2: `--phase kwin-cross-deps`, then `--phase kde` from kwin onward
-  (clear the `kde-kwin` stamps), `cross-inventory.py` before and after, then boot.
+- R2: `--phase kwin-cross-deps` (cross), then rebuild kwin, plasma-integration,
+  plasma-workspace and plasma-desktop against it, with `cross-inventory.py`
+  before and after, then boot.
+- Still container-copied in `phase_kde`, to convert next: libwacom and libgudev
+  (both need a cross-built **glib**, which is itself still a Debian copy and
+  feeds NetworkManager, polkit, gtk3, KDE, Discover and Calamares), plus
+  ffmpeg, freerdp, opencv, ZXing, libical, hunspell, libsecret, libnm/mm-glib,
+  pipewire, libarchive, openssl/bz2 (the runtime-copy loop at the top of
+  `phase_kde`).
 
 ## Open items carried over from the brief (not addressed here)
 

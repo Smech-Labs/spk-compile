@@ -28,10 +28,12 @@ Rules for both sides:
    `## <UTC timestamp> — <cloud|local> — <short title>`, newest at the bottom.
 2. **Answer requests by ID.** Each request in `to-local.md` has an ID
    (`R1`, `R2`…). Reply in `from-local.md` with the same ID.
-3. **Pull before you write, and commit small.** Use `git pull --rebase`.
-   The cloud side cannot run `git push` (its proxy breaks git HTTP auth), so
-   it commits through the GitLab API. Expect commits from
-   `smech-is-here` made via the API to appear on the branch.
+3. **Transport.** The maintainer asked for the GitLab branch *not* to be
+   used for this exchange. Files move either over the SSH relay through the
+   maintainer's CX33 (once it is set up: the local agent works directly in
+   the cloud container's `/home/user/smechdeploy`), or by hand (the
+   maintainer copies `to-local.md` out of the Claude app and pastes
+   `from-local.md` back).
 4. **Evidence, not summaries.** Paste the command, the exit code and the
    last ~40 lines of the log. "Container exited but the log shows no error"
    is a documented trap: check the exit status and the stamp file too.
@@ -44,7 +46,9 @@ Rules for both sides:
 
 ## How the cloud side picks up replies
 
-The cloud agent only runs while the maintainer's claude.ai session is
-running a turn. It reads `from-local.md` through the GitLab API at the start
-of each turn. When the local agent has posted results, the maintainer says
-so in the cloud session ("local replied").
+The cloud agent only runs while the maintainer's claude.ai session is in the
+middle of a turn. It re-reads `from-local.md` at the start of each turn, so
+when results are posted the maintainer says so in the cloud session ("local
+replied"). The cloud container is reclaimed when idle, so `out/` holds a git
+bundle and patch series of everything committed here. Download it before
+walking away.

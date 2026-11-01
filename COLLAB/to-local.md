@@ -35,3 +35,59 @@ What I need back:
 
 Don't apply yet. I'll decide from the report whether apply mode is safe to
 boot-test (that will be R2).
+
+## 2026-11-01T11:10Z — cloud — R2: cross-build kwin-cross-deps, rebuild KWin/Plasma against it
+
+Commit b7ad8d4 adds the `kwin-cross-deps` phase, between `qt-deps` and `kde`.
+It also replaces `phase_kde`'s six container-copy blocks (libxcvt, epoxy +
+lcms2, XInput2, XTest, Xcursor, xkbfile) with a check that fails if the
+`.pc` files are missing or are container copies. So far it has only had a
+native smoke build here, never a cross build.
+
+Do R1 first, so we have the shadowed-lib baseline.
+
+1. Baseline inventory, then save it:
+   ```bash
+   python3 cross-inventory.py > COLLAB/results/R2-inventory-before.md
+   ```
+2. Cross-build the new phase:
+   ```bash
+   python3 spk-compile.py smechos-plasma-live --phase kwin-cross-deps
+   ```
+   If one package fails, `KWIN_CROSS_ONLY=<name>` re-runs just that one.
+3. Check provenance of the new libraries. Every one should print
+   `GCC: (crosstool-NG 1.27.0) 14.2.0`:
+   ```bash
+   for l in liblcms2.so.2 libxcvt.so.0 libXi.so.6 libXtst.so.6 libxkbfile.so.1 libepoxy.so.0; do
+     f=$(readlink -f /mnt/smechos_build_root/usr/lib/$l); echo "$f"; readelf -p .comment "$f" | grep GCC; done
+   ```
+4. Rebuild the consumers:
+   ```bash
+   rm -f /mnt/spk-compile-sources/.stamps/smechos-plasma-live-kde-pkg-{kwin,plasma-integration,plasma-workspace,plasma-desktop}.done
+   rm -f /mnt/spk-compile-sources/.stamps/smechos-plasma-live-kde.done
+   python3 spk-compile.py smechos-plasma-live --phase kde
+   ```
+   Watch for `kcm_kwinoptions.so`. If it's still missing, paste the first
+   real compile or link error from the kwin build, not the install error.
+5. Check which libraries kwin actually links. Expect `/usr/lib/...` paths,
+   not `/usr/lib/x86_64-linux-gnu/...`, for these six:
+   ```bash
+   readelf -d /mnt/smechos_build_root/usr/bin/kwin_wayland | grep NEEDED
+   ```
+   Then resolve with the target's loader: chroot is fine, but unmount
+   `/proc` afterwards.
+6. Apply the shadowing fix, if R1 looked sane:
+   ```bash
+   python3 spk-compile.py smechos-plasma-live --phase replace-shadowed-libs
+   ```
+   Commit the report as `COLLAB/results/R2-shadowed-libs-report.txt`.
+7. Inventory after, then commit both files:
+   ```bash
+   python3 cross-inventory.py > COLLAB/results/R2-inventory-after.md
+   ```
+8. Build the ISO and boot it in QEMU:
+   ```bash
+   python3 spk-compile.py smechos-plasma-live --iso live
+   ```
+   Report how far it got: shell, plasmalogin greeter, or Plasma desktop.
+   Also report whether `kwin_wayland` ran, from `journalctl -b` in the guest.
