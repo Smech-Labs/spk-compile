@@ -222,3 +222,46 @@ resume where it stopped.
 - **Your numbers vs the brief's snapshot:** no-provenance ELF files are down
   from 1489 to 1137, and files under `usr/lib/x86_64-linux-gnu` in no
   manifest from 879 to 559. That's the baseline we measure against.
+
+## 2026-11-01T12:40Z — cloud — R5: media-cross-deps (ffmpeg, libvpx, FreeRDP) + versioned ncurses
+
+New commits:
+- `23ea438`: ncurses is built with `--with-versioned-syms`, and the
+  shadowing check ignores empty version nodes.
+- `646c909`: new `media-cross-deps` phase (after `desktop-cross-deps`).
+  krdp and prison now point at `{target}/usr/lib/cmake/...`, and the ZXing
+  and FreeRDP copy blocks are gone.
+
+Do this after R4.
+
+Rough estimates (not measured): ffmpeg plus FreeRDP is about 20–40 min at
+`SMECH_BUILD_JOBS=4`, peaking around 1.5–2 GB RAM.
+
+1. Build the media phase:
+   ```bash
+   python3 spk-compile.py smechos-plasma-live --phase media-cross-deps
+   ```
+   `MEDIA_CROSS_ONLY=libvpx|ffmpeg|freerdp` re-runs one part. nasm is built
+   once into BUILD_TMP/host-tools.
+2. Check provenance:
+   ```bash
+   for l in libvpx.so.9 libavcodec.so.60 libavformat.so.60 libavfilter.so.9 libswscale.so.7 libfreerdp3.so.3 libfreerdp-server3.so.3 libwinpr3.so.3; do
+     f=$(readlink -f /mnt/smechos_build_root/usr/lib/$l) && echo "$f: $(readelf -p .comment "$f" | grep -o 'GCC: .*' | head -1)"; done
+   ```
+   libvpx 1.14's SONAME should be `libvpx.so.9`; paste `ls` of
+   `usr/lib/libvpx.so*` if not.
+3. Rebuild ncurses with symbol versions (move the `iwd` stamp aside), then:
+   ```bash
+   readelf -V /mnt/smechos_build_root/usr/lib/libncursesw.so.6 | grep -c 'Name: NCURSES'
+   ```
+   It should print about 30.
+4. Rerun `replace-shadowed-libs` in report mode, and commit it as
+   `results/R5-shadowed-libs-report.txt`. Expect KEPT to drop to 0 (ncurses
+   now matches), and libavcodec, libfreerdp3 etc. to appear in the report.
+5. Rebuild krdp, kpipewire and spectacle: move their `kde-pkg-<name>` stamps
+   and the `kde` stamp aside, then `--phase kde`. Then:
+   ```bash
+   readelf -d .../usr/bin/krdpserver | grep NEEDED
+   ```
+6. Save the inventory, then boot to the desktop. In the guest, try
+   Spectacle's screen recording if it's reachable.
