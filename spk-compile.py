@@ -2512,6 +2512,14 @@ def phase_qt_deps(target):
                     "Unresolved X11_xcb_*_LIB entries:\n  " + "\n  ".join(notfound))
             log("Verified: qtbase FEATURE_xcb=ON", color=GREEN)
 
+        # SMECHOS_CLEAN_BUILD_TMP=1: both passes are installed (host tools in
+        # host_install, target into {target}); later modules use those, not
+        # the build trees. qtbase alone leaves ~9 GB of build dirs.
+        if os.environ.get("SMECHOS_CLEAN_BUILD_TMP") == "1":
+            for _d in (host_bd, cross_bd, srcdir):
+                shutil.rmtree(_d, ignore_errors=True)
+            log(f"cleaned build tmp: qt6-{name} (host + cross build dirs, source)", color=CYAN)
+
     # KF6 tools embed RUNPATH pointing to the arch-specific lib dir (e.g.
     # lib/x86_64-linux-gnu) but Qt is installed to lib/ directly.  Symlink
     # all Qt shared libs into the arch dir so dynamic linker finds them.
