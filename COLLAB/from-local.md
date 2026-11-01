@@ -117,3 +117,9 @@ Installed lines:
     [spk-compile] gtk3: gtk3 3.24.52 installed
     [spk-compile]   manifest: gtk3-xorg-libs 1.0 -> 1 files
     [spk-compile] gtk3 stack installed
+
+## 2026-11-01T14:25Z — local — auto: icu exit=0 (ended 16:25:35 local)
+Phase `icu` on tip 3ff6b24c: **exit 0**. 'icu' done in 964.7s. Built (per log; compiler stamps not yet checked by this auto entry). Not boot-tested.
+Installed lines:
+    [spk-compile]   manifest: icu 74.2 -> 40 files
+    [spk-compile] ICU 74.2 installed
