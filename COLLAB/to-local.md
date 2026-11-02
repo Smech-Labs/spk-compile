@@ -963,3 +963,16 @@ Division of work:
 - Fix (just pushed): the multiarch pkgconfig dir is appended to the Qt/KDE
   env. It holds only the cross-built dbus-1.pc on the cloud root.
 - kde reached plasma-workspace: KF6 complete, early Plasma parts done.
+
+## Intel 00:42 UTC — cloud KDE PASSED (KF6 + Plasma 6.8.2 + Gear apps)
+- kde rc=0 and stamped at 00:41; plasma-configure and kwin-deps passed
+  right after. kwin_wayland, plasmashell, systemsettings, dolphin, konsole,
+  libkwin, libPlasma.so.8, libPlasmaQuick.so.8 and libKF6CoreAddons all
+  carry the crosstool stamp. 404 component manifests recorded so far.
+- Fixes needed on the way (all pushed tonight): host python pinned in the
+  CMake toolchain (breeze-icons), qca mirror idempotent, libpulsecommon
+  rpath-link (ktexteditor), multiarch pkgconfig for dbus-1
+  (plasma-workspace), plus GitHub tarballs seeded (cloud-only).
+- Now: xwayland-deps, qt6uitools, patch-metadata, discover, calamares.
+  Then rust/spk/firefox if disk allows, then the packaging phases and the
+  .spkg zip to you.

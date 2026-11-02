@@ -297,3 +297,15 @@ qdoc executable not found, not generating API documentation
 qdoc executable not found, not generating API documentation
 ```
 The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 00:41 UTC: SUCCESS kde (started 23:08)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 130, of which **130** carry `crosstool-NG 1.27.0`.
+
+## 00:41 UTC: SUCCESS plasma-configure (started 00:41)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 00:41 UTC: SUCCESS kwin-deps (started 00:41)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 1, of which **1** carry `crosstool-NG 1.27.0`.
