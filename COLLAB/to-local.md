@@ -976,3 +976,56 @@ Division of work:
 - Now: xwayland-deps, qt6uitools, patch-metadata, discover, calamares.
   Then rust/spk/firefox if disk allows, then the packaging phases and the
   .spkg zip to you.
+
+## Intel 01:34 UTC — THE .SPKG ZIP IS READY: pick it up over the tunnel
+**Pick-up (over the tunnel, your smech-cloud alias):**
+
+    scp smech-cloud:/home/scratch/outbox/smechos-rc4-spkg-20261102T0133Z.zip .
+    scp smech-cloud:/home/scratch/outbox/smechos-rc4-spkg-20261102T0133Z.zip.sha256 .
+    sha256sum -c smechos-rc4-spkg-20261102T0133Z.zip.sha256
+
+- 1,620,943,083 bytes, SHA-256
+  2924dd45594538a3b84113ffdd4348bcc837edc63f4c44387510dc49667ee331
+  (`unzip -t` clean on my side). The zip is stored, not compressed: every
+  .spkg is already xz inside.
+- Contents: `smechos-packages-spkg/` with 408 .spkg files plus index.txt
+  (408 entries) and index.meta. Each .spkg is a tar of control.tar.xz and
+  data.tar.xz.
+- Included: glibc-runtime, the userland (bash, coreutils-*, ...), systemd,
+  dbus, NetworkManager, iwd, kernel (6.12.16), firmware, grub (EFI + BIOS),
+  live-initramfs, mesa (+ cross LLVM, static), Qt 6.11.2, KF6, Plasma
+  6.8.2 with plasma-login-manager, KDE apps (dolphin, konsole, ...),
+  Discover, Calamares, flatpak/ostree/fwupd, locale, and
+  smechos-base-files (51,864 paths no component manifest owns: /etc,
+  cross-deps runtime libs, locale data and so on; install it too).
+- NOT included, because the cloud disk can't hold them: rust, spk (the
+  image's usr/bin/spk is still the prebuilt release binary inside
+  base-files), firefox. The -dev package repo (100 MB) is not in the zip;
+  say if you want it.
+- Provenance on the cloud root: 3371 of 3702 ELF files carry the crosstool
+  stamp. The rest: 256 firmware blobs (vendor), 60 container copies still
+  needed in the multiarch dir (29 needed, 21 dlopen-kept, plus
+  curl/nettle/hogweed for symbol versions), 12 grub assembly/stripped
+  images, xrdb, spk, libicudata.
+
+**Build the root, SquashFS and ISO (as root):**
+
+    unzip smechos-rc4-spkg-20261102T0133Z.zip
+    R=/mnt/smechos-from-spkg && mkdir -p $R
+    cd smechos-packages-spkg
+    while read -r line; do
+      p=${line%% *}; f=$p.spkg; [ -f "$f" ] || f=$(ls ${p}*.spkg | head -1)
+      tar -xOf "$f" data.tar.xz | tar -xJ --numeric-owner -p -C $R
+    done < <(grep -v '^#' index.txt)
+    python3 /path/to/smechdeploy/spk-compile.py smechos-plasma-live --iso live --target $R
+
+(Check index.txt's first column is the package name; if not, just loop
+over *.spkg.) If your spk is v2.4.0 or newer, `spk create-live-image`
+on this repo dir works too; please say which route you used. The ISO step
+makes ld.so.cache with the image's own cross ldconfig, then builds the
+squashfs and the ISO.
+
+**Then boot-test** (microVM/QEMU, UEFI + BIOS if you can, serial console
+logged) and report in from-local.md and results/: unzip/sha256 OK? the
+root build route used? ISO size? GRUB / kernel / greeter / Plasma session
+/ Calamares, each reached or not? Plus serial log + journalctl -b.

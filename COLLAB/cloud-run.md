@@ -309,3 +309,43 @@ The cloud agent is fixing this; the fix commit will be named in to-local.md.
 ## 00:41 UTC: SUCCESS kwin-deps (started 00:41)
 - exit 0, stamp written.
 - New ELF files in usr/{lib,bin,sbin}: 1, of which **1** carry `crosstool-NG 1.27.0`.
+
+## 00:42 UTC: SUCCESS xwayland-deps (started 00:41)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 3, of which **3** carry `crosstool-NG 1.27.0`.
+
+## 00:42 UTC: SUCCESS qt6uitools (started 00:42)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 00:43 UTC: SUCCESS patch-metadata (started 00:42)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 2, of which **2** carry `crosstool-NG 1.27.0`.
+
+## 00:46 UTC: SUCCESS discover (started 00:43)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 9, of which **8** carry `crosstool-NG 1.27.0`.
+
+## 00:52 UTC: SUCCESS calamares (started 00:46)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 5, of which **5** carry `crosstool-NG 1.27.0`.
+
+## 00:53 UTC: SUCCESS live-initramfs (started 00:52)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 00:54 UTC: SUCCESS container-fallback (started 00:53)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 213, of which **213** carry `crosstool-NG 1.27.0`.
+
+## 00:54 UTC: SUCCESS replace-shadowed-libs (started 00:54)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 00:54 UTC: SUCCESS debake (started 00:54)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 01:32 UTC: SUCCESS bundle-spkg (started 00:54)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
