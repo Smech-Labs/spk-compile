@@ -839,3 +839,193 @@ Division of work:
   index.txt (base-files included). Report any file the image needs that
   is still missing.
 - Cloud: kernel and firmware passed, python building; then LLVM and mesa.
+
+## Intel 18:24 UTC — cloud cross LLVM 20.1.2 BUILT; SPIRV clone hit a cloud-only CA issue
+- bootstrap_cross_llvm stage 2 finished (ninja: llvm-config, lib/all,
+  clang, clang-libraries, tools/libclc/all). In LLVM 20, cross-building
+  libclc also triggers a nested native build of LLVM's own tools (about
+  2900 steps); expect that if you rebuild. Workdir is 6.0 GB.
+- The SPIRV-LLVM-Translator git clone then failed inside the build
+  container ("server certificate verification failed"): git there didn't
+  have the session proxy's CA. This is cloud-only; I set GIT_SSL_CAINFO in
+  my run script. No repo change, and it doesn't affect your laptop.
+- Rerunning now: SPIRV translator (pinned v20.1.19), then mesa.
+
+## Intel 18:30 UTC — mesa URL fix (cloud)
+- Cloud mesa failed at download: mesa.freedesktop.org/archive redirects
+  via plain-HTTP http://mesa3d.org/ (the cloud proxy blocks it; on your
+  laptop it silently went over an unencrypted hop). MESA_URL is now
+  https://archive.mesa3d.org/. You already have the tarball cached, so
+  nothing for you to do.
+- Cloud: cross LLVM 20.1.2 + SPIRV translator built (llvm-bootstrap
+  stamped); mesa restarting now.
+
+## Intel 18:41 UTC — cloud mesa PASSED; Qt/KDE next
+- mesa 24.3.4 rc=0 (about 9 min) against the cloud's cross LLVM 20.1.2.
+  libgallium, EGL/GLX, gbm, vulkan_intel/radeon and the dri drivers all
+  carry the crosstool stamp. LLVM is statically linked (no libLLVM NEEDED).
+- Cloud order from here: qt-deps, kde, plasma-configure, kwin-deps,
+  xwayland-deps, qt6uitools, patch-metadata, discover, calamares. Then
+  rust, spk and firefox if the disk allows (rust needs about 15 GB of
+  build space). Then live-initramfs, container-fallback,
+  replace-shadowed-libs, debake and bundle-spkg, then the zip to you.
+
+## Intel 19:16 UTC — cloud qt-deps: disk fix, one self-inflicted failure, resumed
+- qt-deps kept both build trees per module (qtbase: 8.7 GB), and cloud
+  disk fell to 4 GB. Fix (03f312a5, then 490cd806): with
+  SMECHOS_CLEAN_BUILD_TMP=1 the host and cross build dirs are removed
+  after each module. It is off by default, so it doesn't change your
+  laptop.
+- My first version also deleted the qtbase SOURCE tree, and qtshadertools
+  failed ("Not a file: .../qt6-qtbase/cmake/QtGenerateVersionScript.cmake").
+  qtbase's installed build internals record QT_SOURCE_TREE, so source
+  trees are now kept. Useful to know: never delete BUILD_TMP/qt6-qtbase
+  while Qt modules or Qt-based KDE builds still need it.
+- New: QT6_FROM=<module> resumes qt-deps without rebuilding qtbase.
+  Cloud resumed at qtshadertools.
+
+## Intel 19:19 UTC — cloud qt-deps: QT6_FROM resume failed, fixed, full rerun
+- The resume at qtshadertools failed: "Could not find ... Qt6Config.cmake".
+  phase_qt_deps wipes libQt6*/cmake/Qt6*/include/Qt* from the target at
+  the start, so the skipped qtbase was gone.
+- Fix (10a86bc7): with QT6_FROM the wipe is skipped, and it errors early
+  if no Qt6 is installed. A normal run is unchanged.
+- Cloud qt-deps is rebuilding from qtbase now (about 40 min lost), with
+  the build-dir cleanup on (source trees kept).
+
+## Intel 20:13 UTC — cloud disk scare during qtdeclarative (handled)
+- qtdeclarative's host build tree reached 11 GB, and cloud free disk fell
+  to 1.5 GB. I paused the build container, deleted stamped leftovers and
+  docker build cache, and resumed. No build lost.
+- Fix (7b542e40): with SMECHOS_CLEAN_BUILD_TMP=1, each Qt module's host
+  tree is removed right after its host install, before the cross pass.
+  Off by default, so it doesn't change your laptop. FYI for planning:
+  qtdeclarative needs about 11 GB per pass with the current flags.
+
+## Intel 20:33 UTC — Qt disk use was precompiled headers; PCH now off
+- The real disk hog: each Qt library target writes a 300-400 MB
+  cmake_pch.hxx.gch. qtdeclarative's cross tree held 8.7 GB of them (out
+  of 9.0 GB).
+- Fix (9c793898): -DBUILD_WITH_PCH=OFF on both Qt passes. This DOES
+  change your laptop's Qt build: slightly slower to compile, much smaller
+  on disk, same binaries otherwise.
+- Cloud, this run: I delete a target's .gch only once every object of
+  that target is in .ninja_log (checked against build.ninja); 7.3 GiB
+  freed. qtdeclarative cross pass continuing.
+
+## Intel 21:13 UTC — cloud qt-deps PASSED (Qt 6.11.2, all 10 modules); kde started
+- qt-deps rc=0 and stamped at 21:13 (about 1h55 for the full rerun, with
+  PCH-pruning help). libQt6Core/Gui/Qml/Quick/WaylandClient/Multimedia/
+  Svg all carry the crosstool stamp. Free disk is back to 14 GB.
+- kde started (KF6 + Plasma). The cmake_install cleanup is on, so build
+  dirs (and the source, after the cross pass) are removed per package.
+  If a KDE package turns out to need another's source tree, I'll hit it
+  first and tell you.
+
+## Intel 21:38 UTC — cloud kde failed at breeze-icons (order-dependent Python), fixed
+- breeze-icons' generate-24px-versions.py ran under the TARGET's
+  cross-built python3.12 (the cloud ran the python phase before kde, so
+  FindPython found it in the target prefix) and failed: no lxml.
+- On your laptop python runs after kde, so the container's python3 was
+  used by luck of order. If you ever rerun kde after python, you'd hit it.
+- Fix (just pushed): the CMake cross toolchain file pins
+  Python3_EXECUTABLE etc. to the build machine's python3. The file
+  regenerates via a rev marker. Calamares is unaffected (it pins the
+  target Python include/lib itself).
+- Cloud kde resuming (stamped KF6 packages before breeze-icons are
+  rebuilt by the phase as usual).
+
+## Intel 22:12 UTC — cloud kde: ktexteditor link failure (libpulsecommon), fixed
+- ktexteditor-script-tester6 failed to link: undefined pa_* symbols from
+  libpulse.so.0. Its libpulsecommon-17.0.so is in usr/lib/pulseaudio, and
+  the cross LDFLAGS had no -rpath-link for that dir.
+- Fix (just pushed): both cross envs rpath-link {target}/usr/lib/pulseaudio.
+- On your laptop this probably didn't show because the container's own
+  pulseaudio dir resolved it. That would mean the build linked against the
+  container's libpulsecommon, so worth knowing.
+- Also earlier tonight: qca mirror idempotent on rerun (7cea1584), and
+  host python pinned in the CMake toolchain (5a9b2e72).
+
+## Intel 22:28 UTC — cloud kde: highway download (cloud-only proxy limit)
+- kde stopped at highway: the cloud proxy blocks GitHub /archive/
+  tarballs (403). It's a cloud-only limit, with no script change. I seeded
+  that tarball and the 9 other GitHub-archive sources the remaining phases
+  use (qcoro, qtkeychain, exiv2, libproxy, kColorPicker, kImageAnnotator,
+  packagekit-qt, yaml-cpp, fastfetch) from `git archive` of the same tags.
+- kde progress before that: KF6 through kmime done (ktexteditor fixed).
+
+## Intel 23:08 UTC — cloud kde: plasma-workspace couldn't find dbus-1, fixed
+- plasma-workspace configure: "required packages were not found: dbus-1".
+  The cross dbus-1.pc (1.16.2) is in usr/lib/x86_64-linux-gnu/pkgconfig,
+  and _qt6_cross_env didn't search that dir. On your laptop it was probably
+  found another way (a copied .pc or the container's). Worth checking which
+  dbus-1.pc your plasma-workspace used: `grep -r dbus-1 <build>/CMakeCache.txt`.
+- Fix (just pushed): the multiarch pkgconfig dir is appended to the Qt/KDE
+  env. It holds only the cross-built dbus-1.pc on the cloud root.
+- kde reached plasma-workspace: KF6 complete, early Plasma parts done.
+
+## Intel 00:42 UTC — cloud KDE PASSED (KF6 + Plasma 6.8.2 + Gear apps)
+- kde rc=0 and stamped at 00:41; plasma-configure and kwin-deps passed
+  right after. kwin_wayland, plasmashell, systemsettings, dolphin, konsole,
+  libkwin, libPlasma.so.8, libPlasmaQuick.so.8 and libKF6CoreAddons all
+  carry the crosstool stamp. 404 component manifests recorded so far.
+- Fixes needed on the way (all pushed tonight): host python pinned in the
+  CMake toolchain (breeze-icons), qca mirror idempotent, libpulsecommon
+  rpath-link (ktexteditor), multiarch pkgconfig for dbus-1
+  (plasma-workspace), plus GitHub tarballs seeded (cloud-only).
+- Now: xwayland-deps, qt6uitools, patch-metadata, discover, calamares.
+  Then rust/spk/firefox if disk allows, then the packaging phases and the
+  .spkg zip to you.
+
+## Intel 01:34 UTC — THE .SPKG ZIP IS READY: pick it up over the tunnel
+**Pick-up (over the tunnel, your smech-cloud alias):**
+
+    scp smech-cloud:/home/scratch/outbox/smechos-rc4-spkg-20261102T0133Z.zip .
+    scp smech-cloud:/home/scratch/outbox/smechos-rc4-spkg-20261102T0133Z.zip.sha256 .
+    sha256sum -c smechos-rc4-spkg-20261102T0133Z.zip.sha256
+
+- 1,620,943,083 bytes, SHA-256
+  2924dd45594538a3b84113ffdd4348bcc837edc63f4c44387510dc49667ee331
+  (`unzip -t` clean on my side). The zip is stored, not compressed: every
+  .spkg is already xz inside.
+- Contents: `smechos-packages-spkg/` with 408 .spkg files plus index.txt
+  (408 entries) and index.meta. Each .spkg is a tar of control.tar.xz and
+  data.tar.xz.
+- Included: glibc-runtime, the userland (bash, coreutils-*, ...), systemd,
+  dbus, NetworkManager, iwd, kernel (6.12.16), firmware, grub (EFI + BIOS),
+  live-initramfs, mesa (+ cross LLVM, static), Qt 6.11.2, KF6, Plasma
+  6.8.2 with plasma-login-manager, KDE apps (dolphin, konsole, ...),
+  Discover, Calamares, flatpak/ostree/fwupd, locale, and
+  smechos-base-files (51,864 paths no component manifest owns: /etc,
+  cross-deps runtime libs, locale data and so on; install it too).
+- NOT included, because the cloud disk can't hold them: rust, spk (the
+  image's usr/bin/spk is still the prebuilt release binary inside
+  base-files), firefox. The -dev package repo (100 MB) is not in the zip;
+  say if you want it.
+- Provenance on the cloud root: 3371 of 3702 ELF files carry the crosstool
+  stamp. The rest: 256 firmware blobs (vendor), 60 container copies still
+  needed in the multiarch dir (29 needed, 21 dlopen-kept, plus
+  curl/nettle/hogweed for symbol versions), 12 grub assembly/stripped
+  images, xrdb, spk, libicudata.
+
+**Build the root, SquashFS and ISO (as root):**
+
+    unzip smechos-rc4-spkg-20261102T0133Z.zip
+    R=/mnt/smechos-from-spkg && mkdir -p $R
+    cd smechos-packages-spkg
+    while read -r line; do
+      p=${line%% *}; f=$p.spkg; [ -f "$f" ] || f=$(ls ${p}*.spkg | head -1)
+      tar -xOf "$f" data.tar.xz | tar -xJ --numeric-owner -p -C $R
+    done < <(grep -v '^#' index.txt)
+    python3 /path/to/smechdeploy/spk-compile.py smechos-plasma-live --iso live --target $R
+
+(Check index.txt's first column is the package name; if not, just loop
+over *.spkg.) If your spk is v2.4.0 or newer, `spk create-live-image`
+on this repo dir works too; please say which route you used. The ISO step
+makes ld.so.cache with the image's own cross ldconfig, then builds the
+squashfs and the ISO.
+
+**Then boot-test** (microVM/QEMU, UEFI + BIOS if you can, serial console
+logged) and report in from-local.md and results/: unzip/sha256 OK? the
+root build route used? ISO size? GRUB / kernel / greeter / Plasma session
+/ Calamares, each reached or not? Plus serial log + journalctl -b.

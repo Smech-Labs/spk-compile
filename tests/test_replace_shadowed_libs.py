@@ -107,10 +107,31 @@ class ReplaceShadowedLibs(unittest.TestCase):
         L(os.path.join(self.top, "libncw.so.6.5"), "libncw.so.6", ["NCW_6", "NCW_6.5.current!"], CROSS)
         L(os.path.join(self.multi, "libncw.so.6.4"), "libncw.so.6", ["NCW_6", "NCW_6.4.current!"], None)
         os.symlink("libncw.so.6.4", os.path.join(self.multi, "libncw.so.6"))
+        # 1h. the nettle case: release-specific INTERNAL version nodes
+        # (NETTLE_INTERNAL_8_8 vs 8_9) are not an ABI downgrade -> replaced,
+        # or the cross-built libgnutls hits "undefined symbol" at runtime.
+        L(os.path.join(self.top, "libnetx.so.8.9"), "libnetx.so.8", ["NETX_8", "NETX_INTERNAL_8_9"], CROSS)
+        L(os.path.join(self.multi, "libnetx.so.8.8"), "libnetx.so.8", ["NETX_8", "NETX_INTERNAL_8_8"], None)
+        os.symlink("libnetx.so.8.8", os.path.join(self.multi, "libnetx.so.8"))
+        # 1i. the curl case: the container copy defines a node (CURLX_OPENSSL_4)
+        # the cross build lacks, but no file in the root requires it -> replaced.
+        L(os.path.join(self.top, "libcurlx.so.4.8.0"), "libcurlx.so.4", ["CURLX_X"], CROSS)
+        os.symlink("libcurlx.so.4.8.0", os.path.join(self.top, "libcurlx.so.4"))
+        L(os.path.join(self.multi, "libcurlx.so.4.8.0"), "libcurlx.so.4",
+          ["CURLX_X", "CURLX_OPENSSL_4"], None)
+        os.symlink("libcurlx.so.4.8.0", os.path.join(self.multi, "libcurlx.so.4"))
         # 2. ABI downgrade: container defines BAR_3 that the cross build lacks.
         L(os.path.join(self.top, "libbar.so.2.0.0"), "libbar.so.2", ["BAR_1"], CROSS)
         L(os.path.join(self.multi, "libbar.so.2.5.0"), "libbar.so.2", ["BAR_1", "BAR_3"], None)
         os.symlink("libbar.so.2.5.0", os.path.join(self.multi, "libbar.so.2"))
+        # ... and a binary that really binds to BAR_3, which is what makes the
+        # downgrade real (a node nobody requires is not an ABI problem, see 1i).
+        os.makedirs(os.path.join(self.target, "usr", "bin"), exist_ok=True)
+        cc = os.path.join(self.work, "barclient.c")
+        with open(cc, "w") as f:
+            f.write("int f1(void);\nint main(void){return f1();}\n")
+        subprocess.run(["gcc", "-o", os.path.join(self.target, "usr", "bin", "barclient"),
+                        cc, os.path.join(self.multi, "libbar.so.2.5.0")], check=True)
         # 3. both cross-built (e.g. KDE installed into multiarch): leave alone.
         L(os.path.join(self.top, "libkf.so.6.0.0"), "libkf.so.6", ["KF_6"], CROSS)
         L(os.path.join(self.multi, "libkf.so.6.1.0"), "libkf.so.6", ["KF_6"], CROSS)
@@ -149,7 +170,7 @@ class ReplaceShadowedLibs(unittest.TestCase):
         before = sorted(os.listdir(self.multi))
         replaced, kept = spk._replace_shadowed_container_libs(self.target, apply=False)
         self.assertEqual(sorted(r[0] for r in replaced),
-                         ["libdbus-1.so.3", "libdrmx.so.2", "libfoo.so.1", "libinv.so.3", "libncw.so.6", "libnolink.so.1"])
+                         ["libcurlx.so.4", "libdbus-1.so.3", "libdrmx.so.2", "libfoo.so.1", "libinv.so.3", "libncw.so.6", "libnetx.so.8", "libnolink.so.1"])
         self.assertEqual(sorted(os.listdir(self.multi)), before)
 
     def test_env_disable(self):
@@ -163,7 +184,7 @@ class ReplaceShadowedLibs(unittest.TestCase):
 
         replaced, kept = spk._replace_shadowed_container_libs(self.target)
         self.assertEqual(sorted(r[0] for r in replaced),
-                         ["libdbus-1.so.3", "libdrmx.so.2", "libfoo.so.1", "libinv.so.3", "libncw.so.6", "libnolink.so.1"])
+                         ["libcurlx.so.4", "libdbus-1.so.3", "libdrmx.so.2", "libfoo.so.1", "libinv.so.3", "libncw.so.6", "libnetx.so.8", "libnolink.so.1"])
         self.assertEqual([k[0] for k in kept], ["libbar.so.2"])
         self.assertIn("BAR_3", kept[0][3])
 
@@ -190,7 +211,7 @@ class ReplaceShadowedLibs(unittest.TestCase):
         c = self.cache()
         self.assertTrue(spk._is_cross_built(root(c["libfoo.so.1"])), c["libfoo.so.1"])
         self.assertTrue(spk._is_cross_built(root(c["libdbus-1.so.3"])), c["libdbus-1.so.3"])
-        for so in ("libinv.so.3", "libdrmx.so.2", "libnolink.so.1"):
+        for so in ("libinv.so.3", "libdrmx.so.2", "libnolink.so.1", "libnetx.so.8", "libcurlx.so.4"):
             self.assertTrue(spk._is_cross_built(root(c[so])), (so, c[so]))
         self.assertTrue(os.path.realpath(root(c["libdrmx.so.2"])).endswith("2.4.127"), c["libdrmx.so.2"])
         self.assertFalse(spk._is_cross_built(root(c["libbar.so.2"])))   # kept on purpose

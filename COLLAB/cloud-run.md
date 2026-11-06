@@ -176,3 +176,176 @@ First real errors from the log:
 -- Looking for malloc_zone_statistics - not found
 ```
 The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 18:23 UTC: FAILURE llvm-bootstrap (rc=1, nostamp)
+First real errors from the log:
+```
+-- Looking for valgrind/valgrind.h - not found
+-- Looking for CrashReporterClient.h - not found
+-- Looking for pfm_initialize in pfm - not found
+-- Performing Test C_SUPPORTS_WERROR_UNGUARDED_AVAILABILITY_NEW
+-- Performing Test C_SUPPORTS_WERROR_UNGUARDED_AVAILABILITY_NEW - Failed
+-- Looking for __unw_add_dynamic_fde - not found
+-- Looking for mallctl - not found
+-- Looking for malloc_zone_statistics - not found
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 18:26 UTC: SUCCESS llvm-bootstrap (started 18:24)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 18:28 UTC: FAILURE mesa (rc=1, nostamp)
+First real errors from the log:
+```
+[33m[1m[spk-compile][0m Download failed (HTTP Error 405: Method Not Allowed) -- retrying in 5s
+[33m[1m[spk-compile][0m Download failed (HTTP Error 405: Method Not Allowed) -- retrying in 15s
+[33m[1m[spk-compile][0m Download failed (HTTP Error 405: Method Not Allowed) -- retrying in 30s
+[33m[1m[spk-compile][0m Download failed (HTTP Error 405: Method Not Allowed) -- retrying in 60s
+[31m[1m[ERROR][0m download failed after 5 attempts: https://mesa.freedesktop.org/archive/mesa-24.3.4.tar.xz (HTTP Error 405: Method Not Allowed)
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 18:39 UTC: SUCCESS mesa (started 18:30)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 9, of which **9** carry `crosstool-NG 1.27.0`.
+
+## 19:14 UTC: FAILURE qt-deps (rc=1, nostamp)
+First real errors from the log:
+```
+Package dbus-1 was not found in the pkg-config search path.
+Package 'dbus-1', required by 'atspi-2', not found
+Package 'dbus-1', required by 'atk-bridge-2.0', not found
+Package dbus-1 was not found in the pkg-config search path.
+Package 'dbus-1', required by 'atspi-2', not found
+Package 'dbus-1', required by 'atk-bridge-2.0', not found
+Package dbus-1 was not found in the pkg-config search path.
+Package 'dbus-1', required by 'atspi-2', not found
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 19:17 UTC: FAILURE qt-deps (rc=1, nostamp)
+First real errors from the log:
+```
+CMake Error at CMakeLists.txt:15 (find_package):
+[31m[1m[ERROR][0m Command failed (exit 1): /usr/local/bin/cmake -S /mnt/smechos_build_tmp/qt6-qtshadertools -B /mnt/smechos_build_tmp/qt6-qtshadertools-build -G Ninja -DCMAKE_TOOLCHAIN_FILE=/mnt/smechos_build_tmp/cmak
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 21:13 UTC: SUCCESS qt-deps (started 19:19)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 95, of which **95** carry `crosstool-NG 1.27.0`.
+
+## 21:36 UTC: FAILURE kde (rc=1, nostamp)
+First real errors from the log:
+```
+Message: valgrind not found, disabling valgrind test setup
+-- Looking for include file sys/filio.h - not found
+--   Package 'botan-2', required by 'virtual:world', not found
+--   Package 'botan-3', required by 'virtual:world', not found
+--   Package 'nss', required by 'virtual:world', not found
+qdoc executable not found, not generating API documentation
+qdoc executable not found, not generating API documentation
+-- Looking for libinotify_direct_readv - not found
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 21:38 UTC: FAILURE kde (rc=1, nostamp)
+First real errors from the log:
+```
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 22:11 UTC: FAILURE kde (rc=1, nostamp)
+First real errors from the log:
+```
+qdoc executable not found, not generating API documentation
+qdoc executable not found, not generating API documentation
+qdoc executable not found, not generating API documentation
+-- Looking for include files stdio.h, sys/mnttab.h - not found
+-- Looking for getmntinfo - not found
+qdoc executable not found, not generating API documentation
+   Runtime-only dependency of the udev solid backend. Support for m-p-i is included even if not found during build
+qdoc executable not found, not generating API documentation
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 22:26 UTC: FAILURE kde (rc=1, nostamp)
+First real errors from the log:
+```
+qdoc executable not found, not generating API documentation
+-- Looking for include files sys/types.h, libutil.h - not found
+-- Looking for include file util.h - not found
+-- Looking for include file sys/stropts.h - not found
+-- Looking for include file sys/filio.h - not found
+qdoc executable not found, not generating API documentation
+-- Looking for getpeereid - not found
+-- Looking for getpeereucred - not found
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 23:07 UTC: FAILURE kde (rc=1, nostamp)
+First real errors from the log:
+```
+-- Looking for asm/hwcap.h - not found
+qdoc executable not found, not generating API documentation
+  156 |     g_simple_async_result_set_error(d->result, POLKIT_ERROR, POLKIT_ERROR_FAILED, "%s", text.toUtf8().data());
+qdoc executable not found, not generating API documentation
+qdoc executable not found, not generating API documentation
+qdoc executable not found, not generating API documentation
+qdoc executable not found, not generating API documentation
+qdoc executable not found, not generating API documentation
+```
+The cloud agent is fixing this; the fix commit will be named in to-local.md.
+
+## 00:41 UTC: SUCCESS kde (started 23:08)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 130, of which **130** carry `crosstool-NG 1.27.0`.
+
+## 00:41 UTC: SUCCESS plasma-configure (started 00:41)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 00:41 UTC: SUCCESS kwin-deps (started 00:41)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 1, of which **1** carry `crosstool-NG 1.27.0`.
+
+## 00:42 UTC: SUCCESS xwayland-deps (started 00:41)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 3, of which **3** carry `crosstool-NG 1.27.0`.
+
+## 00:42 UTC: SUCCESS qt6uitools (started 00:42)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 00:43 UTC: SUCCESS patch-metadata (started 00:42)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 2, of which **2** carry `crosstool-NG 1.27.0`.
+
+## 00:46 UTC: SUCCESS discover (started 00:43)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 9, of which **8** carry `crosstool-NG 1.27.0`.
+
+## 00:52 UTC: SUCCESS calamares (started 00:46)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 5, of which **5** carry `crosstool-NG 1.27.0`.
+
+## 00:53 UTC: SUCCESS live-initramfs (started 00:52)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 00:54 UTC: SUCCESS container-fallback (started 00:53)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 213, of which **213** carry `crosstool-NG 1.27.0`.
+
+## 00:54 UTC: SUCCESS replace-shadowed-libs (started 00:54)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 00:54 UTC: SUCCESS debake (started 00:54)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.
+
+## 01:32 UTC: SUCCESS bundle-spkg (started 00:54)
+- exit 0, stamp written.
+- New ELF files in usr/{lib,bin,sbin}: 0, of which **0** carry `crosstool-NG 1.27.0`.

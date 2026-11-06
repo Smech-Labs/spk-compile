@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=SmechOS
+Description=SmechOS boot splash
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/smechos
+ScriptFile=/usr/share/plymouth/themes/smechos/smechos.script

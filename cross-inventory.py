@@ -92,6 +92,30 @@ def classify(strs):
     return "other-tool"
 
 
+# Files that cannot carry a compiler .comment for a documented reason. They are
+# reported separately: the strict figure counts only .comment-proven cross
+# builds, the "with exemptions" figure adds these, and each reason is listed
+# with its file count so nothing is hidden.
+EXEMPTIONS = (
+    (re.compile(r"^usr/lib/(x86_64-linux-gnu/)?libicudata\.so\."), "data-only",
+     "ICU data library: it holds the ICU data tables and no executable code, "
+     "so there is no compiler output to stamp (built by the cross ICU phase)"),
+    (re.compile(r"^usr/lib/(x86_64-linux-gnu/)?(crti|crtn)\.o$"), "assembler-only startfiles",
+     "toolchain startfiles assembled from .S, no compiler .comment; copied "
+     "from the cross sysroot by container-fallback"),
+    (re.compile(r"^usr/lib/grub/"), "grub boot images and modules",
+     "GRUB's own build strips .comment from its boot images and modules by "
+     "design; built by the grub phase with the cross toolchain"),
+)
+
+
+def exemption(rel):
+    for rx, key, why in EXEMPTIONS:
+        if rx.search(rel):
+            return key, why
+    return None, None
+
+
 def stem(rel):
     base = os.path.basename(rel)
     base = re.sub(r"\.so(\.\d+)*$", "", base)
@@ -110,6 +134,8 @@ def main():
     owners = load_manifests(a.sources)
 
     counts = collections.Counter()
+    exempt = collections.defaultdict(list)
+    exempt_why = {}
     nonelf_unattrib = collections.Counter()
     by_class = collections.defaultdict(lambda: collections.defaultdict(list))
     other_strings = collections.Counter()
@@ -140,6 +166,12 @@ def main():
                 continue
             cls = classify(strs)
             counts["elf"] += 1
+            ex_key, ex_why = exemption(rel) if cls != "cross-built" else (None, None)
+            if ex_key:
+                counts["elf exempt (documented)"] += 1
+                exempt[ex_key].append(rel)
+                exempt_why[ex_key] = ex_why
+                continue
             counts["elf " + cls] += 1
             by_class[cls][stem(rel)].append(rel)
             if cls == "no-provenance":
@@ -172,9 +204,24 @@ def main():
         w("## Summary\n\n| What | Count |\n|---|---:|\n")
         for k in ("entries", "symlinks", "firmware files (excluded)", "non-elf",
                   "non-elf attributed", "elf",
-                  "elf cross-built", "elf other-tool", "elf no-provenance"):
+                  "elf cross-built", "elf exempt (documented)", "elf other-tool",
+                  "elf no-provenance"):
             w(f"| {k} | {counts[k]} |\n")
         w("\n")
+        total = counts["elf"] or 1
+        strict = 100.0 * counts["elf cross-built"] / total
+        with_ex = 100.0 * (counts["elf cross-built"] + counts["elf exempt (documented)"]) / total
+        w("## Cross-compile figure\n\n"
+          f"- **Strict** (`.comment` names crosstool-NG): {counts['elf cross-built']} of "
+          f"{counts['elf']} ELF files = **{strict:.2f}%**\n"
+          f"- **With documented exemptions**: {counts['elf cross-built'] + counts['elf exempt (documented)']} "
+          f"of {counts['elf']} = **{with_ex:.2f}%**\n"
+          f"- Not cross-built and not exempt: {counts['elf other-tool'] + counts['elf no-provenance']}\n\n")
+        if exempt:
+            w("### Documented exemptions\n\n| Reason | Files | Why |\n|---|---:|---|\n")
+            for key, rels in sorted(exempt.items()):
+                w(f"| {key} | {len(rels)} | {exempt_why[key]} |\n")
+            w("\n")
 
         w("## No-provenance ELF files, by recorded component\n\n"
           "Where the unaccounted-for binaries sit. A recorded component here (e.g. a "
@@ -216,8 +263,13 @@ def main():
     if uid and gid:
         os.chown(a.out, int(uid), int(gid))
     print(f"wrote {a.out}")
-    for k in ("entries", "elf", "elf cross-built", "elf other-tool", "elf no-provenance"):
+    for k in ("entries", "elf", "elf cross-built", "elf exempt (documented)", "elf other-tool",
+              "elf no-provenance"):
         print(f"  {k}: {counts[k]}")
+    tot = counts["elf"] or 1
+    print(f"  strict cross-built: {100.0 * counts['elf cross-built'] / tot:.2f}%")
+    print(f"  with documented exemptions: "
+          f"{100.0 * (counts['elf cross-built'] + counts['elf exempt (documented)']) / tot:.2f}%")
 
 
 if __name__ == "__main__":

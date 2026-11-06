@@ -106,6 +106,25 @@ assembly-only or stripped by grub), replace-shadowed-libs, kernel (Linux
 to v20.1.19), then mesa. Still to build in the cloud: rust, spk, qt-deps,
 kde and the later phases, then bundle-spkg.
 
+**Completed 2026-11-02 01:32 UTC (cloud, fresh root), every phase stamped:**
+after python: llvm-bootstrap (cross LLVM 20.1.2 + SPIRV translator),
+mesa, qt-deps (Qt 6.11.2), kde (KF6, Plasma 6.8.2, Gear apps),
+plasma-configure, kwin-deps, xwayland-deps, qt6uitools, patch-metadata,
+discover, calamares, live-initramfs, container-fallback (289 container
+copies moved aside), replace-shadowed-libs, debake, bundle-spkg.
+Not built in the cloud (disk): rust, spk, firefox.
+
+Provenance of the final root: 3371 of 3702 ELF files cross-stamped. The
+rest are 256 vendor firmware blobs, 60 container copies still needed in the
+multiarch dir (29 needed, 21 kept for dlopen, curl/nettle/hogweed for
+version nodes), 12 grub assembly/stripped images, xrdb, the prebuilt spk
+release binary, and the data-only libicudata.
+
+Delivered: smechos-rc4-spkg-20261102T0133Z.zip (408 .spkg + index, 1.62 GB,
+sha256 2924dd45...ee331), picked up by the local agent over the tunnel,
+which builds the root, SquashFS and ISO from it and boot-tests. Nothing
+from this is boot-tested yet.
+
 Deliverable (the maintainer's request): one zip of every .spkg needed to
 build a SmechOS ISO, picked up by the local agent over the tunnel, which
 then builds the SquashFS and ISO and boot-tests it. bundle-spkg now also

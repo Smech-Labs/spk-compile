@@ -414,7 +414,9 @@ QT6_MINOR    = ".".join(QT6_VER.split(".")[:2])
 # download.qt.io is IPv4-only with no reachable NAT64 path from the build
 # host; ftp.fau.de mirrors the same tree over genuine dual-stack IPv6.
 QT6_BASE_URL = f"https://ftp.fau.de/qtproject/official_releases/qt/{QT6_MINOR}/{QT6_VER}/submodules"
-MESA_URL     = f"https://mesa.freedesktop.org/archive/mesa-{MESA_VER}.tar.xz"
+# archive.mesa3d.org directly: mesa.freedesktop.org/archive 308-redirects via
+# plain-HTTP http://mesa3d.org/ before reaching HTTPS.
+MESA_URL     = f"https://archive.mesa3d.org/mesa-{MESA_VER}.tar.xz"
 LIBGLVND_URL = f"https://gitlab.freedesktop.org/glvnd/libglvnd/-/archive/v{LIBGLVND_VER}/libglvnd-v{LIBGLVND_VER}.tar.gz"
 WAYLAND_PROTO_URL = f"https://gitlab.freedesktop.org/wayland/wayland-protocols/-/archive/{WAYLAND_PROTO_VER}/wayland-protocols-{WAYLAND_PROTO_VER}.tar.gz"
 WAYLAND_URL       = f"https://gitlab.freedesktop.org/wayland/wayland/-/archive/{WAYLAND_VER}/wayland-{WAYLAND_VER}.tar.gz"
@@ -951,6 +953,9 @@ def _meson_cross_file():
         """))
     return path
 
+_CMAKE_TOOLCHAIN_REV = "# smechos-cmake-toolchain rev 2 (host python pinned)"
+
+
 def _cmake_cross_toolchain_file():
     """Generate (once per process) a CMake toolchain file pointing at the
     RC4/FNDE cross-toolchain (CROSS_TRIPLET), for CMake-based cross phases
@@ -991,13 +996,15 @@ def _cmake_cross_toolchain_file():
         with open(path) as f:
             cached_txt = f.read()
         expected_cc = f"{CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-gcc"
-        if f"set(CMAKE_C_COMPILER   {expected_cc})" in cached_txt and os.path.isfile(expected_cc):
+        if (f"set(CMAKE_C_COMPILER   {expected_cc})" in cached_txt and os.path.isfile(expected_cc)
+                and _CMAKE_TOOLCHAIN_REV in cached_txt):
             return path
         log(f"Stale {path} (doesn't match this process's CROSS_TOOLCHAIN_BIN "
             f"= {CROSS_TOOLCHAIN_BIN}, or that compiler doesn't exist here) "
             "-- regenerating.", color=YELLOW)
     ensure(BUILD_TMP)
     wrapper = _cross_exe_wrapper()
+    host_py = shutil.which("python3", path="/usr/bin:/bin") or "/usr/bin/python3"
     with open(path, "w") as f:
         f.write(textwrap.dedent(f"""\
             set(CMAKE_SYSTEM_NAME Linux)
@@ -1008,6 +1015,14 @@ def _cmake_cross_toolchain_file():
             set(CMAKE_RANLIB       {CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-ranlib)
             set(CMAKE_STRIP        {CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-strip)
             set(CMAKE_CROSSCOMPILING_EMULATOR "{wrapper}")
+            # Build-time scripts (breeze-icons' generate-24px-versions.py
+            # needs lxml, ...) run on the build machine: never the target's
+            # cross-built python3, which FindPython otherwise picks from the
+            # target prefix once the python phase has run.
+            set(Python3_EXECUTABLE {host_py} CACHE FILEPATH "build machine python")
+            set(Python_EXECUTABLE  {host_py} CACHE FILEPATH "build machine python")
+            set(PYTHON_EXECUTABLE  {host_py} CACHE FILEPATH "build machine python")
+            {_CMAKE_TOOLCHAIN_REV}
         """))
     return path
 
@@ -1026,7 +1041,10 @@ def _qt6_cross_env(target):
     prefix = f"{target}/usr"
     e = dict(os.environ)
     e["PATH"] = f"{CROSS_TOOLCHAIN_BIN}:{e.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
-    e["PKG_CONFIG_LIBDIR"] = f"{prefix}/lib/pkgconfig:{prefix}/share/pkgconfig"
+    # The multiarch dir last: dbus-systemd installs libdbus-1 and dbus-1.pc
+    # under lib/{MULTIARCH_TRIPLET} (plasma-workspace needs dbus-1).
+    e["PKG_CONFIG_LIBDIR"] = (f"{prefix}/lib/pkgconfig:{prefix}/share/pkgconfig"
+                              f":{prefix}/lib/{MULTIARCH_TRIPLET}/pkgconfig")
     e["PKG_CONFIG_PATH"] = ""
     e["PKG_CONFIG_SYSROOT_DIR"] = target
     e["CFLAGS"]   = f"-I{prefix}/include"
@@ -1036,8 +1054,13 @@ def _qt6_cross_env(target):
     # resolve libdbus-1.so.3 as an indirect dependency (libatspi ->
     # libdbus-1): gtk3 failed on a fresh root. Long-lived roots only linked
     # because usr/lib held the CONTAINER's libdbus-1 (the R1 inverted layout).
+    # ...and PulseAudio's private dir: libpulse.so.0 NEEDs
+    # libpulsecommon-<ver>.so from usr/lib/pulseaudio (its RPATH), which the
+    # cross linker otherwise looks for on the build machine (ktexteditor's
+    # link failed with undefined pa_* symbols).
     e["LDFLAGS"]  = (f"-L{prefix}/lib -Wl,-rpath-link,{prefix}/lib"
-                     f" -Wl,-rpath-link,{prefix}/lib/{MULTIARCH_TRIPLET}")
+                     f" -Wl,-rpath-link,{prefix}/lib/{MULTIARCH_TRIPLET}"
+                     f" -Wl,-rpath-link,{prefix}/lib/pulseaudio")
     # Several KDE packages (kdoctools' meinproc6, kpackage's man-page gen)
     # build a target-arch tool mid-build and run it un-chrooted, right here
     # in the container, to generate docs from DocBook XML. That tool's
@@ -2287,17 +2310,23 @@ def phase_qt_deps(target):
     cmake_bin = shutil.which("cmake", path=_host_bin) or "cmake"
     ninja_bin = shutil.which("ninja", path=_host_bin) or "ninja"
 
-    # Wipe old Qt installation so build tools don't load stale sonames
-    for pattern in [f"{prefix}/lib/libQt6*.so*",
-                    f"{prefix}/lib/libQt6*.a",
-                    f"{prefix}/lib/libQt6*.prl"]:
-        for f in glob.glob(pattern):
-            try: os.remove(f)
-            except OSError: pass
-    for d in glob.glob(f"{prefix}/lib/cmake/Qt6*"):
-        shutil.rmtree(d, ignore_errors=True)
-    for d in glob.glob(f"{prefix}/include/Qt*"):
-        shutil.rmtree(d, ignore_errors=True)
+    # Wipe old Qt installation so build tools don't load stale sonames --
+    # except when resuming with QT6_FROM, which relies on the modules before
+    # it staying installed (the wipe removed the very qtbase it skips).
+    if not os.environ.get("QT6_FROM"):
+        for pattern in [f"{prefix}/lib/libQt6*.so*",
+                        f"{prefix}/lib/libQt6*.a",
+                        f"{prefix}/lib/libQt6*.prl"]:
+            for f in glob.glob(pattern):
+                try: os.remove(f)
+                except OSError: pass
+        for d in glob.glob(f"{prefix}/lib/cmake/Qt6*"):
+            shutil.rmtree(d, ignore_errors=True)
+        for d in glob.glob(f"{prefix}/include/Qt*"):
+            shutil.rmtree(d, ignore_errors=True)
+    elif not os.path.isfile(f"{prefix}/lib/cmake/Qt6/Qt6Config.cmake"):
+        err(f"QT6_FROM={os.environ['QT6_FROM']}: no Qt6 installed in the target to resume "
+            f"on; run qt-deps without QT6_FROM")
 
     # libSM.so/libICE.so are already in {target}/usr/lib (copied in by an
     # earlier phase) but their headers never were -- same "header carries no
@@ -2420,10 +2449,25 @@ def phase_qt_deps(target):
         ("qtspeech",         ["-DQT_FEATURE_speechd=OFF", "-DQT_FEATURE_flite=OFF"]),
         ("qtpositioning",    ["-DFEATURE_gypsy=OFF", "-DFEATURE_geoclue2=OFF"]),
     ]
+    # QT6_FROM=<module>: resume at that module, skipping the ones before it
+    # (already installed into host_install and {target}). qtbase's source is
+    # still extracted if missing -- later modules read cmake scripts from it.
+    _qt_from = os.environ.get("QT6_FROM", "")
+    if _qt_from and _qt_from not in [m for m, _ in modules]:
+        err(f"QT6_FROM={_qt_from} is not one of: {', '.join(m for m, _ in modules)}")
+    _qt_skipping = bool(_qt_from)
     for name, extra in modules:
         fname   = f"{name}-everywhere-src-{QT6_VER}.tar.xz"
         url     = f"{QT6_BASE_URL}/{fname}"
         tarball = os.path.join(src, fname)
+        if _qt_skipping and name == _qt_from:
+            _qt_skipping = False
+        if _qt_skipping:
+            if name == "qtbase" and not os.path.isdir(os.path.join(BUILD_TMP, "qt6-qtbase", "cmake")):
+                download(url, tarball)
+                extract(tarball, os.path.join(BUILD_TMP, "qt6-qtbase"))
+            log(f"Qt6/{name}: skipped (QT6_FROM={_qt_from})", color=YELLOW)
+            continue
         download(url, tarball)
         srcdir = os.path.join(BUILD_TMP, f"qt6-{name}")
         shutil.rmtree(srcdir, ignore_errors=True)
@@ -2438,10 +2482,17 @@ def phase_qt_deps(target):
              f"-DCMAKE_INSTALL_PREFIX={host_install}",
              f"-DCMAKE_PREFIX_PATH={host_install}",
              "-DCMAKE_BUILD_TYPE=Release",
+             "-DBUILD_WITH_PCH=OFF",   # PCH: 300-400 MB .gch per target (8.7 GB in qtdeclarative)
              "-DCMAKE_INSTALL_LIBDIR=lib",
              "-DBUILD_TESTING=OFF", "-DQT_BUILD_TESTS=OFF", "-DQT_BUILD_EXAMPLES=OFF"])
         run([ninja_bin, "-C", host_bd, f"-j{nproc()}"])
         run([ninja_bin, "-C", host_bd, "install"])
+        # The host tools are in host_install now; drop the host tree before
+        # the cross pass so both are never on disk at once (qtdeclarative's
+        # host tree alone reached 11 GB in the cloud run).
+        if os.environ.get("SMECHOS_CLEAN_BUILD_TMP") == "1":
+            shutil.rmtree(host_bd, ignore_errors=True)
+            log(f"cleaned build tmp: qt6-{name}-host-build (host tools installed)", color=CYAN)
         log(f"Qt6/{name} native host pass done.", color=GREEN)
 
         # --- cross pass: the real build, linked against the cross sysroot ---
@@ -2456,6 +2507,7 @@ def phase_qt_deps(target):
              f"-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,{prefix}/lib",
              f"-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-rpath-link,{prefix}/lib",
              "-DCMAKE_BUILD_TYPE=Release",
+             "-DBUILD_WITH_PCH=OFF",   # PCH: 300-400 MB .gch per target (8.7 GB in qtdeclarative)
              "-DCMAKE_INSTALL_PREFIX=/usr",
              "-DCMAKE_INSTALL_LIBDIR=lib",
              "-DBUILD_TESTING=OFF", "-DQT_BUILD_TESTS=OFF", "-DQT_BUILD_EXAMPLES=OFF",
@@ -2509,6 +2561,17 @@ def phase_qt_deps(target):
                     "an XCB extension dev package is missing on this build host. "
                     "Unresolved X11_xcb_*_LIB entries:\n  " + "\n  ".join(notfound))
             log("Verified: qtbase FEATURE_xcb=ON", color=GREEN)
+
+        # SMECHOS_CLEAN_BUILD_TMP=1: both passes are installed (host tools in
+        # host_install, target into {target}); later modules use those, not
+        # the build trees. qtbase alone leaves ~9 GB of build dirs.
+        # The source trees stay: qtbase's installed build internals record
+        # QT_SOURCE_TREE=BUILD_TMP/qt6-qtbase, and every later module runs
+        # cmake scripts from there (QtGenerateVersionScript.cmake).
+        if os.environ.get("SMECHOS_CLEAN_BUILD_TMP") == "1":
+            for _d in (host_bd, cross_bd):
+                shutil.rmtree(_d, ignore_errors=True)
+            log(f"cleaned build tmp: qt6-{name} (host + cross build dirs)", color=CYAN)
 
     # KF6 tools embed RUNPATH pointing to the arch-specific lib dir (e.g.
     # lib/x86_64-linux-gnu) but Qt is installed to lib/ directly.  Symlink
@@ -2601,8 +2664,13 @@ def _cross_deps_env(target):
     # resolve libdbus-1.so.3 as an indirect dependency (libatspi ->
     # libdbus-1): gtk3 failed on a fresh root. Long-lived roots only linked
     # because usr/lib held the CONTAINER's libdbus-1 (the R1 inverted layout).
+    # ...and PulseAudio's private dir: libpulse.so.0 NEEDs
+    # libpulsecommon-<ver>.so from usr/lib/pulseaudio (its RPATH), which the
+    # cross linker otherwise looks for on the build machine (ktexteditor's
+    # link failed with undefined pa_* symbols).
     e["LDFLAGS"]  = (f"-L{prefix}/lib -Wl,-rpath-link,{prefix}/lib"
-                     f" -Wl,-rpath-link,{prefix}/lib/{MULTIARCH_TRIPLET}")
+                     f" -Wl,-rpath-link,{prefix}/lib/{MULTIARCH_TRIPLET}"
+                     f" -Wl,-rpath-link,{prefix}/lib/pulseaudio")
     ensure(BUILD_TMP)
     e["TMPDIR"] = BUILD_TMP
     return e
@@ -6474,6 +6542,102 @@ def _host_python_module(mod, pip_names):
     return d
 
 
+# Last container-copied runtime libraries and tools, now cross-built so the
+# image has no non-cross ELF code left outside the documented exemptions
+# (see cross-inventory.py): libXt + libXmu + xrdb (kcminit forks xrdb; the
+# container's xrdb pulled the container libXmuu in), libcups only (print-
+# manager, plasma-print-queue, libkcups; the container libcups pulled in
+# Avahi and Kerberos/GSSAPI), and libparted (Calamares' welcome modules; the
+# container libparted pulled in device-mapper and SELinux).
+FINAL_CROSS_DEPS = [
+    ("libXt", "1.3.0", "https://www.x.org/releases/individual/lib/libXt-1.3.0.tar.xz",
+     ["--disable-specs", "--without-xmlto", "--without-fop", "--without-xsltproc"]),
+    ("libXmu", "1.2.1", "https://www.x.org/releases/individual/lib/libXmu-1.2.1.tar.xz",
+     ["--disable-docs", "--without-xmlto", "--without-fop", "--without-xsltproc"]),
+    ("xrdb", "1.2.2", "https://www.x.org/releases/individual/app/xrdb-1.2.2.tar.xz",
+     ["--with-cpp=/usr/bin/cpp"]),
+    ("cups", "2.4.12",
+     "https://github.com/OpenPrinting/cups/releases/download/v2.4.12/cups-2.4.12-source.tar.gz",
+     ["--with-components=libcups", "--with-tls=gnutls", "--disable-gssapi",
+      "--without-dnssd", "--disable-pam", "--disable-systemd", "--disable-libusb",
+      "--disable-dbus", "--without-languages"]),
+    ("parted", "3.6", "https://ftp.gnu.org/gnu/parted/parted-3.6.tar.xz",
+     ["--disable-device-mapper", "--without-readline", "--disable-nls"]),
+]
+
+
+def phase_final_cross_deps(target):
+    """Cross-build libXt, libXmu, xrdb, libcups and libparted (FINAL_CROSS_DEPS).
+    FINAL_CROSS_ONLY=<name>[,...] limits a run. The container copies they
+    replace are swapped out by replace-shadowed-libs / container-fallback."""
+    log_phase("final-cross-deps", "Cross-build libXt, libXmu, xrdb, libcups, libparted")
+    env = _cross_deps_env(target)
+    only = {n for n in os.environ.get("FINAL_CROSS_ONLY", "").split(",") if n}
+    for name, ver, url, args in FINAL_CROSS_DEPS:
+        if only and name not in only:
+            continue
+        _cross_autotools_pkg(target, env, name, ver, url, args=args)
+    # xrdb replaces the host copy phase_plasma_configure used to put in usr/bin.
+    xrdb = os.path.join(target, "usr", "bin", "xrdb")
+    if (not only or "xrdb" in only) and not (os.path.isfile(xrdb) and _is_cross_built(xrdb)):
+        err("xrdb was not installed as a cross build into usr/bin")
+
+
+LIBSOLV_VER = "0.7.41"
+LIBSOLV_URL = f"https://github.com/openSUSE/libsolv/archive/refs/tags/{LIBSOLV_VER}.tar.gz"
+LIBSOLV_CMAKE_ARGS = [
+    "-DCMAKE_BUILD_TYPE=Release", "-DENABLE_STATIC=OFF", "-DDISABLE_SHARED=OFF",
+    "-DENABLE_RPMMD=ON", "-DENABLE_RPMDB=OFF", "-DENABLE_COMPS=OFF",
+    "-DENABLE_LZMA_COMPRESSION=ON", "-DENABLE_ZSTD_COMPRESSION=ON",
+    "-DENABLE_BZIP2_COMPRESSION=OFF", "-DENABLE_ZCHUNK_COMPRESSION=OFF",
+    "-DWITH_LIBXML2=OFF", "-DCMAKE_INSTALL_LIBDIR=lib",
+]
+# Packages that depend on another package even before their binary links it.
+# spk's resolver is libsolv (same as DNF); the DT_NEEDED walk in the .spkg
+# packaging phase adds the edge on its own once spk links libsolv.so.
+EXPLICIT_SPKG_DEPS = {"spk": {"libsolv"}}
+
+
+def phase_libsolv(target):
+    """Cross-build libsolv for the SmechOS triple. It is the dependency solver
+    behind DNF, and spk (and the Testnux 'nux' experiment) use it for
+    resolution. Installs libsolv/libsolvext, the solv headers and solv.pc."""
+    log_phase("libsolv", "Cross-build libsolv (dependency solver for spk)")
+    before = _snapshot_tree(target)
+    env = _cross_deps_env(target)
+    src = sources(target)
+    tar = os.path.join(src, f"libsolv-{LIBSOLV_VER}.tar.gz")
+    download(LIBSOLV_URL, tar)
+    sdir = os.path.join(BUILD_TMP, "libsolv-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+    bdir = os.path.join(BUILD_TMP, "libsolv-build")
+    shutil.rmtree(bdir, ignore_errors=True)
+    try:
+        cmake_install(sdir, f"{target}/usr",
+                      extra_args=LIBSOLV_CMAKE_ARGS + _cmake_target_root_args(target),
+                      env=env, build_dir=bdir, pkg_name="libsolv",
+                      pkg_version=LIBSOLV_VER, cross=True)
+    except SystemExit:
+        # cmake_install's build step leaves libsolv.so.1 but not the unversioned
+        # libsolv.so / libsolvext.so symlinks its own install rules then look
+        # for. Recreate them in the build tree and finish the install.
+        run(["ninja", "-C", bdir], env=env)
+        for _n, _d in (("libsolv", "src"), ("libsolvext", "ext")):
+            _so, _v1 = (os.path.join(bdir, _d, f"{_n}.so"),
+                        os.path.join(bdir, _d, f"{_n}.so.1"))
+            if os.path.isfile(_v1) and not os.path.lexists(_so):
+                os.symlink(f"{_n}.so.1", _so)
+        # DESTDIR is mandatory: CMAKE_INSTALL_PREFIX is /usr, and without it
+        # this lands in the BUILD HOST's /usr.
+        run(["cmake", "--install", bdir], env={**env, "DESTDIR": target})
+    lib = os.path.join(target, "usr", "lib", "libsolv.so")
+    if not os.path.exists(lib):
+        err("libsolv.so was not installed into usr/lib")
+    _record_component_manifest(target, "libsolv", target, before, pkg_version=LIBSOLV_VER)
+    log(f"libsolv {LIBSOLV_VER} installed", color=GREEN)
+
+
 def phase_flatpak_fwupd_cross_deps(target):
     """Cross-build Flatpak and fwupd with everything they need: xz (clean
     liblzma.pc), fuse3, json-glib, libassuan, gpgme, libxmlb, AppStream (C
@@ -6768,7 +6932,13 @@ def phase_kde(target):
             f"{qca_include}) -- can't mirror it into the container for the "
             "Qca-qt6Targets.cmake absolute-path workaround.")
     for f in qca_so_files:
-        shutil.copy2(f, os.path.join("/usr/lib", os.path.basename(f)), follow_symlinks=False)
+        # A container that persists between runs (the cloud real run) still
+        # has the previous copies; copy2 of a symlink onto an existing path
+        # raises FileExistsError.
+        _dst = os.path.join("/usr/lib", os.path.basename(f))
+        if os.path.lexists(_dst):
+            os.remove(_dst)
+        shutil.copy2(f, _dst, follow_symlinks=False)
     dest_include = "/usr/include/Qca-qt6"
     if os.path.isdir(dest_include):
         shutil.rmtree(dest_include)
@@ -7574,6 +7744,106 @@ def _merge_qt_plugin_trees(target):
         "/usr/plugins so Qt's runtime loader can actually see them).",
         color=GREEN)
 
+PLYMOUTH_START_UNIT = """[Unit]
+Description=Show Plymouth Boot Screen
+DefaultDependencies=no
+After=systemd-udev-trigger.service systemd-vconsole-setup.service
+Before=sysinit.target
+ConditionKernelCommandLine=splash
+ConditionKernelCommandLine=!plymouth.enable=0
+ConditionVirtualization=!container
+
+[Service]
+Type=forking
+ExecStartPre=-/usr/bin/mkdir -p /run/plymouth
+ExecStart=/usr/sbin/plymouthd --mode=boot --pid-file=/run/plymouth/pid --attach-to-session
+ExecStartPost=-/usr/bin/plymouth show-splash
+RemainAfterExit=yes
+KillMode=none
+SendSIGKILL=no
+
+[Install]
+WantedBy=sysinit.target
+"""
+
+# Plymouth owns the DRM device while the splash runs. kwin cannot become DRM
+# master until plymouthd has let go, so the display manager is ordered after
+# plymouth-quit (see PLYMOUTH_DM_DROPIN) or kwin fails with EBUSY on card0.
+PLYMOUTH_QUIT_UNIT = """[Unit]
+Description=Terminate Plymouth Boot Screen
+After=rc-local.service plymouth-start.service systemd-user-sessions.service
+Before=plasmalogin.service getty@tty1.service
+DefaultDependencies=no
+ConditionKernelCommandLine=splash
+ConditionKernelCommandLine=!plymouth.enable=0
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/bin/plymouth quit
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+PLYMOUTH_DM_DROPIN = """[Unit]
+After=plymouth-quit.service
+"""
+
+PLYMOUTH_CONF = """[Daemon]
+Theme=smechos
+ShowDelay=0
+DeviceTimeout=8
+"""
+
+
+def phase_plymouth_splash(target):
+    """Install the SmechOS boot splash on top of the cross-built plymouth.
+
+    plymouth (library + daemon, for the KDE KCM) was already cross-built by
+    rest-cross-deps but shipped no boot units, no theme and no config. This
+    adds the 'smechos' script theme (white logo fading in on navy, thin
+    progress bar), plymouthd.conf, plymouth-start/-quit units that only run
+    when the kernel command line has 'splash' (so the debug entries stay
+    text mode), and an ordering drop-in so plasmalogin starts after
+    plymouth-quit. The assets live in config/branding/plymouth/.
+    """
+    log_phase("plymouth-splash", "Install the SmechOS Plymouth boot splash")
+    if not os.path.isfile(os.path.join(target, "usr", "sbin", "plymouthd")):
+        err("plymouthd is not installed; run the rest-cross-deps phase first")
+    repo_root = os.path.dirname(os.path.abspath(__file__))
+    assets = os.path.join(repo_root, "config", "branding", "plymouth")
+    theme = os.path.join(target, "usr", "share", "plymouth", "themes", "smechos")
+    ensure(theme)
+    for name in ("smechos.plymouth", "smechos.script", "logo.png", "bar-bg.png", "bar-fg.png"):
+        src = os.path.join(assets, name)
+        if not os.path.isfile(src):
+            err(f"missing splash asset {src}")
+        shutil.copy2(src, os.path.join(theme, name))
+    etc_plymouth = os.path.join(target, "etc", "plymouth")
+    ensure(etc_plymouth)
+    with open(os.path.join(etc_plymouth, "plymouthd.conf"), "w") as f:
+        f.write(PLYMOUTH_CONF)
+    unit_dir = os.path.join(target, "usr", "lib", "systemd", "system")
+    ensure(unit_dir)
+    for name, body in (("plymouth-start.service", PLYMOUTH_START_UNIT),
+                       ("plymouth-quit.service", PLYMOUTH_QUIT_UNIT)):
+        with open(os.path.join(unit_dir, name), "w") as f:
+            f.write(body)
+    for wants, name in (("sysinit.target.wants", "plymouth-start.service"),
+                        ("multi-user.target.wants", "plymouth-quit.service")):
+        wdir = os.path.join(target, "etc", "systemd", "system", wants)
+        ensure(wdir)
+        link = os.path.join(wdir, name)
+        if not os.path.lexists(link):
+            symlink(f"/usr/lib/systemd/system/{name}", link)
+    dropin = os.path.join(target, "etc", "systemd", "system", "plasmalogin.service.d")
+    ensure(dropin)
+    with open(os.path.join(dropin, "plymouth.conf"), "w") as f:
+        f.write(PLYMOUTH_DM_DROPIN)
+    log("plymouth: theme 'smechos' installed, units enabled", color=GREEN)
+
+
 def phase_plasma_configure(target):
     """Configure the display manager: PLM (plasmalogin) if built, else SDDM.
 
@@ -7831,6 +8101,76 @@ def phase_plasma_configure(target):
             log(f"plasma-setup-sysuser.conf: added {len(needed_lines)} "
                 "supplementary group membership(s) (video/render).",
                 color=GREEN)
+
+    # --- plasma-setup must not take over autologin on the live image ------
+    # plasma-setup.service runs plasma-setup-bootutil unless /etc/plasma-setup-done
+    # exists; its only live-image guard is dracut's rd.live.image, which this
+    # image does not use (boot=live). On the first real boot it therefore
+    # wrote /etc/plasmalogin.conf.d/99-plasma-setup.conf (User=plasma-setup),
+    # overriding the smech autologin below: two autologin sessions raced for
+    # VT1 and /dev/dri/card0 ("Device or resource busy" in kwin_wayland, black
+    # screen, "plasmalogin-helper exited with 3"). The flag file is the
+    # supported switch; smech's autologin config stays the only one.
+    setup_done = os.path.join(etc, "plasma-setup-done")
+    if not os.path.exists(setup_done):
+        with open(setup_done, "w") as f:
+            f.write("SmechOS: first-run wizard disabled, autologin user is smech.\n")
+        log("etc/plasma-setup-done created (first-run wizard off; smech autologin only).",
+            color=GREEN)
+
+    # --- shared MIME database ----------------------------------------------
+    # shared-mime-info installs the XML packages but nothing ran
+    # update-mime-database, so there was no mime.cache and every KDE process
+    # logged "kf.service.sycoca: Service type not found" for each MIME type.
+    # The cache is a data file (same bytes on any architecture), so the build
+    # machine's update-mime-database is fine; it is not shipped.
+    mime_dir = os.path.join(target, "usr", "share", "mime")
+    if os.path.isdir(os.path.join(mime_dir, "packages")):
+        umd = shutil.which("update-mime-database")
+        if umd:
+            run([umd, mime_dir], check=False)
+            if os.path.exists(os.path.join(mime_dir, "mime.cache")):
+                log("usr/share/mime/mime.cache generated.", color=GREEN)
+            else:
+                log("update-mime-database ran but mime.cache is missing.", color=YELLOW)
+        else:
+            log("update-mime-database not found on the build machine: "
+                "usr/share/mime/mime.cache NOT generated.", color=YELLOW)
+
+    # --- default cursor theme ----------------------------------------------
+    # kwin logged 'Failed to load cursor theme "default"': no
+    # usr/share/icons/default/index.theme. Inherit the Breeze cursors that
+    # are already installed.
+    cursor_idx = os.path.join(target, "usr", "share", "icons", "default", "index.theme")
+    if os.path.isdir(os.path.join(target, "usr", "share", "icons", "breeze_cursors")) \
+            and not os.path.exists(cursor_idx):
+        ensure(os.path.dirname(cursor_idx))
+        with open(cursor_idx, "w") as f:
+            f.write("[Icon Theme]\nInherits=breeze_cursors\n")
+        log("usr/share/icons/default/index.theme created (Inherits=breeze_cursors).",
+            color=GREEN)
+
+    # --- the autologin user's home directory --------------------------------
+    # plasmalogin-helper logged 'chdir( /home/smech ) failed for user "smech"'
+    # and exited 3 (Auth: plasmalogin-helper exited with 3), so autologin never
+    # started a session. The base /etc phase only makes home/smech as an empty
+    # root-owned directory, and the .spkg packages carry files, not empty
+    # directories, so a root assembled from the packages has no /home/smech at
+    # all. Create it owned by uid/gid 1000 (smech in /etc/passwd), mode 0700,
+    # with a marker file so the directory (and its owner) also survives packaging.
+    home_smech = os.path.join(target, "home", "smech")
+    ensure(home_smech)
+    marker = os.path.join(home_smech, ".smechos-home")
+    if not os.path.exists(marker):
+        with open(marker, "w") as f:
+            f.write("keeps /home/smech in the packages; see phase_plasma_configure\n")
+    try:
+        for path in (home_smech, marker):
+            os.chown(path, 1000, 1000)
+        os.chmod(home_smech, 0o700)
+        log("home/smech created (1000:1000, 0700).", color=GREEN)
+    except PermissionError:
+        log("home/smech created but not chowned (not running as root).", color=YELLOW)
 
     plasmalogin_bin = os.path.join(target, "usr", "bin", "plasmalogin")
 
@@ -8933,6 +9273,9 @@ def phase_bundle_spkg_packages(target):
                 _dep = _provides.get(_so)
                 if _dep and _dep != _pn:
                     _raw_deps[_pn].add(_dep)
+    for _pn, _extra in EXPLICIT_SPKG_DEPS.items():
+        if _pn in _raw_deps:
+            _raw_deps[_pn].update(d for d in _extra if d in _all_files and d != _pn)
     _spkg_deps = {_pn: set() for _pn in _all_files}
 
     def _reaches(_src, _dst):
@@ -9985,14 +10328,61 @@ def _replace_shadowed_container_libs(target, apply=None):
             chosen[soname] = pick
         return chosen
 
+    _req_cache = {}
+
+    def soname_of(path):
+        return _elf_soname_and_verdefs(path)[0]
+
+    def _required_version_nodes(root, soname):
+        """Version nodes of `soname` that any ELF file under root requires.
+        Built once per run (one readelf -V per ELF file), only when a
+        container copy defines a node the cross build lacks."""
+        if "map" not in _req_cache:
+            m = {}
+            for dp, _dn, fn in os.walk(root):
+                rel = os.path.relpath(dp, root)
+                if rel.startswith(("usr/lib/firmware", "lib/firmware", "proc", "sys")):
+                    continue
+                for n in fn:
+                    p = os.path.join(dp, n)
+                    if os.path.islink(p) or not os.path.isfile(p):
+                        continue
+                    try:
+                        with open(p, "rb") as f:
+                            if f.read(4) != b"\x7fELF":
+                                continue
+                    except OSError:
+                        continue
+                    for lib, nodes in _elf_verneeds(p).items():
+                        m.setdefault(lib, set()).update(nodes)
+            _req_cache["map"] = m
+        return _req_cache["map"].get(soname, set())
+
     def _abi_missing(old_real, new_vd):
         # *_PRIVATE_<version> nodes (LIBDBUS_PRIVATE_1.14.10 vs 1.16.2) are
         # renamed every release by design and only the library's own
         # package's binaries bind to them -- exactly the dbus case this
         # function exists for, so they never count as an ABI downgrade.
+        # Same for *_INTERNAL_<version> (NETTLE_INTERNAL_8_8 vs 8_9,
+        # HOGWEED_INTERNAL_6_8 vs 6_9): nettle and hogweed rename them every
+        # release and only libnettle/libhogweed themselves bind to them.
+        # Treating them as a downgrade kept the container nettle 3.9.1 ahead
+        # of the cross-built 3.10 on the loader path, and the cross-built
+        # libgnutls then failed with "undefined symbol:
+        # nettle_sha3_256_shake_output" (NetworkManager would not start).
         _s, old_vd = _elf_soname_and_verdefs(old_real)
         old_vd &= _elf_nonempty_verdefs(old_real)
-        return sorted(v for v in old_vd - new_vd if "PRIVATE" not in v.upper())
+        missing = sorted(v for v in old_vd - new_vd
+                         if "PRIVATE" not in v.upper() and "INTERNAL" not in v.upper())
+        if not missing:
+            return missing
+        # Only a node that some file in the root actually requires is an ABI
+        # downgrade. The cross libcurl is built without version nodes while
+        # the container's has CURL_OPENSSL_4, and no binary in the image binds
+        # to that node, so keeping the container libcurl (and the whole
+        # kerberos/ldap/ssh/nghttp2 chain it drags in) protected nothing.
+        required = _required_version_nodes(target, soname_of(old_real))
+        return [v for v in missing if v in required]
 
     def _victims(d, soname):
         """Every container file in d for this SONAME: the SONAME entry and its
@@ -10086,6 +10476,31 @@ def _replace_shadowed_container_libs(target, apply=None):
     return replaced, kept
 
 
+def _elf_verneeds(path):
+    """{library SONAME: set of version-node names} this ELF file *requires*,
+    from its .gnu.version_r section (readelf -V). A node only matters for the
+    ABI check if some file in the root actually binds to it."""
+    out = subprocess.run([_readelf_bin(), "-W", "-V", path],
+                         capture_output=True, text=True).stdout
+    needs, cur, in_needs = {}, None, False
+    for line in out.splitlines():
+        if line.startswith("Version needs section"):
+            in_needs = True
+            continue
+        if in_needs and line.startswith("Version") and "needs" not in line:
+            in_needs = False
+        if not in_needs:
+            continue
+        m = re.search(r"File:\s*(\S+)\s+Cnt:", line)
+        if m:
+            cur = needs.setdefault(m.group(1), set())
+            continue
+        m = re.search(r"Name:\s*(\S+)\s+Flags:", line)
+        if m and cur is not None:
+            cur.add(m.group(1))
+    return needs
+
+
 def _elf_needed(path):
     """DT_NEEDED entries of an ELF file (empty for non-ELF or on error)."""
     out = subprocess.run([_readelf_bin(), "-W", "-d", path], capture_output=True, text=True).stdout
@@ -10094,8 +10509,14 @@ def _elf_needed(path):
 
 # Container libraries that are loaded with dlopen() rather than DT_NEEDED, so
 # a DT_NEEDED walk can't see that they are used. Never pruned.
-_DLOPEN_KEEP = re.compile(r"^lib(nss_|pam|gio|gdk_pixbuf|gst|va-|EGL_|GLX_|vulkan|drm_|"
-                          r"OpenCL|cuda|nvidia|asound_module|pulsecommon|sasl2)")
+# Only plugin-style families that cross-built code really dlopen() belong here.
+# GStreamer (libgst*), libva-glx, OpenCL and SASL used to be on this list and
+# kept an island of container libraries (Kerberos, LDAP, Avahi, hwloc, munge,
+# ...) in the image although nothing cross-built links or loads them: Qt's
+# multimedia backend is FFmpeg, libva is Wayland/DRM only, and there is no
+# OpenCL ICD loader consumer.
+_DLOPEN_KEEP = re.compile(r"^lib(nss_|pam|gio|gdk_pixbuf|EGL_|GLX_|vulkan|drm_|"
+                          r"cuda|nvidia|asound_module|pulsecommon)")
 
 
 def _container_fallback_audit(target, apply=None):
@@ -10214,6 +10635,123 @@ def _container_fallback_audit(target, apply=None):
     return needed, prune, keep
 
 
+def _replace_startfiles_from_sysroot(target):
+    """The container's crt1.o/crti.o/crtn.o/Scrt1.o/Mcrt1.o/gcrt1.o/grcrt1.o/
+    rcrt1.o (glibc 2.39, in usr/lib/MULTIARCH) are the only ELF objects left
+    that a plain `ELF .comment` check calls non-cross. Replace each with the
+    toolchain sysroot's own copy (glibc 2.41, crosstool-NG stamp); a file the
+    sysroot does not have is moved aside. Nothing at runtime loads them;
+    they only matter to something linking on the target."""
+    multi = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
+    sysroot_lib = os.path.join(CROSS_TOOLCHAIN_PREFIX, CROSS_TRIPLET, "sysroot", "usr", "lib")
+    if not os.path.isdir(multi) or not os.path.isdir(sysroot_lib):
+        return
+    done = []
+    for name in sorted(os.listdir(multi)):
+        if not re.fullmatch(r"[A-Za-z]*crt[1in]\.o", name):
+            continue
+        dst = os.path.join(multi, name)
+        if os.path.islink(dst) or _is_cross_built(dst):
+            continue
+        src = os.path.join(sysroot_lib, name)
+        # crti.o/crtn.o are assembled from .S and carry no compiler .comment at
+        # all, so they are copied from the sysroot whether or not they are
+        # "cross-stamped": what matters is that they are the toolchain's own.
+        if os.path.isfile(src):
+            os.remove(dst)
+            shutil.copy2(src, dst)
+            done.append(name)
+    if done:
+        log(f"Container startfiles replaced from the toolchain sysroot: {', '.join(done)}",
+            color=GREEN)
+
+
+# Build-machine tools that phases copy into the target so a LATER phase can
+# run them, but that must not ship (the cross-built equivalents are in usr/bin).
+_BUILD_ONLY_HOST_TOOLS = (
+    "usr/lib/%s/glib-2.0/glib-compile-schemas" % MULTIARCH_TRIPLET,
+    "usr/lib/%s/glib-2.0/glib-compile-resources" % MULTIARCH_TRIPLET,
+    "usr/lib/%s/glib-2.0/gdbus-codegen" % MULTIARCH_TRIPLET,
+)
+
+
+# Non-cross ELF files that are not libraries in the multiarch top level (so
+# _container_fallback_audit does not see them) and that nothing in the image
+# references: libpmix2's private tree (it alone pulled libevent, hwloc and
+# munge in), the preloadable libintl shim, and the prebuilt psutil extension
+# bundled under drkonqi's gdb scripts (not built by any phase; drkonqi's
+# backtrace helper falls back without it).
+_UNREFERENCED_CONTAINER_PATHS = (
+    "usr/lib/%s/pmix2" % MULTIARCH_TRIPLET,
+    "usr/lib/%s/preloadable_libintl.so" % MULTIARCH_TRIPLET,
+    "usr/share/drkonqi/gdb/python/psutil/_psutil_linux.abi3.so",
+)
+
+
+def _move_unreferenced_container_files(target):
+    """Move _UNREFERENCED_CONTAINER_PATHS out of the image (only entries that
+    contain at least one non-cross ELF file) into
+    spk-compile-sources/unowned-moved-out/<UTC>/. Reversible, like every
+    other fallback prune."""
+    if os.environ.get("SMECHOS_CONTAINER_FALLBACK_PRUNE", "apply") == "report":
+        return
+    import datetime
+    dst = os.path.join(sources(target), "unowned-moved-out",
+                       datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
+    moved = []
+    for rel in _UNREFERENCED_CONTAINER_PATHS:
+        p = os.path.join(target, rel)
+        if not os.path.lexists(p):
+            continue
+        elfs = []
+        if os.path.isdir(p) and not os.path.islink(p):
+            for dp, _dn, fn in os.walk(p):
+                elfs += [os.path.join(dp, f) for f in fn]
+        else:
+            elfs = [p]
+        non_cross = []
+        for f in elfs:
+            try:
+                with open(f, "rb") as fh:
+                    if fh.read(4) != b"\x7fELF":
+                        continue
+            except OSError:
+                continue
+            if not _is_cross_built(f):
+                non_cross.append(f)
+        if not non_cross:
+            continue
+        ensure(dst)
+        shutil.move(p, os.path.join(dst, rel.replace("/", "__")))
+        moved.append(rel)
+    if moved:
+        log(f"Unreferenced container files moved out of the image: {', '.join(moved)}",
+            color=GREEN)
+
+
+def _move_build_only_host_tools(target):
+    """Move the container's glib-compile-* host tools (see _BUILD_ONLY_HOST_TOOLS)
+    out of the image, only if a cross-built copy of the same tool exists in
+    usr/bin, into spk-compile-sources/build-only-host-tools-moved/ (never
+    deleted, like the other fallback prunes)."""
+    if os.environ.get("SMECHOS_CONTAINER_FALLBACK_PRUNE", "apply") == "report":
+        return
+    moved = []
+    for rel in _BUILD_ONLY_HOST_TOOLS:
+        p = os.path.join(target, rel)
+        if not os.path.isfile(p) or os.path.islink(p) or _is_cross_built(p):
+            continue
+        cross_twin = os.path.join(target, "usr", "bin", os.path.basename(rel))
+        if not (os.path.isfile(cross_twin) and _is_cross_built(cross_twin)):
+            continue
+        dst = os.path.join(sources(target), "build-only-host-tools-moved")
+        ensure(dst)
+        shutil.move(p, os.path.join(dst, os.path.basename(rel)))
+        moved.append(os.path.basename(rel))
+    if moved:
+        log(f"Build-only host tools moved out of the image: {', '.join(moved)}", color=GREEN)
+
+
 def phase_container_fallback(target):
     """Phase wrapper for _container_fallback_audit(): runs after every
     library-producing phase and before replace-shadowed-libs.
@@ -10223,6 +10761,14 @@ def phase_container_fallback(target):
     experiment in long-lived build roots), it is proprietary and can't be
     cross-built, and it conflicts with the no-telemetry rule."""
     log_phase("container-fallback", "Audit/prune build-container library copies")
+    # Order matters: let every cross build replace its shadowing container copy
+    # FIRST, so the DT_NEEDED walk below no longer sees (for example) the
+    # container libcurl and the Kerberos/LDAP/ssh/nghttp2/psl/rtmp/sasl chain
+    # it drags in, and prunes them.
+    _replace_shadowed_container_libs(target)
+    _replace_startfiles_from_sysroot(target)
+    _move_build_only_host_tools(target)
+    _move_unreferenced_container_files(target)
     _container_fallback_audit(target)
     chrome = os.path.join(target, "opt", "google")
     if os.path.isdir(chrome) and os.environ.get("SMECHOS_CONTAINER_FALLBACK_PRUNE", "apply") != "report":
@@ -11720,6 +12266,10 @@ def phase_spk(target):
     env["CARGO_TARGET_DIR"] = os.path.join(BUILD_TMP, "spk-target")
     env["PATH"] = f"{tc}:{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
     env[f"CARGO_TARGET_{tv}_LINKER"] = f"{tc}/{CROSS_TRIPLET}-gcc"
+    # spk links libsolv (a hard dependency since the libsolv-backed solver):
+    # the libsolv phase runs before this one and installs libsolv.so and
+    # libsolvext.so into the target's usr/lib.
+    env["RUSTFLAGS"] = (env.get("RUSTFLAGS", "") + f" -L native={target}/usr/lib").strip()
     run(["cargo", "build", "--release", "--locked", "-Zjson-target-spec",
          "--target", CROSS_TRIPLET], cwd=sdir, env=env)
     built = os.path.join(BUILD_TMP, "spk-target", CROSS_TRIPLET, "release", "spk")
@@ -13003,6 +13553,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("networkmanager", phase_networkmanager,            "Cross-build NetworkManager with the IWD backend"),
     ("polkit",          phase_polkit,                    "Cross-build duktape + polkit"),
     ("rust",            phase_rust,                      "Cross-build rustc + cargo + std for the SmechOS triple"),
+    ("libsolv",            phase_libsolv,                "Cross-build libsolv (dependency solver for spk)"),
     ("spk",             phase_spk,                       "Build spk from source for the SmechOS triple"),
     ("alsa",            phase_alsa,                      "Cross-build alsa-lib"),
     ("xsm",             phase_xsm,                       "Cross-build libICE and libSM"),
@@ -13038,8 +13589,10 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("extra-cross-deps",   phase_extra_cross_deps,       "Cross-build libxslt, XScrnSaver, qrencode, lmdb, libarchive, ModemManager, pipewire, opencv"),
     ("rest-cross-deps",    phase_rest_cross_deps,        "Cross-build gcrypt, canberra, pulse, pcap, sensors, tesseract, plymouth, dmtx, yaml, stemmer, sqlite, curl"),
     ("flatpak-fwupd-cross-deps", phase_flatpak_fwupd_cross_deps, "Cross-build ostree, flatpak, fwupd (+ xz, fuse3, json-glib, gpgme, libxmlb, AppStream, libusb, libjcat)"),
+    ("final-cross-deps",   phase_final_cross_deps,       "Cross-build libXt, libXmu, xrdb, libcups (libcups only), libparted"),
     ("kde",                phase_kde,                    "Compile KDE Frameworks + Plasma"),
     ("plasma-configure",phase_plasma_configure,          "Configure display manager (PLM, fallback SDDM)"),
+    ("plymouth-splash",phase_plymouth_splash,            "Install the SmechOS Plymouth boot splash"),
     ("kwin-deps",       phase_kwin_deps,                 "Check KWin runtime libs are cross-built"),
     ("xwayland-deps",   phase_xwayland_deps,             "Cross-build Xwayland + xkbcomp (+ xkb data)"),
     ("qt6uitools",      phase_qt6uitools,                "Ensure Qt6UITools present"),
