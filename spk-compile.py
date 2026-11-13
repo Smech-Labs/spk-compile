@@ -1091,6 +1091,13 @@ def _split_staging_prefix(prefix):
 
 SPKG_MANIFEST_DIRNAME = ".spkg-manifests"
 
+# Per-component build-provenance ledger: <sources>/.provenance/<component>.jsonl.
+# One JSON line per installed file (path, sha256, component, cross flag). It lets
+# cross-inventory.py prove files that cannot carry a compiler .comment (data-only
+# libraries, assembled startfiles). See _record_provenance for what it does and
+# does not claim.
+PROVENANCE_DIRNAME = ".provenance"
+
 def _snapshot_tree(root):
     """Set of every file's path (relative to `root`) that exists right now.
     Just directory-entry listing (os.walk), no per-file stat() calls -- cheap
@@ -1102,7 +1109,81 @@ def _snapshot_tree(root):
             paths.add(os.path.relpath(os.path.join(dirpath, fn), root))
     return paths
 
-def _record_component_manifest(target, pkg_name, root, before_snapshot, pkg_version="0.0.0"):
+def _sha256_file(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _ledger_regular_elf_rels(root, rels):
+    """The entries of `rels` that are regular (non-symlink) ELF files under `root`."""
+    out = []
+    for rel in rels:
+        p = os.path.join(root, rel)
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        try:
+            with open(p, "rb") as f:
+                if f.read(4) == b"\x7fELF":
+                    out.append(rel)
+        except OSError:
+            pass
+    return out
+
+
+def _record_provenance(target, component, root, rels, cross, version="", sources_map=None,
+                       note=""):
+    """Record a build-provenance ledger entry (path, sha256) for each file in
+    `rels` (relative to `root`) in <sources>/.provenance/<component>.jsonl.
+
+    What an entry claims: "at install time, this exact content (sha256) was
+    installed by `component`, and `cross` says whether that phase ran with the
+    RC4 cross-toolchain". It is evidence about the build, NOT a compiler stamp,
+    and it is only as good as the `cross=True` flag, which callers may set only
+    for phases whose code shows the cross toolchain is used. `sources_map`
+    (rel -> source file) also records the sha256 of the file it was copied from
+    (e.g. a toolchain-sysroot startfile). Existing entries for the same path are
+    replaced, so a rerun refreshes the hashes instead of leaving stale ones.
+    cross-inventory.py counts an entry only if the file's current sha256 still
+    matches and cross is true."""
+    ledger_dir = os.path.join(sources(target), PROVENANCE_DIRNAME)
+    ensure(ledger_dir)
+    path = os.path.join(ledger_dir, f"{component}.jsonl")
+    entries = {}
+    if os.path.exists(path):
+        with open(path) as f:
+            for ln in f:
+                ln = ln.strip()
+                if ln:
+                    e = json.loads(ln)
+                    entries[e["path"]] = e
+    n = 0
+    for rel in rels:
+        p = os.path.join(root, rel)
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        e = {"path": rel.lstrip("/"), "sha256": _sha256_file(p), "component": component,
+             "version": version, "cross": bool(cross),
+             "triplet": CROSS_TRIPLET if cross else ""}
+        if sources_map and rel in sources_map and os.path.isfile(sources_map[rel]):
+            e["source"] = sources_map[rel]
+            e["source_sha256"] = _sha256_file(sources_map[rel])
+        if note:
+            e["note"] = note
+        entries[e["path"]] = e
+        n += 1
+    with open(path, "w") as f:
+        for k in sorted(entries):
+            f.write(json.dumps(entries[k], sort_keys=True) + "\n")
+    log(f"  provenance: {component} -> {n} files hashed (cross={bool(cross)})", color=CYAN)
+    return n
+
+
+def _record_component_manifest(target, pkg_name, root, before_snapshot, pkg_version="0.0.0",
+                              cross=False):
     """Record every file under `root` that exists now but didn't exist in
     `before_snapshot` (a _snapshot_tree(root) taken right before this
     component's install step ran) as belonging to `pkg_name`, for later
@@ -1141,11 +1222,18 @@ def _record_component_manifest(target, pkg_name, root, before_snapshot, pkg_vers
         if _old:
             log(f"  manifest: {pkg_name} {pkg_version} -> kept {len(_old)} files from the earlier run",
                 color=CYAN)
+            if cross:
+                _record_provenance(target, pkg_name, root, _ledger_regular_elf_rels(root, _old),
+                                   True, pkg_version)
             return len(_old)
     with open(manifest_path, "w") as f:
         f.write(f"version: {pkg_version}\n")
         f.write("\n".join(files) + ("\n" if files else ""))
     log(f"  manifest: {pkg_name} {pkg_version} -> {len(files)} files", color=CYAN)
+    if cross:
+        # `cross=True` is passed only by phases that build with the RC4 toolchain.
+        _record_provenance(target, pkg_name, root, _ledger_regular_elf_rels(root, files),
+                           True, pkg_version)
     return len(files)
 
 def _record_per_binary_manifests(target, root, before_snapshot, pkg_prefix, pkg_version="0.0.0",
@@ -2275,7 +2363,8 @@ def phase_grub(target):
          "-o", os.path.join(font_dir, "unicode.pf2"), bdf],
         env=env, sudo=(os.geteuid() != 0))
     log(f"unicode.pf2 generated from GNU Unifont {UNIFONT_VER}.", color=GREEN)
-    _record_component_manifest(target, "grub", target, before_snapshot, pkg_version=GRUB_VER)
+    _record_component_manifest(target, "grub", target, before_snapshot, pkg_version=GRUB_VER,
+                               cross=True)
 
 def phase_qt_deps(target):
     """Cross-compile Qt6 against CROSS_TRIPLET, into the real target sysroot
@@ -6220,7 +6309,7 @@ def phase_icu(target):
          "--disable-static"] + common, cwd=cross, env=env)
     run(["make", f"-j{nproc()}"], cwd=cross, env=env)
     run(["make", "install", f"DESTDIR={target}"], cwd=cross, env=env)
-    _record_component_manifest(target, "icu", target, before, pkg_version=ICU_VER)
+    _record_component_manifest(target, "icu", target, before, pkg_version=ICU_VER, cross=True)
     _require_cross_pkgconfig(target, ("icu-uc", "icu-i18n", "icu-io"), "ICU install incomplete")
     log(f"ICU {ICU_VER} installed", color=GREEN)
 
@@ -10647,6 +10736,7 @@ def _replace_startfiles_from_sysroot(target):
     if not os.path.isdir(multi) or not os.path.isdir(sysroot_lib):
         return
     done = []
+    copied = {}
     for name in sorted(os.listdir(multi)):
         if not re.fullmatch(r"[A-Za-z]*crt[1in]\.o", name):
             continue
@@ -10661,9 +10751,14 @@ def _replace_startfiles_from_sysroot(target):
             os.remove(dst)
             shutil.copy2(src, dst)
             done.append(name)
+            copied[os.path.join("usr", "lib", MULTIARCH_TRIPLET, name)] = src
     if done:
         log(f"Container startfiles replaced from the toolchain sysroot: {', '.join(done)}",
             color=GREEN)
+        # Byte-identical copies of the cross sysroot's own files: record both hashes.
+        _record_provenance(target, "toolchain-startfiles", target, sorted(copied), True,
+                           sources_map=copied,
+                           note="copied from the RC4 cross sysroot by container-fallback")
 
 
 # Build-machine tools that phases copy into the target so a LATER phase can

@@ -207,3 +207,29 @@ Needs a real build root and toolchain (the local agent):
   been install-tested in QEMU.
 - `spk-compile-autofloor.py` isn't on main at 0e9cae3, so the exe_wrapper
   mirror item can't be checked from here.
+
+## Provenance ledger (branch `provenance-ledger`)
+
+Goal: back the last 0.19% of the cross-compile figure with evidence instead of leaving it as
+exemptions. The 7 files without a compiler `.comment` (ICU data, the assembled `crti.o`/`crtn.o`
+startfiles, GRUB images) cannot be proven by the `.comment` heuristic, and faking a stamp with
+`objcopy` would claim provenance the files do not have. The build now records what it installed.
+
+- **converted**: `spk-compile.py` `_record_provenance()` writes `<sources>/.provenance/<component>.jsonl`
+  (path, sha256, component, `cross` flag, triplet). `_record_component_manifest(..., cross=True)` hooks
+  it for the `grub` and `icu` phases (both build with the RC4 toolchain: `_cross_deps_env`,
+  `TARGET_CC=<triplet>-gcc`). `_replace_startfiles_from_sysroot()` records the startfiles with the
+  sha256 of the sysroot file each was copied from. No other phase is marked cross; the default is false.
+- **converted**: `cross-inventory.py` reads the ledger. A file with no `.comment` counts as
+  *ledger-proven* only if an entry marked cross matches its current sha256. Tampered files, entries marked
+  not-cross, and files with no entry stay unproven and are listed. New figures: strict (`.comment` only,
+  unchanged), evidence-backed (`.comment` or ledger), and with documented exemptions (unchanged).
+  `--allow-nonroot` was added for tests.
+- **verified**: `tests/test_provenance_ledger.py`, 6 tests on synthetic ELF files, plus the three existing
+  test files. All pass on Fedora 45 (WSL2).
+- **built**: no. There is no build root on this machine (it was lost with the Linux install), so the ledger
+  has not been written by a real `grub`/`icu`/container-fallback run.
+- **boot-tested**: no.
+- What the ledger does not prove: that the file's *contents* were compiled by the cross gcc. It proves the
+  file is byte-identical to what a cross phase installed (or to a cross sysroot file). The strict figure
+  is unchanged and still reported separately.
