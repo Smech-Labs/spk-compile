@@ -1842,7 +1842,7 @@ corresponds to a real bug this guide documents:
   for the RC4 cross-toolchain migration cycle, referenced in several
   in-code comments (`RC4/FNDE`).
 - **SABI**: SmechOS Application Binary Interface — the declared contract
-  `.spk` packages and third-party binaries can rely on across upgrades,
+  `.spkg` packages and third-party binaries can rely on across upgrades,
   documented in `SABI.md` at the repo root. Its glibc/toolchain status
   section is the authoritative running record of which phases have been
   converted to the RC4 cross-toolchain so far; cross-check it against this
