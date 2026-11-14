@@ -233,3 +233,25 @@ startfiles, GRUB images) cannot be proven by the `.comment` heuristic, and fakin
 - What the ledger does not prove: that the file's *contents* were compiled by the cross gcc. It proves the
   file is byte-identical to what a cross phase installed (or to a cross sysroot file). The strict figure
   is unchanged and still reported separately.
+## Upstream fonts, no Ubuntu keyboard-data fallback (uncommitted, 2026-11-14)
+
+Goal: stop shipping Ubuntu data packages. Full context in `UBUNTU_CONTENT_AUDIT.md`.
+
+- **converted**: `_install_dejavu_fonts()` installs DejaVu 2.37 from the upstream release
+  (SHA-256 pinned, `DEJAVU_SHA256`; DejaVu publishes no signatures) into
+  `usr/share/fonts/truetype/dejavu`, with the `57-dejavu-*.conf` rules in
+  `usr/share/fontconfig/conf.avail`, linked from `etc/fonts/conf.d`. Recorded as component
+  `dejavu-fonts`. `_bootstrap_glibc_runtime` calls it after its own manifest, and no longer copies
+  the container's `/usr/share/fonts`. `/etc/fonts` is still the container's copy.
+- **converted**: `_move_container_identical_files()` moves byte-identical container copies out of
+  a long-lived root before the upstream install, into `spk-compile-sources/container-data-moved/`.
+  It never deletes, and it honours `SMECHOS_CONTAINER_FALLBACK_PRUNE=report`.
+- **converted**: `phase_kde` and `phase_xwayland_deps` call `_require_xkeyboard_config()`
+  instead of copying the container's xkb-data when it's missing. The data has come from
+  `rest-cross-deps` (xkeyboard-config 2.43) since 073242e, so the copy only ever ran on roots where
+  that phase hadn't run.
+- **verified**: `tests/test_upstream_data.py`, 9 tests. The four existing test files still pass
+  (Fedora Rawhide, WSL2). `_install_dejavu_fonts()` was also run against the real tarball into a
+  scratch root: 22 faces, 3 conf.d links, 9.8 MB.
+- **built**: no (no build root on this machine). **boot-tested**: no. On the next boot, check
+  that text renders (no tofu boxes) and `fc-list | grep -c DejaVu` reports 22.

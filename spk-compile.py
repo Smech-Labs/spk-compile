@@ -305,6 +305,13 @@ LIBXDMCP_VER    = "1.1.5"
 XCBPROTO_VER    = "1.17.0"
 LIBXCB_VER      = "1.17.0"
 LIBXKBCOMMON_VER = "1.7.0"
+# DejaVu fonts from upstream, replacing the build container's Ubuntu
+# fonts-dejavu-core (see _install_dejavu_fonts). 2.37 is also the version
+# Ubuntu 24.04 ships, so the glyphs match what earlier boot tests used.
+DEJAVU_VER      = "2.37"
+# DejaVu publishes no signatures: pinned from the HTTPS download of the
+# project's own GitHub release asset, 2026-11-14.
+DEJAVU_SHA256   = "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7"
 LIBX11_VER      = "1.8.10"
 XCBUTIL_VER     = "0.4.1"
 XCBUTILIMAGE_VER = "0.4.1"
@@ -438,6 +445,8 @@ LIBXDMCP_URL    = f"https://www.x.org/releases/individual/lib/libXdmcp-{LIBXDMCP
 XCBPROTO_URL    = f"https://xcb.freedesktop.org/dist/xcb-proto-{XCBPROTO_VER}.tar.xz"
 LIBXCB_URL      = f"https://xcb.freedesktop.org/dist/libxcb-{LIBXCB_VER}.tar.xz"
 LIBXKBCOMMON_URL = f"https://xkbcommon.org/download/libxkbcommon-{LIBXKBCOMMON_VER}.tar.xz"
+DEJAVU_URL     = (f"https://github.com/dejavu-fonts/dejavu-fonts/releases/download/"
+                   f"version_{DEJAVU_VER.replace('.', '_')}/dejavu-fonts-ttf-{DEJAVU_VER}.tar.bz2")
 LIBX11_URL      = f"https://www.x.org/releases/individual/lib/libX11-{LIBX11_VER}.tar.xz"
 XCBUTIL_URL     = f"https://xcb.freedesktop.org/dist/xcb-util-{XCBUTIL_VER}.tar.xz"
 XCBUTILIMAGE_URL = f"https://xcb.freedesktop.org/dist/xcb-util-image-{XCBUTILIMAGE_VER}.tar.xz"
@@ -6897,25 +6906,13 @@ def phase_kde(target):
                                       "xcursor", "xkbfile", "gudev-1.0", "libwacom"),
                              "run --phase kwin-cross-deps (and gtk3 for xcursor)")
     # plasma-desktop's ConfigureChecks.cmake:5 looks up pkg-config variable
-    # xkb_base from xkeyboard-config.pc to locate XKB layout data -- this
-    # .pc ships under /usr/share/pkgconfig (xkb-data is an arch-independent
-    # data package, not /usr/lib/{MULTIARCH}/pkgconfig like every other fix
-    # above), and nothing earlier in the pipeline copies it or the actual
-    # /usr/share/X11/xkb data (~4MB) it points at into the target sysroot.
-    # Both are needed for a working keyboard layout at runtime too, not
-    # just to satisfy this configure check.
-    _xkbdata_stamp = "kde-plasma-desktop-xkeyboard-config"
-    if not _phase_done(_profile, _xkbdata_stamp):
-        _dst_xkb_pc_dir = os.path.join(target, "usr", "share", "pkgconfig")
-        ensure(_dst_xkb_pc_dir)
-        _dst_xkb_pc = os.path.join(_dst_xkb_pc_dir, "xkeyboard-config.pc")
-        if not os.path.isfile(_dst_xkb_pc):
-            shutil.copy2("/usr/share/pkgconfig/xkeyboard-config.pc", _dst_xkb_pc)
-        _dst_xkb_data = os.path.join(target, "usr", "share", "X11", "xkb")
-        if not os.path.isdir(_dst_xkb_data):
-            shutil.copytree("/usr/share/X11/xkb", _dst_xkb_data)
-        _mark_done(_profile, _xkbdata_stamp)
-        log("Copied xkeyboard-config.pc + X11 xkb data into target rootfs", color=GREEN)
+    # xkb_base from xkeyboard-config.pc to locate XKB layout data, and the
+    # /usr/share/X11/xkb data it points at is needed for a working keyboard
+    # layout at runtime too. Both come from the from-source xkeyboard-config
+    # in rest-cross-deps; until 2026-11-14 a missing copy fell back to the
+    # build container's Ubuntu xkb-data here (stamp
+    # kde-plasma-desktop-xkeyboard-config, now unused).
+    _require_xkeyboard_config(target, "kde")
 
     # Removed container copy (kde-kwin-icu-headers) -- now cross-built: ICU: icu phase.
 
@@ -8554,8 +8551,9 @@ def phase_xwayland_deps(target):
     -Dlibdecor=false (rootful decorations are not used by kwin).
 
     xkb_dir/xkb_bin_dir are baked into Xwayland, so they name where xkbcomp
-    and the data land. The keymap data (xkeyboard-config) is architecture-
-    independent text and is still copied from the build container.
+    and the data land. The keymap data is the from-source xkeyboard-config
+    built by rest-cross-deps; until 2026-11-14 a missing copy fell back to
+    the build container's Ubuntu xkb-data here.
 
     XWAYLAND_ONLY=<name>[,...] limits a run.
     """
@@ -8566,18 +8564,12 @@ def phase_xwayland_deps(target):
         if only and name not in only:
             continue
         _cross_generic(target, env, name, ver, url, kind, args)
-    xkb_src = "/usr/share/X11/xkb"
-    xkb_dst = os.path.join(target, "usr", "share", "X11", "xkb")
-    if not os.path.isdir(os.path.join(xkb_src, "rules")):
-        err("xwayland-deps: the build container has no /usr/share/X11/xkb "
-            "(xkb-data) to install as keymap data")
-    if not os.path.isdir(os.path.join(xkb_dst, "rules")):
-        shutil.copytree(xkb_src, xkb_dst, dirs_exist_ok=True)
+    _require_xkeyboard_config(target, "xwayland-deps")
     for b in ("Xwayland", "xkbcomp"):
         p = os.path.join(target, "usr", "bin", b)
         if not os.path.isfile(p) or not _is_cross_built(p):
             err(f"xwayland-deps: {p} missing or not cross-built")
-    log("Xwayland + xkbcomp cross-built; xkb data installed.", color=GREEN)
+    log("Xwayland + xkbcomp cross-built; xkb data present.", color=GREEN)
 
 
 def phase_qt6uitools(target):
@@ -9603,6 +9595,167 @@ def _host_glibc_version():
     except Exception:
         return "0.0.0"
 
+# ── Upstream data packages (replace Ubuntu's xkb-data / fonts-dejavu-core) ──
+
+UPSTREAM_DATA_STAMPS = "upstream-data"   # stamp "profile": shared by every profile
+CONTAINER_DATA_MOVED_DIRNAME = "container-data-moved"
+
+
+def _move_container_identical_files(target, rel_dir, container_dir=None):
+    """Move every file under {target}/{rel_dir} that is a byte-identical copy
+    of the build container's file at the same path (container_dir, default
+    "/" + rel_dir) into <sources>/container-data-moved/<UTC>/{rel_dir}/.
+    A symlink counts as a copy when the container has a symlink with the same
+    target. Returns the moved paths, relative to {target}/{rel_dir}.
+
+    Used before installing an upstream data package into a long-lived build
+    root, so files that only the Ubuntu package had don't survive next to the
+    upstream ones. Never deletes (same rule as the container-fallback prunes)
+    and honours SMECHOS_CONTAINER_FALLBACK_PRUNE=report (lists, moves nothing).
+    Directories left empty afterwards are removed."""
+    root = os.path.join(target, rel_dir)
+    cont = container_dir or os.path.join("/", rel_dir)
+    if not os.path.isdir(root) or os.path.islink(root) or not os.path.isdir(cont):
+        return []
+    hits = []
+    for dp, dns, fns in os.walk(root):
+        # os.walk does not descend into symlinked dirs; they show up in dns.
+        for name in fns + [d for d in dns if os.path.islink(os.path.join(dp, d))]:
+            p = os.path.join(dp, name)
+            rel = os.path.relpath(p, root)
+            c = os.path.join(cont, rel)
+            if os.path.islink(p):
+                same = os.path.islink(c) and os.readlink(c) == os.readlink(p)
+            else:
+                same = (os.path.isfile(c) and not os.path.islink(c)
+                        and filecmp.cmp(p, c, shallow=False))
+            if same:
+                hits.append(rel)
+    hits.sort()
+    if not hits:
+        return []
+    if os.environ.get("SMECHOS_CONTAINER_FALLBACK_PRUNE", "apply") == "report":
+        log(f"{rel_dir}: {len(hits)} file(s) are build-container copies "
+            f"(report mode, not moved): {hits[:5]}", color=YELLOW)
+        return hits
+    import datetime
+    dst_root = os.path.join(sources(target), CONTAINER_DATA_MOVED_DIRNAME,
+                            datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
+                            rel_dir)
+    for rel in hits:
+        dst = os.path.join(dst_root, rel)
+        ensure(os.path.dirname(dst))
+        shutil.move(os.path.join(root, rel), dst)
+    for dp, _dns, _fns in sorted(os.walk(root, topdown=False), key=lambda w: -len(w[0])):
+        if dp != root and not os.listdir(dp):
+            os.rmdir(dp)
+    log(f"{rel_dir}: moved {len(hits)} build-container cop(y/ies) to {dst_root}",
+        color=YELLOW)
+    return hits
+
+
+def _require_xkeyboard_config(target, who):
+    """err() unless the from-source xkeyboard-config (built by rest-cross-deps,
+    ahead of plymouth) is in the image: the keymap data under
+    usr/share/X11/xkb and usr/share/pkgconfig/xkeyboard-config.pc.
+
+    phase_kde (plasma-desktop reads xkb_base from the .pc) and
+    phase_xwayland_deps (xkbcomp compiles keymaps from the data; without it
+    Xwayland crash-loops and kwin gives up) used to copy the build
+    container's Ubuntu xkb-data whenever it was missing. Since the
+    rest-cross-deps build (2026-11-01) that copy was skipped on every fresh
+    root, but it stayed as a silent fallback for a root where rest-cross-deps
+    had not run. Fail loudly instead, same as _require_cross_pkgconfig."""
+    xkb = os.path.join(target, "usr", "share", "X11", "xkb")
+    need = (os.path.join(xkb, "rules", "evdev"), os.path.join(xkb, "symbols", "us"),
+            os.path.join(target, "usr", "share", "pkgconfig", "xkeyboard-config.pc"))
+    missing = [p for p in need if not os.path.exists(p)]
+    if missing:
+        err(f"{who}: xkeyboard-config is not installed ({missing[0]} missing); "
+            f"run --phase rest-cross-deps (REST_CROSS_ONLY=xkeyboard-config) first")
+
+
+DEJAVU_FONT_DIR = os.path.join("usr", "share", "fonts", "truetype", "dejavu")
+
+
+def _install_dejavu_fonts(target):
+    """Install the DejaVu fonts from the upstream 2.37 release into
+    {target}/usr/share/fonts/truetype/dejavu (Debian's path, kept so existing
+    font references and caches still resolve), with upstream's
+    57-dejavu-*.conf fontconfig rules in usr/share/fontconfig/conf.avail,
+    linked from etc/fonts/conf.d. Replaces the copy of the build container's
+    Ubuntu fonts-dejavu-core (a subset of the same release) that
+    _bootstrap_glibc_runtime made until 2026-11-14. All 22 faces are
+    installed (9.8 MB), not only Ubuntu's core subset.
+
+    Why fonts at all: without one, every glyph on screen renders as a tofu
+    box and fontconfig logs "Cannot load default config file" (root-caused on
+    a real boot; see _bootstrap_glibc_runtime).
+
+    The .ttf files are the DejaVu project's own release build (generated from
+    its .sfd sources with fontforge). Same trade as linux-firmware: the bytes
+    come from the project that makes them, not from a distribution's
+    repackage. Rebuilding them here would add fontforge and its Python stack
+    to the build for equivalent output. The 20-unhint-small-* rules are
+    opt-in upstream and are not installed."""
+    stamp = f"dejavu-{DEJAVU_VER}"
+    font_dir = os.path.join(target, DEJAVU_FONT_DIR)
+    if (_phase_done(UPSTREAM_DATA_STAMPS, stamp)
+            and os.path.isfile(os.path.join(font_dir, "DejaVuSans.ttf"))):
+        log(f"DejaVu {DEJAVU_VER} (upstream) already installed.", color=GREEN)
+        return
+    before = _snapshot_tree(target)
+    _move_container_identical_files(target, DEJAVU_FONT_DIR)
+    tar = os.path.join(sources(target), f"dejavu-fonts-ttf-{DEJAVU_VER}.tar.bz2")
+    download(DEJAVU_URL, tar)
+    _require_sha256(tar, DEJAVU_SHA256)
+    sdir = os.path.join(BUILD_TMP, "dejavu-fonts-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+    ttfs = sorted(glob.glob(os.path.join(sdir, "ttf", "*.ttf")))
+    if not ttfs:
+        err(f"dejavu: no .ttf files in {tar}")
+    ensure(font_dir)
+    for f in ttfs:
+        shutil.copyfile(f, os.path.join(font_dir, os.path.basename(f)))
+        os.chmod(os.path.join(font_dir, os.path.basename(f)), 0o644)
+    avail = os.path.join(target, "usr", "share", "fontconfig", "conf.avail")
+    confd = os.path.join(target, "etc", "fonts", "conf.d")
+    ensure(avail)
+    ensure(confd)
+    confs = sorted(glob.glob(os.path.join(sdir, "fontconfig", "57-dejavu-*.conf")))
+    for f in confs:
+        name = os.path.basename(f)
+        shutil.copyfile(f, os.path.join(avail, name))
+        os.chmod(os.path.join(avail, name), 0o644)
+        link = os.path.join(confd, name)
+        if os.path.lexists(link):
+            os.remove(link)
+        symlink(f"/usr/share/fontconfig/conf.avail/{name}", link)
+    shutil.rmtree(sdir, ignore_errors=True)
+    _record_component_manifest(target, "dejavu-fonts", target, before, pkg_version=DEJAVU_VER)
+    # Anything else under usr/share/fonts that is still byte-identical to the
+    # container (a font some other Ubuntu package pulled in) is reported, not
+    # moved: it may be the only font for a script DejaVu does not cover.
+    others = []
+    fonts_root = os.path.join(target, "usr", "share", "fonts")
+    if os.path.isdir("/usr/share/fonts"):
+        for dp, _dns, fns in os.walk(fonts_root):
+            for name in fns:
+                p = os.path.join(dp, name)
+                rel = os.path.relpath(p, fonts_root)
+                c = os.path.join("/usr/share/fonts", rel)
+                if (not rel.startswith("truetype/dejavu/") and os.path.isfile(c)
+                        and not os.path.islink(p) and filecmp.cmp(p, c, shallow=False)):
+                    others.append(rel)
+    if others:
+        log(f"usr/share/fonts: {len(others)} other file(s) are still build-container "
+            f"copies (left in place): {sorted(others)[:5]}", color=YELLOW)
+    _mark_done(UPSTREAM_DATA_STAMPS, stamp)
+    log(f"DejaVu {DEJAVU_VER}: {len(ttfs)} fonts + {len(confs)} fontconfig rules "
+        f"installed from the upstream release.", color=GREEN)
+
+
 def _bootstrap_glibc_runtime(target):
     """Copy the real runtime glibc + dynamic linker into the target rootfs,
     and lay down the FHS/usrmerge compatibility symlinks.
@@ -10231,24 +10384,25 @@ def _bootstrap_glibc_runtime(target):
     # both logged "Fontconfig error: Cannot load default config file: No
     # such file: (null)" -- fontconfig had zero knowledge of any installed
     # font at all, so nothing could substitute a real glyph for anything.
-    # fonts-dejavu-core is the traditional baseline Linux default (small,
-    # broad Latin coverage) -- copied here rather than left to a later KDE-
-    # specific phase since this is a generic, distro-wide gap.
+    # DejaVu is the traditional baseline Linux default (small, broad Latin
+    # coverage) -- installed here rather than left to a later KDE-specific
+    # phase since this is a generic, distro-wide gap. The fonts themselves
+    # now come from the upstream DejaVu release (_install_dejavu_fonts,
+    # called below, after this function's own manifest so the two don't
+    # both claim the font files); until 2026-11-14 the container's whole
+    # /usr/share/fonts (Ubuntu's fonts-dejavu-core) was copied here.
+    # /etc/fonts is still the container's copy; the cross-built fontconfig
+    # later overwrites fonts.conf and its own conf.d entries.
     fonts_etc_dst = os.path.join(target, "etc", "fonts")
     if not os.path.exists(fonts_etc_dst):
         fonts_etc_src = "/etc/fonts"
         if os.path.isdir(fonts_etc_src):
             shutil.copytree(fonts_etc_src, fonts_etc_dst)
             log("/etc/fonts (fontconfig config) copied from host.", color=GREEN)
-    fonts_share_dst = os.path.join(target, "usr", "share", "fonts")
-    if not os.path.exists(fonts_share_dst):
-        fonts_share_src = "/usr/share/fonts"
-        if os.path.isdir(fonts_share_src):
-            shutil.copytree(fonts_share_src, fonts_share_dst)
-            log("/usr/share/fonts (DejaVu) copied from host.", color=GREEN)
 
     _record_component_manifest(target, "glibc-runtime", target, before_snapshot,
                                 pkg_version=_host_glibc_version())
+    _install_dejavu_fonts(target)
 
 # ── Container-copy shadowing (cross-built vs container libs, same soname) ────
 
