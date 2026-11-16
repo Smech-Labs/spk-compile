@@ -99,8 +99,11 @@ DEFAULT_TARGET = "/mnt/smechos_build_root"
 # TMPDIR in build_env_glibc() -- BUILD_TMP alone doesn't cover GCC's OWN internal
 # temp files (those follow $TMPDIR, independently of where source is
 # extracted/built).
-BUILD_TMP  = "/mnt/smechos_build_tmp"
-STAMP_DIR  = "/mnt/spk-compile-sources/.stamps"  # persistent across reboots
+# Both overridable so two builds (e.g. a container build and a bare-host
+# build) can run side by side without sharing temp trees or phase stamps.
+BUILD_TMP  = os.environ.get("SMECHOS_BUILD_TMP", "/mnt/smechos_build_tmp")
+STAMP_DIR  = os.environ.get("SMECHOS_STAMP_DIR",
+                            "/mnt/spk-compile-sources/.stamps")  # persistent across reboots
 
 # Debian/Ubuntu's multiarch library path convention, inherited from the
 # build container (not upstream glibc's own default, and not what Fedora
@@ -3052,8 +3055,11 @@ def phase_cross_deps(target):
     build_autotools("freetype", FREETYPE_URL,
                      ["--without-harfbuzz", "--without-png", "--without-bzip2"])
     build_autotools("expat", EXPAT_URL, ["--without-docbook"])
+    # sysconfdir=/etc: /etc/fonts used to be copied from the build container;
+    # now fontconfig's own install provides fonts.conf and conf.d there.
     build_autotools("fontconfig", FONTCONFIG_URL,
-                     ["--disable-docs", "--enable-libxml2=no"])
+                     ["--disable-docs", "--enable-libxml2=no",
+                      "--sysconfdir=/etc", "--localstatedir=/var"])
     build_autotools("libffi", LIBFFI_URL)
     # libffi's own Makefile.am computes an internal MULTIOSDIR/
     # toolexeclibdir from the cross-compiler's own multilib spec for its
@@ -3205,6 +3211,13 @@ def phase_cross_deps(target):
         cwd=_kmod_bd, env=env, sudo=(os.geteuid() != 0))
     for _la in glob.glob(f"{target}/usr/lib/*.la"):
         os.remove(_la)
+    # modprobe/insmod/rmmod/depmod/lsmod are the kmod multi-call binary
+    # (these used to come from the build container's kmod copy).
+    ensure(os.path.join(target, "usr", "sbin"))
+    for _applet in ("modprobe", "insmod", "rmmod", "depmod", "lsmod", "modinfo"):
+        _lp = os.path.join(target, "usr", "sbin", _applet)
+        if not os.path.lexists(_lp):
+            symlink("../bin/kmod", _lp)
     build_autotools("attr", ATTR_URL)
     build_autotools("acl", ACL_URL)
     build_autotools("seccomp", SECCOMP_URL)
@@ -9762,15 +9775,18 @@ def phase_bundle_spkg_packages(target):
 # ── Plasma Live phases ────────────────────────────────────────────────────────
 
 def _host_glibc_version():
-    """Real glibc version string of the build container, e.g. "2.39" --
-    parsed from `ldd --version`'s first line (glibc's own ldd always prints
-    "ldd (...) X.Y" there), not guessed or hardcoded."""
+    """glibc version the IMAGE ships: the cross-toolchain sysroot's, read
+    from its libc.so.6 file name / gnu/libc-version.h -- not the build
+    machine's (that used to be `ldd --version` on the container)."""
+    hdr = f"{CROSS_TOOLCHAIN_PREFIX}/{CROSS_TRIPLET}/sysroot/usr/include/gnu/libc-version.h"
+    feat = f"{CROSS_TOOLCHAIN_PREFIX}/{CROSS_TRIPLET}/sysroot/usr/include/features.h"
     try:
-        out = subprocess.run(["ldd", "--version"], capture_output=True,
-                              text=True, check=True).stdout.splitlines()[0]
-        return out.strip().split()[-1]
-    except Exception:
-        return "0.0.0"
+        txt = open(feat).read()
+        major = re.search(r"#define\s+__GLIBC__\s+(\d+)", txt).group(1)
+        minor = re.search(r"#define\s+__GLIBC_MINOR__\s+(\d+)", txt).group(1)
+        return f"{major}.{minor}"
+    except (OSError, AttributeError):
+        return "0.0.0" if not os.path.exists(hdr) else "unknown"
 
 # ── Upstream data packages (replace Ubuntu's xkb-data / fonts-dejavu-core) ──
 
@@ -10158,45 +10174,18 @@ def _bootstrap_glibc_runtime(target):
         f"cross-toolchain's own glibc 2.41 sysroot into {dst_multiarch}; "
         f"nothing copied from the build machine.", color=GREEN)
 
-    # modprobe/insmod/rmmod/depmod/lsmod are all the same kmod multi-call
-    # binary on the container -- copy that one file and recreate the same
-    # symlinks, rather than build kmod from source. Same "host runtime,
-    # documented" category as glibc itself above: this is a low-level
-    # system tool, not something SmechOS differentiates on, and its
-    # complete absence (not just missing symlinks -- the binary itself was
-    # never installed anywhere in the target) is what left every
-    # modprobe-invoking chroot call and every modprobe@*.service unit
-    # failing with "No such file or directory" even after the FHS symlinks
-    # were fixed.
-    kmod_dst = os.path.join(target, "usr", "bin", "kmod")
-    if not os.path.exists(kmod_dst):
-        # On a genuinely fresh target (never built before -- previously
-        # latent, since this rootfs was always reused/pre-populated from
-        # an earlier run until this session's first truly clean build),
-        # usr/bin/usr/sbin don't exist yet at all: the FHS symlinks above
-        # only point bin/sbin AT usr/bin/usr/sbin, they don't create the
-        # real directories those symlinks resolve to.
-        ensure(os.path.dirname(kmod_dst))
-        ensure(os.path.join(target, "usr", "sbin"))
-        shutil.copy2(host_harvest_path("/usr/bin/kmod", "kmod"), kmod_dst)
-        shutil.copystat("/usr/bin/kmod", kmod_dst)
-        for applet in ("modprobe", "insmod", "rmmod", "depmod", "lsmod"):
-            link_path = os.path.join(target, "usr", "sbin", applet)
-            if not os.path.islink(link_path) and not os.path.exists(link_path):
-                symlink("../bin/kmod", link_path)
-        log("kmod (modprobe/insmod/rmmod/depmod/lsmod) copied from host.",
-            color=GREEN)
+    # Host-agnostic Stage 2: this function used to drop "bootstrap stand-ins"
+    # from the build container here -- kmod, dbus-daemon/-send/-uuidgen,
+    # dbus-run-session, libdbus, the dbus units and policy files,
+    # nsswitch.conf and /etc/fonts. Every one of those is now produced by a
+    # phase instead: kmod (+ its modprobe/insmod/... links) and dbus by
+    # cross-deps, dbus again with systemd units/user session by
+    # dbus-systemd, /etc/fonts by cross-deps' fontconfig (sysconfdir=/etc).
+    # Nothing between this phase and those needs the stand-ins: nothing is
+    # booted or chrooted into before dbus-systemd.
 
-    # ldconfig: Ubuntu ships /usr/sbin/ldconfig as a dpkg-trigger wrapper
-    # script around the real binary at /sbin/ldconfig.real -- the wrapper's
-    # entire purpose is deferring to dpkg's trigger queue, which doesn't
-    # exist in this target at all, so take the real binary directly under
-    # the plain name instead of reproducing dpkg-specific wrapper logic.
-    # Taken from the RC4 toolchain's own sysroot: crosstool-NG built that
-    # glibc 2.41 (static-pie, matches the image's libc and ld.so.cache
-    # format). It used to be the build container's Ubuntu glibc 2.39 copy,
-    # which no later phase ever replaced -- an existing non-cross copy is
-    # now replaced too.
+    # ldconfig from the RC4 toolchain's own glibc 2.41 sysroot (static-pie,
+    # matches the image's libc and ld.so.cache format).
     ldconfig_dst = os.path.join(target, "usr", "sbin", "ldconfig")
     ldconfig_src = f"{CROSS_TOOLCHAIN_PREFIX}/{CROSS_TRIPLET}/sysroot/sbin/ldconfig"
     if not os.path.isfile(ldconfig_src):
@@ -10208,313 +10197,35 @@ def _bootstrap_glibc_runtime(target):
         log("ldconfig installed from the cross toolchain's glibc 2.41 sysroot.",
             color=GREEN)
 
-    # dbus-daemon: never built from source or apt-get-installed anywhere in
-    # this pipeline -- the system message bus config/policy files (system.d,
-    # system-services, etc.) and the "messagebus" service account both
-    # existed, but the actual daemon binary that reads them was never
-    # copied into the target at all. Root-caused via a real boot: systemd
-    # reported "Unit dbus-daemon.service could not be found" / "dbus-broker
-    # .service could not be found", and nothing in the rootfs owned
-    # /usr/bin/dbus-daemon. Without a running system bus, essentially
-    # nothing past early boot works (systemd-logind, udev's dbus hooks,
-    # and the entire Plasma session all depend on it) -- same "host
-    # runtime, documented" category as kmod/ldconfig above. dbus-send and
-    # dbus-uuidgen are pulled in too (both genuinely used: dbus-uuidgen by
-    # dbus-daemon's own machine-id-less-boot fallback, dbus-send by a
-    # handful of session-startup scripts), plus the setuid launch helper
-    # at-console policies rely on. All four are dynamically linked purely
-    # against libs already covered by the host_multiarch copy above.
-    dbus_daemon_dst = os.path.join(target, "usr", "bin", "dbus-daemon")
-    if not os.path.exists(dbus_daemon_dst):
-        ensure(os.path.dirname(dbus_daemon_dst))
-        for bin_name in ("dbus-daemon", "dbus-send", "dbus-uuidgen"):
-            src_path = f"/usr/bin/{bin_name}"
-            dst_path = os.path.join(target, "usr", "bin", bin_name)
-            shutil.copy2(src_path, dst_path)
-            shutil.copystat(src_path, dst_path)
-        # No launch helper: the dbus-systemd phase cross-builds it at
-        # /usr/libexec/dbus-daemon-launch-helper, the <servicehelper> path
-        # the shipped system.conf names. (The container's copy used to go to
-        # the Debian path /usr/lib/dbus-1.0/, which nothing referenced.)
-        log("dbus-daemon (+ dbus-send, dbus-uuidgen) copied from host as "
-            "bootstrap stand-ins; the dbus-systemd phase replaces them with "
-            "cross builds.", color=GREEN)
-
-        # The binary alone doesn't get the bus running -- systemd needs the
-        # unit files too. Confirmed via a real boot: "Unit dbus-daemon
-        # .service could not be found" / "dbus-broker.service could not be
-        # found" persisted even after the binary copy above, because no
-        # unit referencing it existed anywhere in the target. Debian/Ubuntu
-        # activate the system bus via dbus.socket (ListenStream=/run/dbus/
-        # system_bus_socket), which pulls in dbus.service on first
-        # connection -- copy both real host units and recreate the same
-        # static enablement symlink the container itself has
-        # (sockets.target.wants/dbus.socket -> ../dbus.socket).
-        sysd_dir = os.path.join(target, "usr", "lib", "systemd", "system")
-        ensure(sysd_dir)
-        for unit in ("dbus.service", "dbus.socket"):
-            src_path = f"/usr/lib/systemd/system/{unit}"
-            dst_path = os.path.join(sysd_dir, unit)
-            if os.path.exists(src_path) and not os.path.exists(dst_path):
-                shutil.copy2(src_path, dst_path)
-                shutil.copystat(src_path, dst_path)
-        sockets_wants = os.path.join(sysd_dir, "sockets.target.wants")
-        ensure(sockets_wants)
-        dbus_socket_link = os.path.join(sockets_wants, "dbus.socket")
-        if not os.path.islink(dbus_socket_link) and not os.path.exists(dbus_socket_link):
-            symlink("../dbus.socket", dbus_socket_link)
-        log("dbus.service/dbus.socket units copied and socket-activation "
-            "enabled.", color=GREEN)
-
-    # The SYSTEM bus units above are a separate package (dbus-daemon) from
-    # dbus-user-session, which ships the USER-manager equivalents at
-    # usr/lib/systemd/**user**/dbus.{service,socket} -- neither was ever
-    # copied. Root-caused via a real boot with a custom diagnostic: every
-    # plasma-workspace systemd --user target (plasma-login-wayland.target,
-    # plasma-workspace-wayland.target, plasma-core.target, and so on down
-    # to plasma-plasmashell.service itself) stayed "inactive (dead)"
-    # forever despite kwin_wayland/ksplashqml/kcminit_startup all launching
-    # fine as plain child processes -- without a user dbus.socket, systemd
-    # --user has no session bus to activate the Type=dbus-gated units
-    # (plasmashell's own unit is BusName=org.kde.plasmashell) against, so
-    # the whole target chain silently never starts and the desktop never
-    # renders, with no crash, no journal entry, and no error anywhere to
-    # find -- the same silent-failure shape as the missing libLLVM payload
-    # earlier in this same build, just one layer up the stack.
-    user_sysd_dir = os.path.join(target, "usr", "lib", "systemd", "user")
-    user_dbus_dst = os.path.join(user_sysd_dir, "dbus.socket")
-    if not os.path.exists(user_dbus_dst):
-        ensure(user_sysd_dir)
-        for unit in ("dbus.service", "dbus.socket"):
-            src_path = f"/usr/lib/systemd/user/{unit}"
-            dst_path = os.path.join(user_sysd_dir, unit)
-            if os.path.exists(src_path) and not os.path.exists(dst_path):
-                shutil.copy2(src_path, dst_path)
-                shutil.copystat(src_path, dst_path)
-        user_sockets_wants = os.path.join(user_sysd_dir, "sockets.target.wants")
-        ensure(user_sockets_wants)
-        user_dbus_socket_link = os.path.join(user_sockets_wants, "dbus.socket")
-        if not os.path.islink(user_dbus_socket_link) and not os.path.exists(user_dbus_socket_link):
-            symlink("../dbus.socket", user_dbus_socket_link)
-        log("user dbus.service/dbus.socket units copied and socket-activation "
-            "enabled -- required for any systemd --user Type=dbus unit "
-            "(plasmashell included) to ever be reachable.", color=GREEN)
-
-    # dbus-daemon's own top-level bus policy files: never copied even
-    # though the binary, units, and the interface/service XML fragments
-    # OTHER packages drop into usr/share/dbus-1/{interfaces,services,
-    # system-services,system.d} were all already present -- system.conf
-    # and session.conf themselves only ship in the dbus package itself, and
-    # nothing in this pipeline ever installs that package. Root-caused via
-    # a real boot, after the PAM fixes above got far enough to reach it:
-    # "Failed to open /usr/share/dbus-1/system.conf: No such file or
-    # directory", crash-looping dbus.service into start-limit-hit and
-    # leaving plasmalogin's "Not connected to D-Bus server" /
-    # pam_systemd's CreateSession failure right behind it. Deliberately
-    # guarded independently of the dbus_daemon_dst check above (not nested
-    # inside it): that check is already satisfied on any rootfs that
-    # previously got this far, which would otherwise silently skip this
-    # fix forever on an existing build.
-    dbus_share_dir = os.path.join(target, "usr", "share", "dbus-1")
-    ensure(dbus_share_dir)
-    for conf_name in ("system.conf", "session.conf"):
-        src_path = f"/usr/share/dbus-1/{conf_name}"
-        dst_path = os.path.join(dbus_share_dir, conf_name)
-        if os.path.exists(src_path) and not os.path.exists(dst_path):
-            shutil.copy2(src_path, dst_path)
-            shutil.copystat(src_path, dst_path)
-    # Both config files reference <includedir ignore_missing="yes"> for
-    # /etc/dbus-1/{system.d,session.d} -- optional per their own config,
-    # but creating the real empty dirs avoids relying on that at all.
-    for override_dir in ("system.d", "session.d"):
-        ensure(os.path.join(target, "etc", "dbus-1", override_dir))
-    log("dbus-1 system.conf/session.conf policy files copied from host.",
-        color=GREEN)
-
-    # dbus-run-session: the original dbus-daemon copy above only pulled in
-    # dbus-daemon/dbus-send/dbus-uuidgen -- missed this one, even though
-    # it's what actually starts a per-user SESSION bus (as opposed to the
-    # system bus dbus-daemon itself provides). Root-caused via a real
-    # boot, once every fix above got autologin's PAM session to genuinely
-    # open: the session launch still failed ("Auth: plasmalogin-helper
-    # exited with 127") because /usr/share/plasmalogin/scripts/wayland-
-    # session hands off to /usr/lib/x86_64-linux-gnu/libexec/plasma-dbus-
-    # run-session-if-needed, whose whole job -- when $DBUS_SESSION_BUS_
-    # ADDRESS is unset, which it always is this early in a fresh autologin
-    # session -- is `exec dbus-run-session "$@"`. Independently guarded
-    # (not nested in the dbus_daemon_dst check above) for the same reason
-    # as the system.conf/session.conf fix: that check is already satisfied
-    # on any rootfs that got this far.
-    dbus_run_session_dst = os.path.join(target, "usr", "bin", "dbus-run-session")
-    if not os.path.exists(dbus_run_session_dst):
-        src_path = "/usr/bin/dbus-run-session"
-        if os.path.exists(src_path):
-            ensure(os.path.dirname(dbus_run_session_dst))
-            shutil.copy2(src_path, dbus_run_session_dst)
-            shutil.copystat(src_path, dbus_run_session_dst)
-            log("dbus-run-session copied from host.", color=GREEN)
-
-    # libdbus-1.so.3: force-synced to the host container's current build,
-    # not just copied-if-missing like the rest of host_multiarch above.
-    # Root-caused via a chroot simulation of the exact autologin launch
-    # chain (su itself is broken on this rootfs -- see the "Critical
-    # error" note on the CALAMARES DIRECT LAUNCH TEST diag section -- so
-    # setpriv was used instead to reproduce plasmalogin-helper's own raw
-    # uid-switch): "dbus-run-session: /lib/x86_64-linux-gnu/libdbus-1.so.3:
-    # version 'LIBDBUS_PRIVATE_1.16.2' not found (required by
-    # dbus-run-session)" -- this is what "Auth: plasmalogin-helper exited
-    # with 1" actually was. The target's libdbus-1.so.3 was version 3.32.4,
-    # copied in by the plain host_multiarch loop back when the *container's
-    # own* dbus package was that old; since then the container's dbus
-    # package (and therefore dbus-daemon/dbus-send/dbus-uuidgen/
-    # dbus-run-session copied above) moved on to 3.38.3, but
-    # host_multiarch's "skip if the destination already exists" rule left
-    # the stale 3.32.4 .so in place forever, out of sync with its own
-    # sibling binaries. dbus-daemon itself never showed this because it
-    # only calls libdbus's public API, not the private symbol version
-    # dbus-run-session's small wrapper happens to need. Fixed by comparing
-    # versioned filenames and replacing the whole set (old file removed,
-    # not left alongside) whenever the host's version differs -- the
-    # SONAME symlink (libdbus-1.so.3) stays ABI-stable for every other
-    # consumer already linked against it.
-    # BUG (found via a real boot of the RC4 Plasma 6.8 ISO, 2026-10-20):
-    # this block used to trigger on "no file in target named EXACTLY like
-    # host's current versioned filename", which is also true for a
-    # perfectly good, newer from-source libdbus-1.so.3 that phase_cross_deps
-    # already installed (DBUS_VER=1.16.2) -- its real filename never
-    # matches host's distro package's versioned name, so the stale-removal
-    # loop just below deleted the CORRECT from-source library and replaced
-    # it with the host container's OLDER one (1.14.10 at the time this was
-    # hit), while dbus-daemon/dbus-send/dbus-uuidgen/dbus-run-session
-    # stayed the real 1.16.2 build from a later phase_cross_deps re-run --
-    # leaving every dbus binary requiring LIBDBUS_PRIVATE_1.16.2 linked
-    # against a library that only provides up to 1.14.10. dbus.service
-    # crash-looped into start-limit-hit on every boot as a result, which
-    # cascades into no session bus, no logind, and no Plasma session ever
-    # starting (confirmed directly: "could not be found" on a login prompt
-    # with no desktop). The one-line fix: only treat this as "target has
-    # no libdbus yet" by checking for the actual SONAME symlink every
-    # consumer links against (libdbus-1.so.3), not a host-specific
-    # versioned filename target was never going to have in the first
-    # place once dbus started being built from source.
-    host_libdbus_dir = host_harvest_path(f"/usr/lib/{MULTIARCH_TRIPLET}", "libdbus runtime")
-    target_libdbus_dir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-    target_libdbus_soname = os.path.join(target_libdbus_dir, "libdbus-1.so.3")
-    host_libdbus_versioned = None
-    for name in sorted(os.listdir(host_libdbus_dir)):
-        if (name.startswith("libdbus-1.so.")
-                and name[len("libdbus-1.so."):].split(".")[0].isdigit()
-                and name != "libdbus-1.so.3"):
-            host_libdbus_versioned = name
-            break
-    if host_libdbus_versioned:
-        host_libdbus_path = os.path.join(host_libdbus_dir, host_libdbus_versioned)
-        target_libdbus_path = os.path.join(target_libdbus_dir, host_libdbus_versioned)
-        cross_libdbus = os.path.join(target, "usr", "lib", "libdbus-1.so.3")
-        if (not os.path.exists(target_libdbus_soname)
-                and not (os.path.exists(cross_libdbus) and _is_cross_built(cross_libdbus))):
-            # (Skipped once the dbus-systemd phase's cross-built libdbus is
-            # in usr/lib: a rerun after the container copy was pruned must
-            # not bring it -- or the binaries below -- back.)
-            for stale_name in list(os.listdir(target_libdbus_dir)):
-                if stale_name.startswith("libdbus-1.so.") and stale_name != host_libdbus_versioned:
-                    stale_path = os.path.join(target_libdbus_dir, stale_name)
-                    if os.path.isfile(stale_path) and not os.path.islink(stale_path):
-                        os.remove(stale_path)
-            shutil.copy2(host_libdbus_path, target_libdbus_path)
-            shutil.copystat(host_libdbus_path, target_libdbus_path)
-            for link_name in ("libdbus-1.so", "libdbus-1.so.3"):
-                link_path = os.path.join(target_libdbus_dir, link_name)
-                if os.path.islink(link_path) or os.path.exists(link_path):
-                    os.remove(link_path)
-                symlink(host_libdbus_versioned, link_path)
-            log(f"libdbus-1.so synced to host version ({host_libdbus_versioned}).",
-                color=GREEN)
-
-            # dbus-daemon/dbus-send/dbus-uuidgen/the launch helper are the
-            # SAME kind of stale artifact libdbus-1.so.3 just was -- copied
-            # once by the dbus_daemon_dst-guarded block above, back when
-            # the container's dbus package was the same old build libdbus
-            # just got replaced from. Verified via a real chroot test right
-            # after the libdbus-only fix: dbus-run-session got further, but
-            # the dbus-daemon it spawns for the session bus then failed
-            # the exact same way ("version 'LIBDBUS_PRIVATE_1.14.10' not
-            # found (required by dbus-daemon)") -- confirming dbus-daemon
-            # itself was still the old build, just linked against a
-            # DIFFERENT private symbol than dbus-run-session needed,
-            # because it was never covered by that first guard once
-            # dbus-daemon already existed on a rootfs reused across builds.
-            # Whenever libdbus genuinely changes version (the branch this
-            # comment lives in), force-refresh the whole toolset together
-            # so it's never split across two host dbus package versions.
-            for bin_name in ("dbus-daemon", "dbus-send", "dbus-uuidgen"):
-                src_path = f"/usr/bin/{bin_name}"
-                dst_path = os.path.join(target, "usr", "bin", bin_name)
-                if os.path.isfile(dst_path) and _is_cross_built(dst_path):
-                    continue
-                if os.path.exists(src_path):
-                    shutil.copy2(src_path, dst_path)
-                    shutil.copystat(src_path, dst_path)
-            log("dbus-daemon/dbus-send/dbus-uuidgen "
-                "re-synced to host to match the new libdbus-1.so.",
-                color=GREEN)
-
-    # /bin/sh: nothing in this profile ever builds a POSIX sh or symlinks
-    # bash as one. Pulling in dash (Ubuntu's /bin/sh) as a whole separate
-    # from-source package just for this is disproportionate -- bash's own
-    # POSIX/sh compatibility mode (activated automatically when invoked as
-    # "sh") is sufficient for every #!/bin/sh script and chroot/switch_root
-    # call this system actually makes.
+    # /bin/sh: bash in POSIX mode (bash's own sh compatibility when invoked
+    # as "sh") covers every #!/bin/sh script this system runs.
+    ensure(os.path.join(target, "usr", "bin"))
     sh_link = os.path.join(target, "usr", "bin", "sh")
     if not os.path.islink(sh_link) and not os.path.exists(sh_link):
         symlink("bash", sh_link)
 
-    # /etc/nsswitch.conf: never written anywhere in this pipeline, even
-    # though libnss_files.so.2 (copied by the host_multiarch loop above)
-    # and a real /etc/passwd/shadow with the "smech" user both exist.
-    # Root-caused via a real boot, after the dbus fix above got far enough
-    # to reach it: plasmalogin-autologin's account phase (just "account
-    # required pam_nologin.so") failed with "[PAM] acctMgmt: Permission
-    # denied" -- pam_nologin's own logic needs getpwuid() to tell root
-    # from non-root before it can decide anything, and with no
-    # nsswitch.conf glibc's NSS has no configured passwd source, so the
-    # lookup fails and pam_nologin denies defensively. The host
-    # container's own /etc/nsswitch.conf is a plain "files"-only config
-    # (no "systemd" source) -- deliberately taking it as-is rather than
-    # writing something that also references nss-systemd, since this
-    # target's systemd build was never verified to expose that NSS
-    # module correctly and "files" alone is already sufficient for every
-    # local lookup (passwd/group/shadow) this system does.
+    # /etc/nsswitch.conf, written here instead of copied from the build
+    # machine. "files" only: pam_nologin needs getpwuid() to work (no
+    # nsswitch.conf = no passwd source = PAM denies), and nss-systemd was
+    # never verified in this image. hosts adds dns for name resolution.
     nsswitch_dst = os.path.join(target, "etc", "nsswitch.conf")
     if not os.path.exists(nsswitch_dst):
-        shutil.copy2(host_harvest_path("/etc/nsswitch.conf", "nsswitch.conf"), nsswitch_dst)
-        shutil.copystat("/etc/nsswitch.conf", nsswitch_dst)
-        log("/etc/nsswitch.conf copied from host.", color=GREEN)
-
-    # fontconfig + at least one real font: never installed anywhere in this
-    # pipeline -- neither /etc/fonts nor /usr/share/fonts existed at all.
-    # Root-caused via a real boot, once the desktop finally rendered for the
-    # first time this whole session (libLLVM + dbus user units + Qt plugin
-    # paths + libdecor all fixed): every piece of text on screen rendered as
-    # a tofu box (missing-glyph placeholder), and ksplashqml/plasma-setup
-    # both logged "Fontconfig error: Cannot load default config file: No
-    # such file: (null)" -- fontconfig had zero knowledge of any installed
-    # font at all, so nothing could substitute a real glyph for anything.
-    # DejaVu is the traditional baseline Linux default (small, broad Latin
-    # coverage) -- installed here rather than left to a later KDE-specific
-    # phase since this is a generic, distro-wide gap. The fonts themselves
-    # now come from the upstream DejaVu release (_install_dejavu_fonts,
-    # called below, after this function's own manifest so the two don't
-    # both claim the font files); until 2026-11-14 the container's whole
-    # /usr/share/fonts (Ubuntu's fonts-dejavu-core) was copied here.
-    # /etc/fonts is still the container's copy; the cross-built fontconfig
-    # later overwrites fonts.conf and its own conf.d entries.
-    fonts_etc_dst = os.path.join(target, "etc", "fonts")
-    if not os.path.exists(fonts_etc_dst):
-        fonts_etc_src = "/etc/fonts"
-        if os.path.isdir(fonts_etc_src):
-            shutil.copytree(fonts_etc_src, fonts_etc_dst)
-            log("/etc/fonts (fontconfig config) copied from host.", color=GREEN)
+        ensure(os.path.dirname(nsswitch_dst))
+        with open(nsswitch_dst, "w") as f:
+            f.write(textwrap.dedent("""\
+                # /etc/nsswitch.conf -- SmechOS
+                passwd:     files
+                group:      files
+                shadow:     files
+                gshadow:    files
+                hosts:      files dns
+                networks:   files
+                protocols:  files
+                services:   files
+                ethers:     files
+                rpc:        files
+                """))
+        log("/etc/nsswitch.conf written (files, hosts: files dns).", color=GREEN)
 
     _record_component_manifest(target, "glibc-runtime", target, before_snapshot,
                                 pkg_version=_host_glibc_version())
