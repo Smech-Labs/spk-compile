@@ -1,7 +1,9 @@
 # Host-agnostic build (RC4)
 
 Goal: `spk-compile.py` builds SmechOS on any Linux distro. Every file in the
-image is cross-built by a phase. Nothing is copied from the build machine.
+image is cross-built by a phase, comes from the SmechOS cross-toolchain
+sysroot, or comes from an upstream source release. Nothing is copied from
+the build machine into the image.
 
 ## Why
 
@@ -14,16 +16,31 @@ twice: Ubuntu's copy in `/usr/lib/x86_64-linux-gnu`, ours in `/usr/lib`.
 
 | Stage | What | Status |
 |---|---|---|
-| 0 | Map the copied files to Ubuntu packages, then check what is reachable via DT_NEEDED (`tools/harvest-reach.py`) | done: 1,701 files, 247 reachable, 66 packages |
-| 1 | Host detection, `--preflight`, `host_harvest_path()` guard on every copy | done |
-| 2 | Remove the bulk copy; cross-build what no phase builds (`base-libs`); seal pkg-config in every phase; replace the remaining copies (kmod, PAM, nsswitch.conf, headers, GLib schemas, libdbus) | in progress |
-| 3 | Fonts, GRUB, firmware and headers from upstream source; provenance check before the ISO step fails on any file no phase installed | not started |
+| 0 | Map copied files to Ubuntu packages; DT_NEEDED reachability (`tools/harvest-reach.py`) | done: 1,701 files, 247 reachable |
+| 1 | Host detection, `--preflight` (tools, cross-toolchain, root) | done |
+| 2 | Remove the bulk libdir copy and every stand-in (kmod, dbus, PAM, nsswitch.conf, /etc/fonts, /etc/security); cross-build what no phase built (`base-libs`: lz4, brotli, graphite2) | done in code, build test running |
+| 3 | Headers and data from our builds or upstream (X11/SM/ICE, cups, VA-API, parted verified from phases; Boost headers and gsettings-desktop-schemas from upstream); `final-cross-deps` moved before `qt-deps` | done in code, build test running |
+
+Remaining build-machine use is build-time only: the host tools that
+`--preflight` checks, and GLib code generators staged while a package builds
+(moved out again by `container-fallback`).
+
+## Running on any distro
+
+```
+sudo -E SMECHOS_TOOLCHAIN_PREFIX=/path/to/x-tools/x86_64-smechos-linux-gnu \
+  python3 spk-compile.py --preflight
+sudo -E ... python3 spk-compile.py smechos-plasma-live --target /path/to/root
+```
+
+`SMECHOS_BUILD_TMP` and `SMECHOS_STAMP_DIR` move the temp tree and phase
+stamps, so two builds can run side by side.
 
 ## Testing
 
-- Stage 1: `--preflight` passes in `smechos-builder` with the old pkg-config
-  path; on Fedora 46 it lists the missing host tools and the build refuses.
-- Stage 2/3: needs a full build into a fresh target root; each configure or
-  link failure names a library that only worked because of the copy.
+- Container (Ubuntu 24.04 image, no harvest): passed userland-glibc, etc,
+  cmake-bootstrap, cross-deps, base-libs; continuing.
+- Bare Fedora 46 host, no container, as root: preflight OK; bash cross-built
+  and the userland phase is continuing.
 
-Merge only when a fresh build passes on a non-Ubuntu host and the image boots.
+Merge-readiness: a fresh build passes on a non-Ubuntu host and the image boots.
