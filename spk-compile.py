@@ -2867,6 +2867,138 @@ def _cross_deps_env(target):
     e["TMPDIR"] = BUILD_TMP
     return e
 
+# Host-agnostic Stage 2: libraries the image used to get by copying the
+# Ubuntu build container's multiarch libdir (see _bootstrap_glibc_runtime).
+# Stage 0b found these reachable via DT_NEEDED from our own binaries and not
+# built by any phase. Upstream tarballs only.
+LIBMD_VER       = "1.1.0"
+LIBBSD_VER      = "0.12.2"
+LIBGPG_ERR_VER  = "1.51"
+LIBGCRYPT_VER   = "1.11.0"
+LIBPNG_VER      = "1.6.44"
+BZIP2_VER       = "1.0.8"
+LZ4_VER         = "1.10.0"
+BROTLI_VER      = "1.1.0"
+GRAPHITE2_VER   = "1.3.14"
+ICU_VER         = "76.1"
+
+def phase_base_libs(target):
+    """Cross-build the base libraries that used to be copied from the build
+    container: libmd, libbsd, libgpg-error, libgcrypt, libpng, bzip2, lz4,
+    brotli, graphite2, ICU. Runs after cross-deps (needs zlib)."""
+    log_phase("base-libs", "Cross-build former container-harvest libraries (libbsd..ICU)")
+    before_snapshot = _snapshot_tree(target)
+    src    = sources(target)
+    prefix = f"{target}/usr"
+    env    = _cross_deps_env(target)
+    cc     = f"{CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-gcc"
+    ar     = f"{CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-ar"
+    ranlib = f"{CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-ranlib"
+
+    def fetch(url, filename=None):
+        out = os.path.join(src, filename or os.path.basename(url))
+        download(url, out)
+        return out
+
+    def fresh(name):
+        bd = os.path.join(BUILD_TMP, f"baselibs-{name}")
+        shutil.rmtree(bd, ignore_errors=True)
+        return bd
+
+    def autotools(name, url, args=None, subdir=""):
+        log(f"base-libs: {name}", color=YELLOW)
+        bd = fresh(name)
+        extract(fetch(url), bd)
+        wd = os.path.join(bd, subdir)
+        run(["./configure", "--prefix=/usr", "--libdir=/usr/lib",
+             f"--host={CROSS_TRIPLET}", "--disable-static"] + (args or []),
+            cwd=wd, env=env)
+        run(["make", f"-j{nproc()}"], cwd=wd, env=env)
+        run(["make", "install", f"DESTDIR={target}", f"LDFLAGS={env['LDFLAGS']}"],
+            cwd=wd, env=env)
+        for _la in glob.glob(f"{target}/usr/lib/*.la"):
+            os.remove(_la)
+
+    def cmake_pkg(name, url, args=None, filename=None):
+        log(f"base-libs: {name}", color=YELLOW)
+        bd = fresh(name)
+        extract(fetch(url, filename), bd)
+        cmake_install(bd, prefix, extra_args=["-DCMAKE_INSTALL_LIBDIR=lib",
+                                              "-DBUILD_SHARED_LIBS=ON"] + (args or []),
+                      env=env, build_dir=os.path.join(BUILD_TMP, f"baselibs-{name}-build"),
+                      pkg_name=name, cross=True)
+
+    # libmd before libbsd (libbsd links libmd for its MD5/SHA wrappers).
+    autotools("libmd", f"https://libbsd.freedesktop.org/releases/libmd-{LIBMD_VER}.tar.xz")
+    autotools("libbsd", f"https://libbsd.freedesktop.org/releases/libbsd-{LIBBSD_VER}.tar.xz")
+    # libgpg-error before libgcrypt; --with-libgpg-error-prefix points the
+    # gcrypt configure at the target copy, not a host gpgrt-config.
+    autotools("libgpg-error",
+              f"https://gnupg.org/ftp/gcrypt/libgpg-error/libgpg-error-{LIBGPG_ERR_VER}.tar.bz2",
+              ["--disable-doc", "--disable-tests", "--disable-languages"])
+    autotools("libgcrypt",
+              f"https://gnupg.org/ftp/gcrypt/libgcrypt/libgcrypt-{LIBGCRYPT_VER}.tar.bz2",
+              ["--disable-doc", f"--with-libgpg-error-prefix={prefix}"])
+    autotools("libpng", f"https://download.sourceforge.net/libpng/libpng-{LIBPNG_VER}.tar.xz")
+
+    # bzip2: plain Makefiles, no configure. Shared lib from Makefile-libbz2_so.
+    log("base-libs: bzip2", color=YELLOW)
+    bd = fresh("bzip2")
+    extract(fetch(f"https://sourceware.org/pub/bzip2/bzip2-{BZIP2_VER}.tar.gz"), bd)
+    run(["make", "-f", "Makefile-libbz2_so", f"CC={cc}"], cwd=bd, env=env)
+    _libdir = os.path.join(prefix, "lib")
+    ensure(_libdir)
+    ensure(os.path.join(prefix, "include"))
+    shutil.copy2(os.path.join(bd, f"libbz2.so.{BZIP2_VER}"), _libdir)
+    for _link in ("libbz2.so.1.0", "libbz2.so.1", "libbz2.so"):
+        _p = os.path.join(_libdir, _link)
+        if os.path.lexists(_p):
+            os.remove(_p)
+        os.symlink(f"libbz2.so.{BZIP2_VER}", _p)
+    shutil.copy2(os.path.join(bd, "bzlib.h"), os.path.join(prefix, "include"))
+
+    # lz4: plain Makefile.
+    log("base-libs: lz4", color=YELLOW)
+    bd = fresh("lz4")
+    extract(fetch(f"https://github.com/lz4/lz4/releases/download/v{LZ4_VER}/lz4-{LZ4_VER}.tar.gz"), bd)
+    _mk = [f"CC={cc}", f"AR={ar}", f"RANLIB={ranlib}", "PREFIX=/usr", "LIBDIR=/usr/lib",
+           "BUILD_STATIC=no"]
+    run(["make", f"-j{nproc()}", "-C", "lib"] + _mk, cwd=bd, env=env)
+    run(["make", "-C", "lib", "install", f"DESTDIR={target}"] + _mk, cwd=bd, env=env)
+
+    cmake_pkg("brotli", f"https://github.com/google/brotli/archive/refs/tags/v{BROTLI_VER}.tar.gz",
+              ["-DBROTLI_DISABLE_TESTS=ON"], filename=f"brotli-{BROTLI_VER}.tar.gz")
+    cmake_pkg("graphite2",
+              f"https://github.com/silnrsi/graphite/releases/download/{GRAPHITE2_VER}/graphite2-{GRAPHITE2_VER}.tgz",
+              ["-DGRAPHITE2_COMPARE_RENDERER=OFF"])
+
+    # ICU: a cross build needs a native ICU build tree for its data tools
+    # (--with-cross-build). The native tree stays in BUILD_TMP, never in the
+    # image.
+    log("base-libs: icu (native tools)", color=YELLOW)
+    _icu_tar = fetch(
+        f"https://github.com/unicode-org/icu/releases/download/release-{ICU_VER.replace('.', '-')}/"
+        f"icu4c-{ICU_VER.replace('.', '_')}-src.tgz")
+    native = fresh("icu-native")
+    extract(_icu_tar, native)
+    _bcc, _bcxx = _detect_gcc()
+    _nenv = dict(os.environ, CC=_bcc, CXX=_bcxx)
+    run(["./configure", "--disable-tests", "--disable-samples"],
+        cwd=os.path.join(native, "source"), env=_nenv)
+    run(["make", f"-j{nproc()}"], cwd=os.path.join(native, "source"), env=_nenv)
+    log("base-libs: icu (cross)", color=YELLOW)
+    bd = fresh("icu")
+    extract(_icu_tar, bd)
+    run(["./configure", "--prefix=/usr", "--libdir=/usr/lib", f"--host={CROSS_TRIPLET}",
+         f"--with-cross-build={os.path.join(native, 'source')}",
+         "--disable-tests", "--disable-samples", "--disable-static"],
+        cwd=os.path.join(bd, "source"), env=env)
+    run(["make", f"-j{nproc()}"], cwd=os.path.join(bd, "source"), env=env)
+    run(["make", "install", f"DESTDIR={target}"], cwd=os.path.join(bd, "source"), env=env)
+
+    _record_component_manifest(target, "base-libs", target, before_snapshot)
+
+
 def phase_cross_deps(target):
     """Cross-build the full low-level dependency chain phase_mesa (and
     eventually phase_qt_deps) actually need, directly into {target}/usr
@@ -10067,78 +10199,16 @@ def _bootstrap_glibc_runtime(target):
         color=GREEN)
     copied += devlink_copied
 
-    # Everything else (zlib, libdbus, and anything not yet built by this
-    # toolchain) still comes from the build container -- see this
-    # function's own docstring. The skip-if-present check above means this
-    # loop never overwrites the glibc/libgcc_s/libstdc++ files just copied.
-    host_multiarch = host_harvest_path(
-        f"/usr/lib/{MULTIARCH_TRIPLET}", "userland-glibc (runtime libraries)")
-    # Families nothing in the image links against (multiarch-reach.py found
-    # no DT_NEEDED path to them, and the live ISO was boot-tested in QEMU
-    # without them: batch 1 and batch 2, 2026-10-29). Not copied in, so a
-    # from-scratch rebuild doesn't bring ~500 MB of container-only
-    # sanitizer/LLVM/science/HPC libraries back.
-    unneeded_container_libs = re.compile(
-        r"^lib(asan|tsan|lsan|ubsan|hwasan|LLVM|clang|amd|opencv|vtk|gdal|"
-        r"boost|hdf|proj|geos|xerces|gdcm|spatialite|mysqlclient|flite|"
-        r"gfortran|OpenEXR|poppler|"
-        r"mpi|mlx|rdmacm|ucm|ucp|ucs|uct|tbb|tcl8|tk8|vala|sphinxad|fftw|"
-        r"superlu|qhull|gphoto|sz\.|raw1394|sass|yajl|zvbi-chains|tiffxx|"
-        r"vpf|XNVCtrl)")
-    skipped_unneeded = 0
-    for name in os.listdir(host_multiarch):
-        src_path = os.path.join(host_multiarch, name)
-        dst_path = os.path.join(dst_multiarch, name)
-        if os.path.exists(dst_path) or os.path.islink(dst_path):
-            continue
-        if unneeded_container_libs.match(name):
-            skipped_unneeded += 1
-            continue
-        if os.path.islink(src_path):
-            symlink(os.readlink(src_path), dst_path)
-            copied += 1
-        elif os.path.isfile(src_path):
-            shutil.copy2(src_path, dst_path)
-            copied += 1
-
-    # Some of the symlinks just copied point OUTSIDE this directory into
-    # other host lib trees this loop never visits -- e.g. Mesa's
-    # libLLVM.so.18.1 -> ../llvm-18/lib/libLLVM.so.1. Copying only the
-    # symlink without its real target leaves it dangling. Confirmed
-    # directly as the root cause of kwin_wayland silently exiting clean
-    # (no crash, no journal entry, no core dump) on every single boot:
-    # Mesa's DRI/GBM loader could never dlopen libLLVM.so.18.1 since the
-    # 123MB real file it pointed to didn't exist anywhere in the target,
-    # so KWin could never create a GBM device and just gave up quietly.
-    # ldconfig -r (see phase_iso_live_smechos) even actively made this
-    # worse on a rebuild: it prunes symlinks it finds dangling, so a
-    # rebuild without this fix would delete the broken symlink outright
-    # rather than leave a clue behind.
-    for name in os.listdir(dst_multiarch):
-        dst_path = os.path.join(dst_multiarch, name)
-        if not os.path.islink(dst_path):
-            continue
-        real_target = os.path.realpath(dst_path)
-        if os.path.exists(real_target):
-            continue
-        host_real_target = os.path.realpath(os.path.join(host_multiarch, name))
-        if not os.path.isfile(host_real_target):
-            continue
-        rel = os.path.relpath(host_real_target, "/")
-        target_real_path = os.path.join(target, rel)
-        ensure(os.path.dirname(target_real_path))
-        shutil.copy2(host_real_target, target_real_path)
-        shutil.copystat(host_real_target, target_real_path)
-        copied += 1
-        log(f"  resolved dangling symlink target: {name} -> /{rel}",
-            color=YELLOW)
-
-    log(f"glibc runtime bootstrapped ({cross_copied} from the cross-toolchain's "
-        f"own glibc 2.41, {copied - cross_copied} more from the host container "
-        f"for everything that toolchain doesn't build -- {copied} total "
-        f"files/links added to {dst_multiarch}, existing target-built libs "
-        f"preserved); {skipped_unneeded} unneeded container libs skipped.",
-        color=GREEN)
+    # Host-agnostic Stage 2: the build container's multiarch libdir is NO
+    # LONGER copied in. That bulk copy put 1,701 Ubuntu 24.04 files into the
+    # image, 105 of them second copies of SONAMEs our own phases build
+    # (glib, gnutls, libdrm, X11, ...). Every runtime library now comes from
+    # the cross-toolchain sysroot (above) or from a phase that builds it
+    # (cross-deps, base-libs, ...). A library nothing builds yet fails at
+    # configure/link time instead of being silently filled in from Ubuntu.
+    log(f"glibc runtime bootstrapped: {copied} files/links from the "
+        f"cross-toolchain's own glibc 2.41 sysroot into {dst_multiarch}; "
+        f"nothing copied from the build machine.", color=GREEN)
 
     # modprobe/insmod/rmmod/depmod/lsmod are all the same kmod multi-call
     # binary on the container -- copy that one file and recreate the same
@@ -13892,6 +13962,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     # cross-deps' own SPIRV-Tools sub-build needs real cmake.
     ("cmake-bootstrap",    phase_cmake_bootstrap,        f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
     ("cross-deps",         phase_cross_deps,             "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd/kmod/pam/xkbcommon from it too"),
+    ("base-libs",          phase_base_libs,              "Cross-build former container-harvest libraries (libbsd..ICU)"),
     ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("dbus-systemd",    phase_dbus_systemd,              "Rebuild dbus with systemd support"),
     ("glib",           phase_glib,                      f"Cross-build glib {GLIB_VER}"),
@@ -13985,6 +14056,7 @@ SMECHOS_RC4_MINIMAL_PHASES = [
     ("etc",             phase_write_etc,                 "Write /etc skeleton"),
     ("cmake-bootstrap",  phase_cmake_bootstrap,          f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
     ("cross-deps",       phase_cross_deps,               "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd from it"),
+    ("base-libs",        phase_base_libs,                "Cross-build former container-harvest libraries (libbsd..ICU)"),
     ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("systemd-config",  phase_systemd_configure,         "Configure baseline systemd state"),
     ("locale",          phase_locale,                    "Generate en_US.UTF-8 locale"),
