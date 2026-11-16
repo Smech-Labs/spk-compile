@@ -13777,6 +13777,17 @@ def host_preflight(quiet=False):
     if not os.path.isfile(os.path.join(CROSS_TOOLCHAIN_BIN, f"{CROSS_TRIPLET}-gcc")):
         problems.append(f"SmechOS cross-toolchain not found at {CROSS_TOOLCHAIN_BIN} "
                         f"(set SMECHOS_TOOLCHAIN_PREFIX)")
+    # Install steps (and image file ownership) need root: run as root, as the
+    # builder container always did, or with passwordless sudo.
+    if os.geteuid() != 0:
+        try:
+            nopw = subprocess.run(["sudo", "-n", "true"], capture_output=True,
+                                  timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            nopw = False
+        if not nopw:
+            problems.append("not root and sudo needs a password -- run the build as "
+                            "root (e.g. `sudo -E python3 spk-compile.py ...`)")
     return problems
 
 def _detect_gcc_soft():
