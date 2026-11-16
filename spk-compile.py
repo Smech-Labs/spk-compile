@@ -2870,23 +2870,20 @@ def _cross_deps_env(target):
 # Host-agnostic Stage 2: libraries the image used to get by copying the
 # Ubuntu build container's multiarch libdir (see _bootstrap_glibc_runtime).
 # Stage 0b found these reachable via DT_NEEDED from our own binaries and not
-# built by any phase. Upstream tarballs only.
+# built by ANY phase of the profile (libpng, bzip2, gcrypt and ICU looked
+# missing too, but later phases build them: image-, desktop-, rest-cross-deps
+# and icu). Upstream tarballs only.
 LIBMD_VER       = "1.1.0"
 LIBBSD_VER      = "0.12.2"
-LIBGPG_ERR_VER  = "1.51"
-LIBGCRYPT_VER   = "1.11.0"
-LIBPNG_VER      = "1.6.44"
-BZIP2_VER       = "1.0.8"
 LZ4_VER         = "1.10.0"
 BROTLI_VER      = "1.1.0"
 GRAPHITE2_VER   = "1.3.14"
-ICU_VER         = "76.1"
 
 def phase_base_libs(target):
     """Cross-build the base libraries that used to be copied from the build
-    container: libmd, libbsd, libgpg-error, libgcrypt, libpng, bzip2, lz4,
-    brotli, graphite2, ICU. Runs after cross-deps (needs zlib)."""
-    log_phase("base-libs", "Cross-build former container-harvest libraries (libbsd..ICU)")
+    container and that no other phase builds: libmd, libbsd, lz4, brotli,
+    graphite2. Runs after cross-deps (needs zlib)."""
+    log_phase("base-libs", "Cross-build former container-harvest libraries (libbsd, lz4, brotli, graphite2)")
     before_snapshot = _snapshot_tree(target)
     src    = sources(target)
     prefix = f"{target}/usr"
@@ -2931,31 +2928,6 @@ def phase_base_libs(target):
     # libmd before libbsd (libbsd links libmd for its MD5/SHA wrappers).
     autotools("libmd", f"https://libbsd.freedesktop.org/releases/libmd-{LIBMD_VER}.tar.xz")
     autotools("libbsd", f"https://libbsd.freedesktop.org/releases/libbsd-{LIBBSD_VER}.tar.xz")
-    # libgpg-error before libgcrypt; --with-libgpg-error-prefix points the
-    # gcrypt configure at the target copy, not a host gpgrt-config.
-    autotools("libgpg-error",
-              f"https://gnupg.org/ftp/gcrypt/libgpg-error/libgpg-error-{LIBGPG_ERR_VER}.tar.bz2",
-              ["--disable-doc", "--disable-tests", "--disable-languages"])
-    autotools("libgcrypt",
-              f"https://gnupg.org/ftp/gcrypt/libgcrypt/libgcrypt-{LIBGCRYPT_VER}.tar.bz2",
-              ["--disable-doc", f"--with-libgpg-error-prefix={prefix}"])
-    autotools("libpng", f"https://download.sourceforge.net/libpng/libpng-{LIBPNG_VER}.tar.xz")
-
-    # bzip2: plain Makefiles, no configure. Shared lib from Makefile-libbz2_so.
-    log("base-libs: bzip2", color=YELLOW)
-    bd = fresh("bzip2")
-    extract(fetch(f"https://sourceware.org/pub/bzip2/bzip2-{BZIP2_VER}.tar.gz"), bd)
-    run(["make", "-f", "Makefile-libbz2_so", f"CC={cc}"], cwd=bd, env=env)
-    _libdir = os.path.join(prefix, "lib")
-    ensure(_libdir)
-    ensure(os.path.join(prefix, "include"))
-    shutil.copy2(os.path.join(bd, f"libbz2.so.{BZIP2_VER}"), _libdir)
-    for _link in ("libbz2.so.1.0", "libbz2.so.1", "libbz2.so"):
-        _p = os.path.join(_libdir, _link)
-        if os.path.lexists(_p):
-            os.remove(_p)
-        os.symlink(f"libbz2.so.{BZIP2_VER}", _p)
-    shutil.copy2(os.path.join(bd, "bzlib.h"), os.path.join(prefix, "include"))
 
     # lz4: plain Makefile.
     log("base-libs: lz4", color=YELLOW)
@@ -2971,30 +2943,6 @@ def phase_base_libs(target):
     cmake_pkg("graphite2",
               f"https://github.com/silnrsi/graphite/releases/download/{GRAPHITE2_VER}/graphite2-{GRAPHITE2_VER}.tgz",
               ["-DGRAPHITE2_COMPARE_RENDERER=OFF"])
-
-    # ICU: a cross build needs a native ICU build tree for its data tools
-    # (--with-cross-build). The native tree stays in BUILD_TMP, never in the
-    # image.
-    log("base-libs: icu (native tools)", color=YELLOW)
-    _icu_tar = fetch(
-        f"https://github.com/unicode-org/icu/releases/download/release-{ICU_VER.replace('.', '-')}/"
-        f"icu4c-{ICU_VER.replace('.', '_')}-src.tgz")
-    native = fresh("icu-native")
-    extract(_icu_tar, native)
-    _bcc, _bcxx = _detect_gcc()
-    _nenv = dict(os.environ, CC=_bcc, CXX=_bcxx)
-    run(["./configure", "--disable-tests", "--disable-samples"],
-        cwd=os.path.join(native, "source"), env=_nenv)
-    run(["make", f"-j{nproc()}"], cwd=os.path.join(native, "source"), env=_nenv)
-    log("base-libs: icu (cross)", color=YELLOW)
-    bd = fresh("icu")
-    extract(_icu_tar, bd)
-    run(["./configure", "--prefix=/usr", "--libdir=/usr/lib", f"--host={CROSS_TRIPLET}",
-         f"--with-cross-build={os.path.join(native, 'source')}",
-         "--disable-tests", "--disable-samples", "--disable-static"],
-        cwd=os.path.join(bd, "source"), env=env)
-    run(["make", f"-j{nproc()}"], cwd=os.path.join(bd, "source"), env=env)
-    run(["make", "install", f"DESTDIR={target}"], cwd=os.path.join(bd, "source"), env=env)
 
     _record_component_manifest(target, "base-libs", target, before_snapshot)
 
@@ -13962,7 +13910,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     # cross-deps' own SPIRV-Tools sub-build needs real cmake.
     ("cmake-bootstrap",    phase_cmake_bootstrap,        f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
     ("cross-deps",         phase_cross_deps,             "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd/kmod/pam/xkbcommon from it too"),
-    ("base-libs",          phase_base_libs,              "Cross-build former container-harvest libraries (libbsd..ICU)"),
+    ("base-libs",          phase_base_libs,              "Cross-build former container-harvest libraries (libbsd, lz4, brotli, graphite2)"),
     ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("dbus-systemd",    phase_dbus_systemd,              "Rebuild dbus with systemd support"),
     ("glib",           phase_glib,                      f"Cross-build glib {GLIB_VER}"),
@@ -14056,7 +14004,7 @@ SMECHOS_RC4_MINIMAL_PHASES = [
     ("etc",             phase_write_etc,                 "Write /etc skeleton"),
     ("cmake-bootstrap",  phase_cmake_bootstrap,          f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
     ("cross-deps",       phase_cross_deps,               "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd from it"),
-    ("base-libs",        phase_base_libs,                "Cross-build former container-harvest libraries (libbsd..ICU)"),
+    ("base-libs",        phase_base_libs,                "Cross-build former container-harvest libraries (libbsd, lz4, brotli, graphite2)"),
     ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("systemd-config",  phase_systemd_configure,         "Configure baseline systemd state"),
     ("locale",          phase_locale,                    "Generate en_US.UTF-8 locale"),
