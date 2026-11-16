@@ -99,8 +99,11 @@ DEFAULT_TARGET = "/mnt/smechos_build_root"
 # TMPDIR in build_env_glibc() -- BUILD_TMP alone doesn't cover GCC's OWN internal
 # temp files (those follow $TMPDIR, independently of where source is
 # extracted/built).
-BUILD_TMP  = "/mnt/smechos_build_tmp"
-STAMP_DIR  = "/mnt/spk-compile-sources/.stamps"  # persistent across reboots
+# Both overridable so two builds (e.g. a container build and a bare-host
+# build) can run side by side without sharing temp trees or phase stamps.
+BUILD_TMP  = os.environ.get("SMECHOS_BUILD_TMP", "/mnt/smechos_build_tmp")
+STAMP_DIR  = os.environ.get("SMECHOS_STAMP_DIR",
+                            "/mnt/spk-compile-sources/.stamps")  # persistent across reboots
 
 # Debian/Ubuntu's multiarch library path convention, inherited from the
 # build container (not upstream glibc's own default, and not what Fedora
@@ -112,21 +115,19 @@ STAMP_DIR  = "/mnt/spk-compile-sources/.stamps"  # persistent across reboots
 MULTIARCH_TRIPLET = "x86_64-linux-gnu"
 
 # ---------------------------------------------------------------------------
-# Build machine ("host") detection -- RC4 host-agnostic Stage 1.
+# Build machine ("host") detection -- RC4 host-agnostic build.
 #
 # MULTIARCH_TRIPLET above is the TARGET image's layout and stays fixed. The
-# values below describe the machine running this script, which no longer has
-# to be the Ubuntu 24.04 smechos-builder image: target code is all built with
-# the SmechOS cross-toolchain, so the build machine only has to provide the
-# host tools that host_preflight() checks for.
+# values below describe the machine running this script, which can be any
+# Linux distro: every file in the image is cross-built by a phase or taken
+# from the SmechOS cross-toolchain sysroot / an upstream source release.
+# Nothing is copied from the build machine into the image. The build machine
+# only provides host tools (host_preflight() checks them); a few phases stage
+# host GLib code generators into the target while they build, and
+# container-fallback moves those out again.
 #
-# What still ties a full build to Ubuntu 24.04 is the HARVEST: a number of
-# phases copy files from the build machine into the target (the bulk of it in
-# _bootstrap_glibc_runtime(), which copies the host's multiarch libdir).
-# Those files only match what the image expects on Ubuntu 24.04, so harvest
-# is allowed only there (HOST_CAN_HARVEST) and fails loudly elsewhere instead
-# of silently mixing another distro's libraries into the image. Replacing
-# each harvest with a cross-built package is Stage 2.
+# HOST_UBUNTU_2404 only keeps the historical pkg-config path string on the
+# old smechos-builder image so its builds stay byte-for-byte comparable.
 # ---------------------------------------------------------------------------
 BUILD_IMAGE_MARKER = "/etc/smechos-build-image"
 
@@ -144,7 +145,7 @@ def _read_os_release():
 
 HOST_OS = _read_os_release()
 HOST_IN_BUILD_IMAGE = os.path.exists(BUILD_IMAGE_MARKER)
-HOST_CAN_HARVEST = HOST_IN_BUILD_IMAGE or (
+HOST_UBUNTU_2404 = HOST_IN_BUILD_IMAGE or (
     HOST_OS.get("ID") == "ubuntu" and HOST_OS.get("VERSION_ID") == "24.04")
 
 def _detect_host_libdir():
@@ -162,7 +163,7 @@ def _detect_host_pkg_config_path():
     (Ubuntu 24.04) host this is the exact string the script always used, so
     container builds are unchanged; elsewhere it is whatever the host's own
     pkg-config reports."""
-    if HOST_CAN_HARVEST:
+    if HOST_UBUNTU_2404:
         return (f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig:"
                 "/usr/share/pkgconfig:/usr/lib/pkgconfig")
     pc = shutil.which("pkg-config") or shutil.which("pkgconf")
@@ -179,21 +180,16 @@ def _detect_host_pkg_config_path():
 
 HOST_PKG_CONFIG_PATH = _detect_host_pkg_config_path()
 
-def host_harvest_path(path, what):
-    """Return `path` on the build machine for a phase that copies its content
-    into the target image. Stops with a clear message (instead of a bare
-    FileNotFoundError deep inside a phase) when this host cannot provide the
-    Ubuntu 24.04 files the image expects. Every caller is a Stage 2 item."""
-    if not HOST_CAN_HARVEST:
-        err(f"{what}: this phase still copies {path} from the build machine "
-            f"into the image, and only an Ubuntu 24.04 build machine "
-            f"(e.g. the smechos-builder image) provides the expected files. "
-            f"This host is {HOST_OS.get('PRETTY_NAME', 'unknown')}. Run this "
-            f"phase in smechos-builder until it is converted to a cross-built "
-            f"package (host-agnostic Stage 2).")
-    if not os.path.lexists(path):
-        err(f"{what}: expected {path} on the build machine, but it is missing.")
-    return path
+def host_native_pc(name):
+    """Path of the BUILD MACHINE's <name>.pc (any distro), for native: true
+    meson lookups that a target-only PKG_CONFIG_LIBDIR hides. Build-time
+    only; never shipped. None when the host has no such package."""
+    for d in HOST_PKG_CONFIG_PATH.split(":"):
+        p = os.path.join(d, f"{name}.pc")
+        if d and os.path.isfile(p):
+            return p
+    return None
+
 
 # RC4/FNDE cross-toolchain (crosstool-ng 1.27.0, built 2026-09-30/10-01):
 # binutils 2.43.1 + GCC 14.2.0 + glibc 2.41, all compiled from checksum-
@@ -2520,46 +2516,17 @@ def phase_qt_deps(target):
         err(f"QT6_FROM={os.environ['QT6_FROM']}: no Qt6 installed in the target to resume "
             f"on; run qt-deps without QT6_FROM")
 
-    # libSM.so/libICE.so are already in {target}/usr/lib (copied in by an
-    # earlier phase) but their headers never were -- same "header carries no
-    # ABI" gap as kidletime's libXss/kcalendarcore's libical fixes elsewhere
-    # in this pipeline. Without them, CMake's FindX11 module still resolves
-    # X11_SM_FOUND/X11_ICE_FOUND=TRUE (it finds the container's own
-    # /usr/include/X11/SM/SMlib.h via a plain filesystem find_path(), not
-    # through the cross compiler's restricted sysroot), silently enabling
-    # QT_FEATURE_xcb_sm -- then qxcbsessionmanager.cpp's real #include
-    # <X11/SM/SMlib.h> fails since that header was never actually reachable
-    # via {prefix}/include. Copying the real header dirs in (not disabling
-    # the feature) keeps real XCB session-management support working.
-    _sm_ice_hdr_stamp = "qtdeps-sm-ice-headers"
-    if not _phase_done("smechos-plasma-live", _sm_ice_hdr_stamp):
-        for _subdir in ("SM", "ICE"):
-            _src_dir = f"/usr/include/X11/{_subdir}"
-            _dst_dir = f"{prefix}/include/X11/{_subdir}"
-            if os.path.isdir(_src_dir) and not os.path.isdir(_dst_dir):
-                shutil.copytree(_src_dir, _dst_dir)
-        _mark_done("smechos-plasma-live", _sm_ice_hdr_stamp)
-        log("Copied X11/SM + X11/ICE headers into target rootfs", color=GREEN)
-
-    # Same gap, same fix, for CUPS: libcups.so/libcupsimage.so are already in
-    # {target}/usr/lib (copied in for print-manager, much later in the KDE
-    # package list), but the headers never were. CMake's FindCUPS still
-    # resolves CUPS_FOUND=TRUE off the container's own /usr/include/cups
-    # (the same filesystem-level find_path() escape as SM/ICE above), so
-    # qtbase's PrintSupport module tries to build CUPS support and fails on
-    # the missing header rather than silently skipping it. A prior decision
-    # here (_patch_xdg_desktop_portal_kde's comment) deliberately dropped
-    # CUPS/print support rather than pay for *another* full Qt6 rebuild --
-    # but this phase is already being rebuilt for the SSL fix above, so
-    # fixing this now is free, not a second rebuild.
-    _cups_hdr_stamp = "qtdeps-cups-headers"
-    if not _phase_done("smechos-plasma-live", _cups_hdr_stamp):
-        _cups_src = "/usr/include/cups"
-        _cups_dst = f"{prefix}/include/cups"
-        if os.path.isdir(_cups_src) and not os.path.isdir(_cups_dst):
-            shutil.copytree(_cups_src, _cups_dst)
-        _mark_done("smechos-plasma-live", _cups_hdr_stamp)
-        log("Copied cups headers into target rootfs", color=GREEN)
+    # X11/SM + X11/ICE and cups headers: these used to be copied from the
+    # build container because CMake's FindX11/FindCUPS would otherwise find
+    # the HOST's headers via find_path() and enable xcb_sm / CUPS support
+    # with no reachable header. They now come from our own builds: libICE/
+    # libSM from the xsm phase, libcups from final-cross-deps (which runs
+    # before qt-deps). Verify instead of copying.
+    _missing_hdr = [h for h in ("X11/SM/SMlib.h", "X11/ICE/ICElib.h", "cups/cups.h")
+                    if not os.path.isfile(f"{prefix}/include/{h}")]
+    if _missing_hdr:
+        err(f"qt-deps: headers missing from the target: {', '.join(_missing_hdr)} "
+            f"(expected from the xsm and final-cross-deps phases)")
 
     modules = [
         # FEATURE_xcb must be forced ON: it silently auto-disables unless every
@@ -2873,17 +2840,22 @@ def _cross_deps_env(target):
 # built by ANY phase of the profile (libpng, bzip2, gcrypt and ICU looked
 # missing too, but later phases build them: image-, desktop-, rest-cross-deps
 # and icu). Upstream tarballs only.
-LIBMD_VER       = "1.1.0"
-LIBBSD_VER      = "0.12.2"
+BOOST_VER       = "1.86.0"
+BOOST_URL       = (f"https://archives.boost.io/release/{BOOST_VER}/source/"
+                   f"boost_{BOOST_VER.replace('.', '_')}.tar.bz2")
+GSETTINGS_SCHEMAS_VER = "47.1"
+GSETTINGS_SCHEMAS_URL = (f"https://download.gnome.org/sources/gsettings-desktop-schemas/"
+                         f"{GSETTINGS_SCHEMAS_VER.split('.')[0]}/"
+                         f"gsettings-desktop-schemas-{GSETTINGS_SCHEMAS_VER}.tar.xz")
 LZ4_VER         = "1.10.0"
 BROTLI_VER      = "1.1.0"
 GRAPHITE2_VER   = "1.3.14"
 
 def phase_base_libs(target):
     """Cross-build the base libraries that used to be copied from the build
-    container and that no other phase builds: libmd, libbsd, lz4, brotli,
-    graphite2. Runs after cross-deps (needs zlib)."""
-    log_phase("base-libs", "Cross-build former container-harvest libraries (libbsd, lz4, brotli, graphite2)")
+    container and that no other phase builds: lz4, brotli, graphite2. Runs
+    after cross-deps (needs zlib)."""
+    log_phase("base-libs", "Cross-build former container-harvest libraries (lz4, brotli, graphite2)")
     before_snapshot = _snapshot_tree(target)
     src    = sources(target)
     prefix = f"{target}/usr"
@@ -2925,9 +2897,10 @@ def phase_base_libs(target):
                       env=env, build_dir=os.path.join(BUILD_TMP, f"baselibs-{name}-build"),
                       pkg_name=name, cross=True)
 
-    # libmd before libbsd (libbsd links libmd for its MD5/SHA wrappers).
-    autotools("libmd", f"https://libbsd.freedesktop.org/releases/libmd-{LIBMD_VER}.tar.xz")
-    autotools("libbsd", f"https://libbsd.freedesktop.org/releases/libbsd-{LIBBSD_VER}.tar.xz")
+    # libmd/libbsd are NOT built: their only consumer was Ubuntu's own
+    # libXdmcp copy (Debian builds it against libbsd for arc4random); our
+    # libXdmcp uses glibc 2.41's arc4random. libbsd also fails to build
+    # against elfutils' <nlist.h> in the target include dir.
 
     # lz4: plain Makefile.
     log("base-libs: lz4", color=YELLOW)
@@ -3052,8 +3025,11 @@ def phase_cross_deps(target):
     build_autotools("freetype", FREETYPE_URL,
                      ["--without-harfbuzz", "--without-png", "--without-bzip2"])
     build_autotools("expat", EXPAT_URL, ["--without-docbook"])
+    # sysconfdir=/etc: /etc/fonts used to be copied from the build container;
+    # now fontconfig's own install provides fonts.conf and conf.d there.
     build_autotools("fontconfig", FONTCONFIG_URL,
-                     ["--disable-docs", "--enable-libxml2=no"])
+                     ["--disable-docs", "--enable-libxml2=no",
+                      "--sysconfdir=/etc", "--localstatedir=/var"])
     build_autotools("libffi", LIBFFI_URL)
     # libffi's own Makefile.am computes an internal MULTIOSDIR/
     # toolexeclibdir from the cross-compiler's own multilib spec for its
@@ -3205,6 +3181,13 @@ def phase_cross_deps(target):
         cwd=_kmod_bd, env=env, sudo=(os.geteuid() != 0))
     for _la in glob.glob(f"{target}/usr/lib/*.la"):
         os.remove(_la)
+    # modprobe/insmod/rmmod/depmod/lsmod are the kmod multi-call binary
+    # (these used to come from the build container's kmod copy).
+    ensure(os.path.join(target, "usr", "sbin"))
+    for _applet in ("modprobe", "insmod", "rmmod", "depmod", "lsmod", "modinfo"):
+        _lp = os.path.join(target, "usr", "sbin", _applet)
+        if not os.path.lexists(_lp):
+            symlink("../bin/kmod", _lp)
     build_autotools("attr", ATTR_URL)
     build_autotools("acl", ACL_URL)
     build_autotools("seccomp", SECCOMP_URL)
@@ -4137,9 +4120,11 @@ def phase_mesa(target):
     # {target}/usr/include -- already first in the search order, and
     # containing nothing LLVM-related to collide with -- gets the same
     # header-only fix with no risk of shadowing anything else.
+    # The va/ headers come from desktop-cross-deps' libva (runs before mesa);
+    # they used to be copied from the build container.
     _target_va_include = os.path.join(target, "usr", "include", "va")
-    if not os.path.isdir(_target_va_include):
-        shutil.copytree(host_harvest_path("/usr/include/va", "VA-API headers"), _target_va_include)
+    if not os.path.isfile(os.path.join(_target_va_include, "va.h")):
+        err("mesa: target has no va/va.h -- desktop-cross-deps (libva) must run first")
     # Bug #30: once clc_helpers.cpp's headers all resolved (bugs #28/#29),
     # linking intel_clc failed outright on -lz/-lzstd/-lSPIRV-Tools* --
     # real files, confirmed sitting in plain {target}/usr/lib (NOT the old
@@ -6948,8 +6933,8 @@ def phase_flatpak_fwupd_cross_deps(target):
             # the lookup can see it; this very install overwrites it with the
             # cross-built appstream.pc moments later.
             _as_pc = os.path.join(target, "usr", "lib", "pkgconfig", "appstream.pc")
-            _native_pc = f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/appstream.pc"
-            if not os.path.isfile(_as_pc) and os.path.isfile(_native_pc):
+            _native_pc = host_native_pc("appstream")
+            if not os.path.isfile(_as_pc) and _native_pc:
                 ensure(os.path.dirname(_as_pc))
                 shutil.copy2(_native_pc, _as_pc)
             meson_install(inner if os.path.isdir(inner) else sdir, prefix,
@@ -7059,14 +7044,24 @@ def phase_kde(target):
     # under the container's own /usr/include. Header-only (no ABI/.so
     # surface at all for the parts kactivitymanagerd uses), so a straight
     # copytree is the complete fix, not just a stopgap.
+    # Boost is header-only for what kactivitymanagerd uses: take boost/ from
+    # the upstream release tarball (it used to be copied from the build
+    # container's libboost-dev).
     _boost_hdr_stamp = "kde-boost-header"
     if not _phase_done(_profile, _boost_hdr_stamp):
         _target_boost_include = os.path.join(target, "usr", "include", "boost")
         if not os.path.isdir(_target_boost_include):
-            shutil.copytree(host_harvest_path("/usr/include/boost", "Boost headers"),
-                            _target_boost_include)
+            _btar = os.path.join(sources(target), f"boost_{BOOST_VER.replace('.', '_')}.tar.bz2")
+            download(BOOST_URL, _btar)
+            _bsd = os.path.join(BUILD_TMP, "boost-headers")
+            shutil.rmtree(_bsd, ignore_errors=True)
+            ensure(_bsd)
+            run(["tar", "--strip-components", "1", "-xjf", _btar, "-C", _bsd,
+                 f"boost_{BOOST_VER.replace('.', '_')}/boost"])
+            shutil.copytree(os.path.join(_bsd, "boost"), _target_boost_include)
+            shutil.rmtree(_bsd, ignore_errors=True)
         _mark_done(_profile, _boost_hdr_stamp)
-        log("Copied boost/ headers into target rootfs", color=GREEN)
+        log(f"Boost {BOOST_VER} headers installed from upstream", color=GREEN)
 
     # Removed container copy (kde-pcap-sensors-header) -- now cross-built: libpcap + lm-sensors: rest-cross-deps.
 
@@ -7759,14 +7754,26 @@ def phase_kde(target):
     # gsettings-desktop-schemas (already installed in the Dockerfile) was
     # never copied there -- same gap pattern, just a pure data/XML package
     # with no .so/.pc of its own to also copy.
+    # gsettings-desktop-schemas built from upstream (pure data; it used to
+    # be copied from the build container).
     _gschemas_stamp = "kde-gtk-config-gsettings-schemas"
     if not _phase_done(_profile, _gschemas_stamp):
-        _dst_schemas = os.path.join(target, "usr", "share", "glib-2.0", "schemas")
-        if not os.path.isdir(_dst_schemas):
-            shutil.copytree(host_harvest_path("/usr/share/glib-2.0/schemas", "GLib schemas"),
-                            _dst_schemas)
+        _gx = os.path.join(target, "usr", "share", "glib-2.0", "schemas",
+                           "org.gnome.desktop.interface.gschema.xml")
+        if not os.path.isfile(_gx):
+            _gtar = os.path.join(sources(target), os.path.basename(GSETTINGS_SCHEMAS_URL))
+            download(GSETTINGS_SCHEMAS_URL, _gtar)
+            _gsd = os.path.join(BUILD_TMP, "gsettings-desktop-schemas-src")
+            shutil.rmtree(_gsd, ignore_errors=True)
+            extract(_gtar, _gsd)
+            meson_install(_gsd, prefix, extra_args=["-Dintrospection=false"],
+                          env=_cross_deps_env(target),
+                          build_dir=os.path.join(BUILD_TMP, "gsettings-desktop-schemas-build"),
+                          cross_file=_meson_cross_file(),
+                          pkg_name="gsettings-desktop-schemas",
+                          pkg_version=GSETTINGS_SCHEMAS_VER)
         _mark_done(_profile, _gschemas_stamp)
-        log("Copied GSettings desktop schemas into target rootfs", color=GREEN)
+        log("gsettings-desktop-schemas installed from upstream", color=GREEN)
 
     # Removed container copy (kde-flatpak-kcm-flatpak-ostree-headers) -- now cross-built: flatpak-fwupd-cross-deps.
 
@@ -8313,15 +8320,11 @@ def phase_plasma_configure(target):
     # xrdb's absence is correct regardless and removes one real, confirmed
     # failure from the boot log even though it doesn't fully explain the
     # timeout on its own.)
+    # xrdb is cross-built by final-cross-deps (it used to be copied from the
+    # build container here).
     xrdb_dst = os.path.join(target, "usr", "bin", "xrdb")
     if not os.path.exists(xrdb_dst):
-        xrdb_src = "/usr/bin/xrdb"
-        if os.path.exists(xrdb_src):
-            ensure(os.path.dirname(xrdb_dst))
-            shutil.copy2(xrdb_src, xrdb_dst)
-            shutil.copystat(xrdb_src, xrdb_dst)
-            log("xrdb copied from host (kcminit forks it unconditionally "
-                "for its X resource-merge step).", color=GREEN)
+        err("plasma-configure: usr/bin/xrdb missing -- final-cross-deps builds it")
 
     # plasma-setup's own sysusers.d line has no "video"/"render" group
     # membership -- same root cause already fixed for the "smech" user
@@ -8975,10 +8978,14 @@ def phase_plasma_discover(target):
     if not _phase_done(_profile, _native_appstream_pc_stamp):
         _dst_pc = os.path.join(target, "usr", "lib", "pkgconfig", "appstream.pc")
         if not os.path.isfile(_dst_pc):
-            shutil.copy2(host_harvest_path(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/appstream.pc",
-                                           "appstream.pc"), _dst_pc)
+            # Build-time only: the cross AppStream install below overwrites it.
+            _native_pc = host_native_pc("appstream")
+            if not _native_pc:
+                err("discover: no native appstream.pc on the build machine "
+                    "(install the host's appstream development package)")
+            shutil.copy2(_native_pc, _dst_pc)
         _mark_done(_profile, _native_appstream_pc_stamp)
-        log("Copied native appstream.pc into target rootfs", color=GREEN)
+        log("Staged the build machine's appstream.pc for the native lookup", color=GREEN)
     # -Dgir=false: AppStream's meson.build unconditionally does
     # dependency('gobject-introspection-1.0', ...) when gir is enabled
     # (the default). Building a working cross g-ir-scanner (which has to
@@ -9762,15 +9769,18 @@ def phase_bundle_spkg_packages(target):
 # ── Plasma Live phases ────────────────────────────────────────────────────────
 
 def _host_glibc_version():
-    """Real glibc version string of the build container, e.g. "2.39" --
-    parsed from `ldd --version`'s first line (glibc's own ldd always prints
-    "ldd (...) X.Y" there), not guessed or hardcoded."""
+    """glibc version the IMAGE ships: the cross-toolchain sysroot's, read
+    from its libc.so.6 file name / gnu/libc-version.h -- not the build
+    machine's (that used to be `ldd --version` on the container)."""
+    hdr = f"{CROSS_TOOLCHAIN_PREFIX}/{CROSS_TRIPLET}/sysroot/usr/include/gnu/libc-version.h"
+    feat = f"{CROSS_TOOLCHAIN_PREFIX}/{CROSS_TRIPLET}/sysroot/usr/include/features.h"
     try:
-        out = subprocess.run(["ldd", "--version"], capture_output=True,
-                              text=True, check=True).stdout.splitlines()[0]
-        return out.strip().split()[-1]
-    except Exception:
-        return "0.0.0"
+        txt = open(feat).read()
+        major = re.search(r"#define\s+__GLIBC__\s+(\d+)", txt).group(1)
+        minor = re.search(r"#define\s+__GLIBC_MINOR__\s+(\d+)", txt).group(1)
+        return f"{major}.{minor}"
+    except (OSError, AttributeError):
+        return "0.0.0" if not os.path.exists(hdr) else "unknown"
 
 # ── Upstream data packages (replace Ubuntu's xkb-data / fonts-dejavu-core) ──
 
@@ -10158,45 +10168,18 @@ def _bootstrap_glibc_runtime(target):
         f"cross-toolchain's own glibc 2.41 sysroot into {dst_multiarch}; "
         f"nothing copied from the build machine.", color=GREEN)
 
-    # modprobe/insmod/rmmod/depmod/lsmod are all the same kmod multi-call
-    # binary on the container -- copy that one file and recreate the same
-    # symlinks, rather than build kmod from source. Same "host runtime,
-    # documented" category as glibc itself above: this is a low-level
-    # system tool, not something SmechOS differentiates on, and its
-    # complete absence (not just missing symlinks -- the binary itself was
-    # never installed anywhere in the target) is what left every
-    # modprobe-invoking chroot call and every modprobe@*.service unit
-    # failing with "No such file or directory" even after the FHS symlinks
-    # were fixed.
-    kmod_dst = os.path.join(target, "usr", "bin", "kmod")
-    if not os.path.exists(kmod_dst):
-        # On a genuinely fresh target (never built before -- previously
-        # latent, since this rootfs was always reused/pre-populated from
-        # an earlier run until this session's first truly clean build),
-        # usr/bin/usr/sbin don't exist yet at all: the FHS symlinks above
-        # only point bin/sbin AT usr/bin/usr/sbin, they don't create the
-        # real directories those symlinks resolve to.
-        ensure(os.path.dirname(kmod_dst))
-        ensure(os.path.join(target, "usr", "sbin"))
-        shutil.copy2(host_harvest_path("/usr/bin/kmod", "kmod"), kmod_dst)
-        shutil.copystat("/usr/bin/kmod", kmod_dst)
-        for applet in ("modprobe", "insmod", "rmmod", "depmod", "lsmod"):
-            link_path = os.path.join(target, "usr", "sbin", applet)
-            if not os.path.islink(link_path) and not os.path.exists(link_path):
-                symlink("../bin/kmod", link_path)
-        log("kmod (modprobe/insmod/rmmod/depmod/lsmod) copied from host.",
-            color=GREEN)
+    # Host-agnostic Stage 2: this function used to drop "bootstrap stand-ins"
+    # from the build container here -- kmod, dbus-daemon/-send/-uuidgen,
+    # dbus-run-session, libdbus, the dbus units and policy files,
+    # nsswitch.conf and /etc/fonts. Every one of those is now produced by a
+    # phase instead: kmod (+ its modprobe/insmod/... links) and dbus by
+    # cross-deps, dbus again with systemd units/user session by
+    # dbus-systemd, /etc/fonts by cross-deps' fontconfig (sysconfdir=/etc).
+    # Nothing between this phase and those needs the stand-ins: nothing is
+    # booted or chrooted into before dbus-systemd.
 
-    # ldconfig: Ubuntu ships /usr/sbin/ldconfig as a dpkg-trigger wrapper
-    # script around the real binary at /sbin/ldconfig.real -- the wrapper's
-    # entire purpose is deferring to dpkg's trigger queue, which doesn't
-    # exist in this target at all, so take the real binary directly under
-    # the plain name instead of reproducing dpkg-specific wrapper logic.
-    # Taken from the RC4 toolchain's own sysroot: crosstool-NG built that
-    # glibc 2.41 (static-pie, matches the image's libc and ld.so.cache
-    # format). It used to be the build container's Ubuntu glibc 2.39 copy,
-    # which no later phase ever replaced -- an existing non-cross copy is
-    # now replaced too.
+    # ldconfig from the RC4 toolchain's own glibc 2.41 sysroot (static-pie,
+    # matches the image's libc and ld.so.cache format).
     ldconfig_dst = os.path.join(target, "usr", "sbin", "ldconfig")
     ldconfig_src = f"{CROSS_TOOLCHAIN_PREFIX}/{CROSS_TRIPLET}/sysroot/sbin/ldconfig"
     if not os.path.isfile(ldconfig_src):
@@ -10208,313 +10191,35 @@ def _bootstrap_glibc_runtime(target):
         log("ldconfig installed from the cross toolchain's glibc 2.41 sysroot.",
             color=GREEN)
 
-    # dbus-daemon: never built from source or apt-get-installed anywhere in
-    # this pipeline -- the system message bus config/policy files (system.d,
-    # system-services, etc.) and the "messagebus" service account both
-    # existed, but the actual daemon binary that reads them was never
-    # copied into the target at all. Root-caused via a real boot: systemd
-    # reported "Unit dbus-daemon.service could not be found" / "dbus-broker
-    # .service could not be found", and nothing in the rootfs owned
-    # /usr/bin/dbus-daemon. Without a running system bus, essentially
-    # nothing past early boot works (systemd-logind, udev's dbus hooks,
-    # and the entire Plasma session all depend on it) -- same "host
-    # runtime, documented" category as kmod/ldconfig above. dbus-send and
-    # dbus-uuidgen are pulled in too (both genuinely used: dbus-uuidgen by
-    # dbus-daemon's own machine-id-less-boot fallback, dbus-send by a
-    # handful of session-startup scripts), plus the setuid launch helper
-    # at-console policies rely on. All four are dynamically linked purely
-    # against libs already covered by the host_multiarch copy above.
-    dbus_daemon_dst = os.path.join(target, "usr", "bin", "dbus-daemon")
-    if not os.path.exists(dbus_daemon_dst):
-        ensure(os.path.dirname(dbus_daemon_dst))
-        for bin_name in ("dbus-daemon", "dbus-send", "dbus-uuidgen"):
-            src_path = f"/usr/bin/{bin_name}"
-            dst_path = os.path.join(target, "usr", "bin", bin_name)
-            shutil.copy2(src_path, dst_path)
-            shutil.copystat(src_path, dst_path)
-        # No launch helper: the dbus-systemd phase cross-builds it at
-        # /usr/libexec/dbus-daemon-launch-helper, the <servicehelper> path
-        # the shipped system.conf names. (The container's copy used to go to
-        # the Debian path /usr/lib/dbus-1.0/, which nothing referenced.)
-        log("dbus-daemon (+ dbus-send, dbus-uuidgen) copied from host as "
-            "bootstrap stand-ins; the dbus-systemd phase replaces them with "
-            "cross builds.", color=GREEN)
-
-        # The binary alone doesn't get the bus running -- systemd needs the
-        # unit files too. Confirmed via a real boot: "Unit dbus-daemon
-        # .service could not be found" / "dbus-broker.service could not be
-        # found" persisted even after the binary copy above, because no
-        # unit referencing it existed anywhere in the target. Debian/Ubuntu
-        # activate the system bus via dbus.socket (ListenStream=/run/dbus/
-        # system_bus_socket), which pulls in dbus.service on first
-        # connection -- copy both real host units and recreate the same
-        # static enablement symlink the container itself has
-        # (sockets.target.wants/dbus.socket -> ../dbus.socket).
-        sysd_dir = os.path.join(target, "usr", "lib", "systemd", "system")
-        ensure(sysd_dir)
-        for unit in ("dbus.service", "dbus.socket"):
-            src_path = f"/usr/lib/systemd/system/{unit}"
-            dst_path = os.path.join(sysd_dir, unit)
-            if os.path.exists(src_path) and not os.path.exists(dst_path):
-                shutil.copy2(src_path, dst_path)
-                shutil.copystat(src_path, dst_path)
-        sockets_wants = os.path.join(sysd_dir, "sockets.target.wants")
-        ensure(sockets_wants)
-        dbus_socket_link = os.path.join(sockets_wants, "dbus.socket")
-        if not os.path.islink(dbus_socket_link) and not os.path.exists(dbus_socket_link):
-            symlink("../dbus.socket", dbus_socket_link)
-        log("dbus.service/dbus.socket units copied and socket-activation "
-            "enabled.", color=GREEN)
-
-    # The SYSTEM bus units above are a separate package (dbus-daemon) from
-    # dbus-user-session, which ships the USER-manager equivalents at
-    # usr/lib/systemd/**user**/dbus.{service,socket} -- neither was ever
-    # copied. Root-caused via a real boot with a custom diagnostic: every
-    # plasma-workspace systemd --user target (plasma-login-wayland.target,
-    # plasma-workspace-wayland.target, plasma-core.target, and so on down
-    # to plasma-plasmashell.service itself) stayed "inactive (dead)"
-    # forever despite kwin_wayland/ksplashqml/kcminit_startup all launching
-    # fine as plain child processes -- without a user dbus.socket, systemd
-    # --user has no session bus to activate the Type=dbus-gated units
-    # (plasmashell's own unit is BusName=org.kde.plasmashell) against, so
-    # the whole target chain silently never starts and the desktop never
-    # renders, with no crash, no journal entry, and no error anywhere to
-    # find -- the same silent-failure shape as the missing libLLVM payload
-    # earlier in this same build, just one layer up the stack.
-    user_sysd_dir = os.path.join(target, "usr", "lib", "systemd", "user")
-    user_dbus_dst = os.path.join(user_sysd_dir, "dbus.socket")
-    if not os.path.exists(user_dbus_dst):
-        ensure(user_sysd_dir)
-        for unit in ("dbus.service", "dbus.socket"):
-            src_path = f"/usr/lib/systemd/user/{unit}"
-            dst_path = os.path.join(user_sysd_dir, unit)
-            if os.path.exists(src_path) and not os.path.exists(dst_path):
-                shutil.copy2(src_path, dst_path)
-                shutil.copystat(src_path, dst_path)
-        user_sockets_wants = os.path.join(user_sysd_dir, "sockets.target.wants")
-        ensure(user_sockets_wants)
-        user_dbus_socket_link = os.path.join(user_sockets_wants, "dbus.socket")
-        if not os.path.islink(user_dbus_socket_link) and not os.path.exists(user_dbus_socket_link):
-            symlink("../dbus.socket", user_dbus_socket_link)
-        log("user dbus.service/dbus.socket units copied and socket-activation "
-            "enabled -- required for any systemd --user Type=dbus unit "
-            "(plasmashell included) to ever be reachable.", color=GREEN)
-
-    # dbus-daemon's own top-level bus policy files: never copied even
-    # though the binary, units, and the interface/service XML fragments
-    # OTHER packages drop into usr/share/dbus-1/{interfaces,services,
-    # system-services,system.d} were all already present -- system.conf
-    # and session.conf themselves only ship in the dbus package itself, and
-    # nothing in this pipeline ever installs that package. Root-caused via
-    # a real boot, after the PAM fixes above got far enough to reach it:
-    # "Failed to open /usr/share/dbus-1/system.conf: No such file or
-    # directory", crash-looping dbus.service into start-limit-hit and
-    # leaving plasmalogin's "Not connected to D-Bus server" /
-    # pam_systemd's CreateSession failure right behind it. Deliberately
-    # guarded independently of the dbus_daemon_dst check above (not nested
-    # inside it): that check is already satisfied on any rootfs that
-    # previously got this far, which would otherwise silently skip this
-    # fix forever on an existing build.
-    dbus_share_dir = os.path.join(target, "usr", "share", "dbus-1")
-    ensure(dbus_share_dir)
-    for conf_name in ("system.conf", "session.conf"):
-        src_path = f"/usr/share/dbus-1/{conf_name}"
-        dst_path = os.path.join(dbus_share_dir, conf_name)
-        if os.path.exists(src_path) and not os.path.exists(dst_path):
-            shutil.copy2(src_path, dst_path)
-            shutil.copystat(src_path, dst_path)
-    # Both config files reference <includedir ignore_missing="yes"> for
-    # /etc/dbus-1/{system.d,session.d} -- optional per their own config,
-    # but creating the real empty dirs avoids relying on that at all.
-    for override_dir in ("system.d", "session.d"):
-        ensure(os.path.join(target, "etc", "dbus-1", override_dir))
-    log("dbus-1 system.conf/session.conf policy files copied from host.",
-        color=GREEN)
-
-    # dbus-run-session: the original dbus-daemon copy above only pulled in
-    # dbus-daemon/dbus-send/dbus-uuidgen -- missed this one, even though
-    # it's what actually starts a per-user SESSION bus (as opposed to the
-    # system bus dbus-daemon itself provides). Root-caused via a real
-    # boot, once every fix above got autologin's PAM session to genuinely
-    # open: the session launch still failed ("Auth: plasmalogin-helper
-    # exited with 127") because /usr/share/plasmalogin/scripts/wayland-
-    # session hands off to /usr/lib/x86_64-linux-gnu/libexec/plasma-dbus-
-    # run-session-if-needed, whose whole job -- when $DBUS_SESSION_BUS_
-    # ADDRESS is unset, which it always is this early in a fresh autologin
-    # session -- is `exec dbus-run-session "$@"`. Independently guarded
-    # (not nested in the dbus_daemon_dst check above) for the same reason
-    # as the system.conf/session.conf fix: that check is already satisfied
-    # on any rootfs that got this far.
-    dbus_run_session_dst = os.path.join(target, "usr", "bin", "dbus-run-session")
-    if not os.path.exists(dbus_run_session_dst):
-        src_path = "/usr/bin/dbus-run-session"
-        if os.path.exists(src_path):
-            ensure(os.path.dirname(dbus_run_session_dst))
-            shutil.copy2(src_path, dbus_run_session_dst)
-            shutil.copystat(src_path, dbus_run_session_dst)
-            log("dbus-run-session copied from host.", color=GREEN)
-
-    # libdbus-1.so.3: force-synced to the host container's current build,
-    # not just copied-if-missing like the rest of host_multiarch above.
-    # Root-caused via a chroot simulation of the exact autologin launch
-    # chain (su itself is broken on this rootfs -- see the "Critical
-    # error" note on the CALAMARES DIRECT LAUNCH TEST diag section -- so
-    # setpriv was used instead to reproduce plasmalogin-helper's own raw
-    # uid-switch): "dbus-run-session: /lib/x86_64-linux-gnu/libdbus-1.so.3:
-    # version 'LIBDBUS_PRIVATE_1.16.2' not found (required by
-    # dbus-run-session)" -- this is what "Auth: plasmalogin-helper exited
-    # with 1" actually was. The target's libdbus-1.so.3 was version 3.32.4,
-    # copied in by the plain host_multiarch loop back when the *container's
-    # own* dbus package was that old; since then the container's dbus
-    # package (and therefore dbus-daemon/dbus-send/dbus-uuidgen/
-    # dbus-run-session copied above) moved on to 3.38.3, but
-    # host_multiarch's "skip if the destination already exists" rule left
-    # the stale 3.32.4 .so in place forever, out of sync with its own
-    # sibling binaries. dbus-daemon itself never showed this because it
-    # only calls libdbus's public API, not the private symbol version
-    # dbus-run-session's small wrapper happens to need. Fixed by comparing
-    # versioned filenames and replacing the whole set (old file removed,
-    # not left alongside) whenever the host's version differs -- the
-    # SONAME symlink (libdbus-1.so.3) stays ABI-stable for every other
-    # consumer already linked against it.
-    # BUG (found via a real boot of the RC4 Plasma 6.8 ISO, 2026-10-20):
-    # this block used to trigger on "no file in target named EXACTLY like
-    # host's current versioned filename", which is also true for a
-    # perfectly good, newer from-source libdbus-1.so.3 that phase_cross_deps
-    # already installed (DBUS_VER=1.16.2) -- its real filename never
-    # matches host's distro package's versioned name, so the stale-removal
-    # loop just below deleted the CORRECT from-source library and replaced
-    # it with the host container's OLDER one (1.14.10 at the time this was
-    # hit), while dbus-daemon/dbus-send/dbus-uuidgen/dbus-run-session
-    # stayed the real 1.16.2 build from a later phase_cross_deps re-run --
-    # leaving every dbus binary requiring LIBDBUS_PRIVATE_1.16.2 linked
-    # against a library that only provides up to 1.14.10. dbus.service
-    # crash-looped into start-limit-hit on every boot as a result, which
-    # cascades into no session bus, no logind, and no Plasma session ever
-    # starting (confirmed directly: "could not be found" on a login prompt
-    # with no desktop). The one-line fix: only treat this as "target has
-    # no libdbus yet" by checking for the actual SONAME symlink every
-    # consumer links against (libdbus-1.so.3), not a host-specific
-    # versioned filename target was never going to have in the first
-    # place once dbus started being built from source.
-    host_libdbus_dir = host_harvest_path(f"/usr/lib/{MULTIARCH_TRIPLET}", "libdbus runtime")
-    target_libdbus_dir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-    target_libdbus_soname = os.path.join(target_libdbus_dir, "libdbus-1.so.3")
-    host_libdbus_versioned = None
-    for name in sorted(os.listdir(host_libdbus_dir)):
-        if (name.startswith("libdbus-1.so.")
-                and name[len("libdbus-1.so."):].split(".")[0].isdigit()
-                and name != "libdbus-1.so.3"):
-            host_libdbus_versioned = name
-            break
-    if host_libdbus_versioned:
-        host_libdbus_path = os.path.join(host_libdbus_dir, host_libdbus_versioned)
-        target_libdbus_path = os.path.join(target_libdbus_dir, host_libdbus_versioned)
-        cross_libdbus = os.path.join(target, "usr", "lib", "libdbus-1.so.3")
-        if (not os.path.exists(target_libdbus_soname)
-                and not (os.path.exists(cross_libdbus) and _is_cross_built(cross_libdbus))):
-            # (Skipped once the dbus-systemd phase's cross-built libdbus is
-            # in usr/lib: a rerun after the container copy was pruned must
-            # not bring it -- or the binaries below -- back.)
-            for stale_name in list(os.listdir(target_libdbus_dir)):
-                if stale_name.startswith("libdbus-1.so.") and stale_name != host_libdbus_versioned:
-                    stale_path = os.path.join(target_libdbus_dir, stale_name)
-                    if os.path.isfile(stale_path) and not os.path.islink(stale_path):
-                        os.remove(stale_path)
-            shutil.copy2(host_libdbus_path, target_libdbus_path)
-            shutil.copystat(host_libdbus_path, target_libdbus_path)
-            for link_name in ("libdbus-1.so", "libdbus-1.so.3"):
-                link_path = os.path.join(target_libdbus_dir, link_name)
-                if os.path.islink(link_path) or os.path.exists(link_path):
-                    os.remove(link_path)
-                symlink(host_libdbus_versioned, link_path)
-            log(f"libdbus-1.so synced to host version ({host_libdbus_versioned}).",
-                color=GREEN)
-
-            # dbus-daemon/dbus-send/dbus-uuidgen/the launch helper are the
-            # SAME kind of stale artifact libdbus-1.so.3 just was -- copied
-            # once by the dbus_daemon_dst-guarded block above, back when
-            # the container's dbus package was the same old build libdbus
-            # just got replaced from. Verified via a real chroot test right
-            # after the libdbus-only fix: dbus-run-session got further, but
-            # the dbus-daemon it spawns for the session bus then failed
-            # the exact same way ("version 'LIBDBUS_PRIVATE_1.14.10' not
-            # found (required by dbus-daemon)") -- confirming dbus-daemon
-            # itself was still the old build, just linked against a
-            # DIFFERENT private symbol than dbus-run-session needed,
-            # because it was never covered by that first guard once
-            # dbus-daemon already existed on a rootfs reused across builds.
-            # Whenever libdbus genuinely changes version (the branch this
-            # comment lives in), force-refresh the whole toolset together
-            # so it's never split across two host dbus package versions.
-            for bin_name in ("dbus-daemon", "dbus-send", "dbus-uuidgen"):
-                src_path = f"/usr/bin/{bin_name}"
-                dst_path = os.path.join(target, "usr", "bin", bin_name)
-                if os.path.isfile(dst_path) and _is_cross_built(dst_path):
-                    continue
-                if os.path.exists(src_path):
-                    shutil.copy2(src_path, dst_path)
-                    shutil.copystat(src_path, dst_path)
-            log("dbus-daemon/dbus-send/dbus-uuidgen "
-                "re-synced to host to match the new libdbus-1.so.",
-                color=GREEN)
-
-    # /bin/sh: nothing in this profile ever builds a POSIX sh or symlinks
-    # bash as one. Pulling in dash (Ubuntu's /bin/sh) as a whole separate
-    # from-source package just for this is disproportionate -- bash's own
-    # POSIX/sh compatibility mode (activated automatically when invoked as
-    # "sh") is sufficient for every #!/bin/sh script and chroot/switch_root
-    # call this system actually makes.
+    # /bin/sh: bash in POSIX mode (bash's own sh compatibility when invoked
+    # as "sh") covers every #!/bin/sh script this system runs.
+    ensure(os.path.join(target, "usr", "bin"))
     sh_link = os.path.join(target, "usr", "bin", "sh")
     if not os.path.islink(sh_link) and not os.path.exists(sh_link):
         symlink("bash", sh_link)
 
-    # /etc/nsswitch.conf: never written anywhere in this pipeline, even
-    # though libnss_files.so.2 (copied by the host_multiarch loop above)
-    # and a real /etc/passwd/shadow with the "smech" user both exist.
-    # Root-caused via a real boot, after the dbus fix above got far enough
-    # to reach it: plasmalogin-autologin's account phase (just "account
-    # required pam_nologin.so") failed with "[PAM] acctMgmt: Permission
-    # denied" -- pam_nologin's own logic needs getpwuid() to tell root
-    # from non-root before it can decide anything, and with no
-    # nsswitch.conf glibc's NSS has no configured passwd source, so the
-    # lookup fails and pam_nologin denies defensively. The host
-    # container's own /etc/nsswitch.conf is a plain "files"-only config
-    # (no "systemd" source) -- deliberately taking it as-is rather than
-    # writing something that also references nss-systemd, since this
-    # target's systemd build was never verified to expose that NSS
-    # module correctly and "files" alone is already sufficient for every
-    # local lookup (passwd/group/shadow) this system does.
+    # /etc/nsswitch.conf, written here instead of copied from the build
+    # machine. "files" only: pam_nologin needs getpwuid() to work (no
+    # nsswitch.conf = no passwd source = PAM denies), and nss-systemd was
+    # never verified in this image. hosts adds dns for name resolution.
     nsswitch_dst = os.path.join(target, "etc", "nsswitch.conf")
     if not os.path.exists(nsswitch_dst):
-        shutil.copy2(host_harvest_path("/etc/nsswitch.conf", "nsswitch.conf"), nsswitch_dst)
-        shutil.copystat("/etc/nsswitch.conf", nsswitch_dst)
-        log("/etc/nsswitch.conf copied from host.", color=GREEN)
-
-    # fontconfig + at least one real font: never installed anywhere in this
-    # pipeline -- neither /etc/fonts nor /usr/share/fonts existed at all.
-    # Root-caused via a real boot, once the desktop finally rendered for the
-    # first time this whole session (libLLVM + dbus user units + Qt plugin
-    # paths + libdecor all fixed): every piece of text on screen rendered as
-    # a tofu box (missing-glyph placeholder), and ksplashqml/plasma-setup
-    # both logged "Fontconfig error: Cannot load default config file: No
-    # such file: (null)" -- fontconfig had zero knowledge of any installed
-    # font at all, so nothing could substitute a real glyph for anything.
-    # DejaVu is the traditional baseline Linux default (small, broad Latin
-    # coverage) -- installed here rather than left to a later KDE-specific
-    # phase since this is a generic, distro-wide gap. The fonts themselves
-    # now come from the upstream DejaVu release (_install_dejavu_fonts,
-    # called below, after this function's own manifest so the two don't
-    # both claim the font files); until 2026-11-14 the container's whole
-    # /usr/share/fonts (Ubuntu's fonts-dejavu-core) was copied here.
-    # /etc/fonts is still the container's copy; the cross-built fontconfig
-    # later overwrites fonts.conf and its own conf.d entries.
-    fonts_etc_dst = os.path.join(target, "etc", "fonts")
-    if not os.path.exists(fonts_etc_dst):
-        fonts_etc_src = "/etc/fonts"
-        if os.path.isdir(fonts_etc_src):
-            shutil.copytree(fonts_etc_src, fonts_etc_dst)
-            log("/etc/fonts (fontconfig config) copied from host.", color=GREEN)
+        ensure(os.path.dirname(nsswitch_dst))
+        with open(nsswitch_dst, "w") as f:
+            f.write(textwrap.dedent("""\
+                # /etc/nsswitch.conf -- SmechOS
+                passwd:     files
+                group:      files
+                shadow:     files
+                gshadow:    files
+                hosts:      files dns
+                networks:   files
+                protocols:  files
+                services:   files
+                ethers:     files
+                rpc:        files
+                """))
+        log("/etc/nsswitch.conf written (files, hosts: files dns).", color=GREEN)
 
     _record_component_manifest(target, "glibc-runtime", target, before_snapshot,
                                 pkg_version=_host_glibc_version())
@@ -11703,99 +11408,27 @@ def phase_systemd(target):
     log("pam_systemd.so linked into /usr/lib/security (where this PAM actually looks).",
         color=GREEN)
 
-    # Base libpam-modules: never built from source or apt-get-installed
-    # anywhere in this pipeline -- same gap as pam_systemd above, just for
-    # the standard modules (pam_unix, pam_nologin, etc.) every PAM service
-    # file on this system references. Root-caused via a real boot:
-    # plasmalogin-greeter's PAM auth failed with "authenticate: Module is
-    # unknown" for pam_nologin.so specifically, and a full audit of every
-    # PAM config PLM ships (/usr/lib/pam.d/{plasmalogin,plasmalogin-
-    # autologin,plasmalogin-greeter,systemd-user,systemd-run0}) showed none
-    # of their non-optional (no "-" prefix) modules existed anywhere in the
-    # target -- only pam_cap.so/pam_lastlog2.so (from other packages) and
-    # now pam_systemd.so lived in /usr/lib/security at all. These come from
-    # the host container's own libpam-modules/libpam-modules-bin packages
-    # (confirmed present via `dpkg -L` on the container), same "host
-    # runtime, documented" category as kmod/ldconfig/dbus-daemon: copied
-    # whole rather than built, since this project doesn't differentiate on
-    # base PAM module implementations. pam_selinux_permit.so is deliberately
-    # excluded -- confirmed via a real `dpkg -L libpam-modules` on the
-    # container that Debian doesn't ship it at all (it's a separate
-    # Fedora/authselect-only module name; Debian's nearest equivalent,
-    # pam_sepermit.so, isn't referenced by any of PLM's shipped configs).
-    # pam_selinux.so is deliberately NOT in this list, unlike when this
-    # comment was first written. It genuinely IS part of Debian's
-    # libpam-modules and was required (non-optional) in plasmalogin-
-    # autologin's session stack -- the reasoning at the time was that with
-    # SELinux disabled at the kernel level, its is_selinux_enabled() check
-    # makes it a safe no-op, it just needs to dlopen successfully. That
-    # reasoning assumed this host-copy's whole premise: container glibc ==
-    # target glibc, which RC4's cross-toolchain pivot ended. This copy's
-    # source, /usr/lib/{MULTIARCH_TRIPLET}/security on the container, is
-    # linked against the CONTAINER's own glibc -- a real dlopen() ABI
-    # mismatch risk against this from-scratch target glibc now, the same
-    # category of failure already hit with Mesa's intel_clc this session
-    # (GLIBC_PRIVATE symbol versioning). Since linux-pam itself is now
-    # cross-built from source (bug #22), every *other* module in this list
-    # (pam_unix, pam_nologin, pam_env, pam_permit, pam_deny, pam_keyinit,
-    # pam_loginuid, pam_namespace, pam_umask) already exists at dst_path by
-    # the time this runs, so the `not os.path.lexists(dst_path)` guard
-    # below already skips them -- pam_selinux.so was the one real gap,
-    # since Linux-PAM upstream doesn't ship it at all (it's SELinux
-    # userspace's own module). Correct fix isn't copying a wrong-ABI file;
-    # it's not needing the module at all. See the _pam_make_optional call
-    # in phase_plasma_configure for the other half of this fix -- not yet
-    # verified via a real boot, same open-verification-gap category as the
-    # rest of plasmalogin-autologin's PAM stack per SABI.md section 5.
-    host_pam_multiarch_dir = host_harvest_path(
-        f"/usr/lib/{MULTIARCH_TRIPLET}/security", "base PAM modules")
+    # Base PAM modules and /etc/security: both come from Linux-PAM, which
+    # cross-deps cross-builds (modules into /usr/lib/security, config into
+    # /etc/security). They used to be copied from the build container; now
+    # this only verifies they are there. pam_selinux.so is not needed (see
+    # _pam_make_optional in phase_plasma_configure).
     base_pam_mods = ("pam_unix.so", "pam_nologin.so", "pam_env.so",
                       "pam_permit.so", "pam_deny.so", "pam_keyinit.so",
                       "pam_loginuid.so", "pam_namespace.so", "pam_umask.so")
-    base_pam_copied = 0
-    for pam_mod in base_pam_mods:
-        src_path = os.path.join(host_pam_multiarch_dir, pam_mod)
-        dst_path = os.path.join(pam_legacy_dir, pam_mod)
-        if os.path.exists(src_path) and not os.path.lexists(dst_path):
-            shutil.copy2(src_path, dst_path)
-            shutil.copystat(src_path, dst_path)
-            base_pam_copied += 1
-    log(f"{base_pam_copied} base libpam-modules module(s) copied from host into "
-        "/usr/lib/security.", color=GREEN)
-
-    # /etc/security/*: same missing-base-config gap as nsswitch.conf (see
-    # _bootstrap_glibc_runtime), just for the whole directory instead of
-    # one file. Originally only pam_env.conf was copied here (confirmed
-    # via "pam_env(plasmalogin-greeter:setcred): Unable to open env file"),
-    # but a later boot -- once the account-phase fix above let autologin's
-    # session actually try to open -- showed the real blocker was
-    # "pam_namespace(plasmalogin-autologin:session): Error opening config
-    # file /etc/security/namespace.conf" from "session required
-    # pam_namespace.so" (a hard requirement, unlike optional/"-"-prefixed
-    # lines), which aborted pam_open_session() entirely ("Cannot make/
-    # remove an entry for the specified session" / "Session started
-    # false"). Copying the whole directory wholesale rather than
-    # cherry-picking namespace.conf too avoids a third round of "missing
-    # /etc/security/X" discoveries for limits.conf/access.conf/time.conf/
-    # etc, none of which this pipeline has any reason to differ from the
-    # host's own defaults for.
-    host_security_dir = "/etc/security"
+    missing = [m for m in base_pam_mods
+               if not os.path.lexists(os.path.join(pam_legacy_dir, m))]
+    if missing:
+        err(f"systemd: base PAM modules missing from {pam_legacy_dir}: "
+            f"{', '.join(missing)} -- Linux-PAM (cross-deps) should install them")
     target_security_dir = os.path.join(target, "etc", "security")
-    ensure(target_security_dir)
-    security_copied = 0
-    for root, dirs, files in os.walk(host_security_dir):
-        rel = os.path.relpath(root, host_security_dir)
-        dst_root = target_security_dir if rel == "." else os.path.join(target_security_dir, rel)
-        ensure(dst_root)
-        for name in files:
-            src_path = os.path.join(root, name)
-            dst_path = os.path.join(dst_root, name)
-            if os.path.exists(dst_path) or os.path.islink(dst_path):
-                continue
-            shutil.copy2(src_path, dst_path)
-            shutil.copystat(src_path, dst_path)
-            security_copied += 1
-    log(f"{security_copied} /etc/security file(s) copied from host.", color=GREEN)
+    missing_conf = [c for c in ("namespace.conf", "pam_env.conf", "limits.conf")
+                    if not os.path.exists(os.path.join(target_security_dir, c))]
+    if missing_conf:
+        err(f"systemd: /etc/security is missing {', '.join(missing_conf)} -- "
+            f"Linux-PAM (cross-deps) should install them")
+    log("base PAM modules and /etc/security present (from cross-built Linux-PAM).",
+        color=GREEN)
 
     # Vendored host runtime libs systemd links against (liblz4/libkmod/
     # libacl/libseccomp/libarchive) -- their own small package, since they're
@@ -12097,15 +11730,11 @@ def phase_calamares(target):
     # phase; only the header dir + .pc never did (same restrictive-
     # PKG_CONFIG_LIBDIR-style gap as every other libcurl/libyaml/sqlite3 fix
     # this profile has needed).
-    _parted_hdr = os.path.join(target, "usr", "include", "parted")
-    if not os.path.isdir(_parted_hdr):
-        shutil.copytree(host_harvest_path("/usr/include/parted", "parted headers"), _parted_hdr)
-    for _pc_name in ("libparted.pc", "libparted-fs-resize.pc"):
-        _dst_pc = os.path.join(prefix, "lib", "pkgconfig", _pc_name)
-        if not os.path.isfile(_dst_pc):
-            shutil.copy2(host_harvest_path(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/{_pc_name}",
-                                           _pc_name), _dst_pc)
-    log("Copied libparted header + .pc into target rootfs", color=GREEN)
+    # libparted (headers + .pc) comes from final-cross-deps; it used to be
+    # copied from the build container.
+    for _need in ("include/parted/parted.h", "lib/pkgconfig/libparted.pc"):
+        if not os.path.isfile(os.path.join(prefix, _need)):
+            err(f"calamares: {_need} missing -- final-cross-deps (parted) builds it")
 
     # yaml-cpp 0.8.0
     yaml_ver = "0.8.0"
@@ -13910,7 +13539,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     # cross-deps' own SPIRV-Tools sub-build needs real cmake.
     ("cmake-bootstrap",    phase_cmake_bootstrap,        f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
     ("cross-deps",         phase_cross_deps,             "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd/kmod/pam/xkbcommon from it too"),
-    ("base-libs",          phase_base_libs,              "Cross-build former container-harvest libraries (libbsd, lz4, brotli, graphite2)"),
+    ("base-libs",          phase_base_libs,              "Cross-build former container-harvest libraries (lz4, brotli, graphite2)"),
     ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("dbus-systemd",    phase_dbus_systemd,              "Rebuild dbus with systemd support"),
     ("glib",           phase_glib,                      f"Cross-build glib {GLIB_VER}"),
@@ -13951,13 +13580,16 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("media-cross-deps",   phase_media_cross_deps,       "Cross-build libvpx, ffmpeg 6.1, FreeRDP 3 (server)"),
     ("icu",                phase_icu,                    f"Cross-build ICU {ICU_VER}"),
     ("mesa",            phase_mesa,                      "Compile Mesa stack"),
+    # final-cross-deps moved ahead of qt-deps: Qt's PrintSupport needs the
+    # libcups headers it installs (they used to be copied from the build
+    # container instead).
+    ("final-cross-deps",   phase_final_cross_deps,       "Cross-build libXt, libXmu, xrdb, libcups (libcups only), libparted"),
     ("qt-deps",         phase_qt_deps,                   "Compile Qt6 modules"),
     # libeis skipped: gitlab releases require auth; not in kwin's REQUIRED list (EIS feature optional)
     ("kwin-cross-deps",    phase_kwin_cross_deps,        "Cross-build lcms2, libxcvt, libXtst, libxkbfile, libgudev, libwacom"),
     ("extra-cross-deps",   phase_extra_cross_deps,       "Cross-build libxslt, XScrnSaver, qrencode, lmdb, libarchive, ModemManager, pipewire, opencv"),
     ("rest-cross-deps",    phase_rest_cross_deps,        "Cross-build gcrypt, canberra, pulse, pcap, sensors, tesseract, plymouth, dmtx, yaml, stemmer, sqlite, curl"),
     ("flatpak-fwupd-cross-deps", phase_flatpak_fwupd_cross_deps, "Cross-build ostree, flatpak, fwupd (+ xz, fuse3, json-glib, gpgme, libxmlb, AppStream, libusb, libjcat)"),
-    ("final-cross-deps",   phase_final_cross_deps,       "Cross-build libXt, libXmu, xrdb, libcups (libcups only), libparted"),
     ("kde",                phase_kde,                    "Compile KDE Frameworks + Plasma"),
     ("plasma-configure",phase_plasma_configure,          "Configure display manager (PLM, fallback SDDM)"),
     ("plymouth-splash",phase_plymouth_splash,            "Install the SmechOS Plymouth boot splash"),
@@ -14004,7 +13636,7 @@ SMECHOS_RC4_MINIMAL_PHASES = [
     ("etc",             phase_write_etc,                 "Write /etc skeleton"),
     ("cmake-bootstrap",  phase_cmake_bootstrap,          f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
     ("cross-deps",       phase_cross_deps,               "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd from it"),
-    ("base-libs",        phase_base_libs,                "Cross-build former container-harvest libraries (libbsd, lz4, brotli, graphite2)"),
+    ("base-libs",        phase_base_libs,                "Cross-build former container-harvest libraries (lz4, brotli, graphite2)"),
     ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("systemd-config",  phase_systemd_configure,         "Configure baseline systemd state"),
     ("locale",          phase_locale,                    "Generate en_US.UTF-8 locale"),
@@ -14038,7 +13670,7 @@ def cmd_list(profile):
 # alternatives, minimum version or None, what needs it). Derived from the
 # smechos-builder Dockerfile's package list, restricted to tools that RUN on
 # the build machine. Target libraries are not listed: those are cross-built
-# (or, until Stage 2, harvested -- see HOST_CAN_HARVEST).
+# (every target library is cross-built).
 HOST_TOOLS = (
     (("make",), None, "autotools/kernel builds"),
     (("cmake",), "3.29", "KDE Frameworks (cmake_minimum_required 3.29)"),
@@ -14138,7 +13770,6 @@ def host_preflight(quiet=False):
               f"{' (smechos-builder image)' if HOST_IN_BUILD_IMAGE else ''}")
         print(f"  host libdir:      {HOST_LIBDIR}")
         print(f"  host pkg-config:  {HOST_PKG_CONFIG_PATH}")
-        print(f"  can harvest:      {'yes' if HOST_CAN_HARVEST else 'no (Stage 2 phases will stop)'}")
         print(f"  cross-toolchain:  {CROSS_TOOLCHAIN_BIN}"
               f"{'' if os.path.isfile(os.path.join(CROSS_TOOLCHAIN_BIN, CROSS_TRIPLET + '-gcc')) else '  (NOT FOUND)'}")
         for name, status, why in rows:
@@ -14146,6 +13777,17 @@ def host_preflight(quiet=False):
     if not os.path.isfile(os.path.join(CROSS_TOOLCHAIN_BIN, f"{CROSS_TRIPLET}-gcc")):
         problems.append(f"SmechOS cross-toolchain not found at {CROSS_TOOLCHAIN_BIN} "
                         f"(set SMECHOS_TOOLCHAIN_PREFIX)")
+    # Install steps (and image file ownership) need root: run as root, as the
+    # builder container always did, or with passwordless sudo.
+    if os.geteuid() != 0:
+        try:
+            nopw = subprocess.run(["sudo", "-n", "true"], capture_output=True,
+                                  timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            nopw = False
+        if not nopw:
+            problems.append("not root and sudo needs a password -- run the build as "
+                            "root (e.g. `sudo -E python3 spk-compile.py ...`)")
     return problems
 
 def _detect_gcc_soft():
@@ -14191,20 +13833,6 @@ def cmd_build(profile, target, only_phase=None):
             err(f"Unknown phase '{only_phase}' for '{profile}'. "
                 f"Valid: {[n for n,_,_ in phases]}")
         phases = matches
-
-    # Until Stage 2 replaces every harvest with a cross-built package, a full
-    # build on a non-Ubuntu-24.04 host would stop (or, where a copy is
-    # guarded by isfile(), silently leave files out) at the first harvesting
-    # phase. Refuse up front; SMECHOS_ALLOW_HOST_PARTIAL=1 lets cross-only
-    # phases be tested on any host anyway.
-    if not HOST_CAN_HARVEST and os.environ.get("SMECHOS_ALLOW_HOST_PARTIAL") != "1":
-        pending = [n for n, _, _ in phases if only_phase or not _phase_done(profile, n)]
-        if pending:
-            err(f"This host ({HOST_OS.get('PRETTY_NAME', 'unknown')}) cannot provide "
-                f"the Ubuntu 24.04 files some phases still copy into the image "
-                f"(host-agnostic Stage 2 is not finished). Run in smechos-builder, "
-                f"or set SMECHOS_ALLOW_HOST_PARTIAL=1 to run cross-only phases here. "
-                f"Pending phases: {', '.join(pending)}")
 
     start = time.time()
     print(f"\n{MAGENTA}{BOLD}{'='*64}{R}")
