@@ -545,6 +545,11 @@ def _resolve_kde_versions():
     6.6 / Frameworks 6.24). For RC4 "Founder Name Day Edition" that pin was
     dropped deliberately -- this now always resolves whatever Plasma/
     Frameworks release is genuinely newest upstream, no minor-line filter.
+
+    RC4 feature freeze: Plasma is held to one minor series (default 6.8),
+    so the newest bugfix release of that series flows in (6.8.3, 6.8.4, ...)
+    but a new minor (6.9) does not. Override with SMECHOS_PLASMA_SERIES
+    (e.g. "6.9" after the freeze, or "" to take the newest of anything).
     """
     import re
     log("Resolving latest stable KDE Plasma + Frameworks from download.kde.org...")
@@ -561,6 +566,13 @@ def _resolve_kde_versions():
                                   _fetch("https://download.kde.org/stable/plasma/"))
     if not all_plasma_vers:
         err("Could not detect latest Plasma version from download.kde.org/stable/plasma/")
+    plasma_series = os.environ.get("SMECHOS_PLASMA_SERIES", "6.8").strip()
+    if plasma_series:
+        all_plasma_vers = [v for v in all_plasma_vers
+                           if v.startswith(plasma_series + ".")]
+        if not all_plasma_vers:
+            err(f"No Plasma {plasma_series}.x release found on download.kde.org "
+                f"(SMECHOS_PLASMA_SERIES={plasma_series!r})")
     plasma_ver = sorted(all_plasma_vers, key=lambda v: [int(x) for x in v.split(".")])[-1]
 
     # KF6 doesn't point-release the way Plasma does -- one tarball set per
