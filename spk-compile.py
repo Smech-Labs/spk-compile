@@ -111,6 +111,90 @@ STAMP_DIR  = "/mnt/spk-compile-sources/.stamps"  # persistent across reboots
 # instead of a many-site hunt.
 MULTIARCH_TRIPLET = "x86_64-linux-gnu"
 
+# ---------------------------------------------------------------------------
+# Build machine ("host") detection -- RC4 host-agnostic Stage 1.
+#
+# MULTIARCH_TRIPLET above is the TARGET image's layout and stays fixed. The
+# values below describe the machine running this script, which no longer has
+# to be the Ubuntu 24.04 smechos-builder image: target code is all built with
+# the SmechOS cross-toolchain, so the build machine only has to provide the
+# host tools that host_preflight() checks for.
+#
+# What still ties a full build to Ubuntu 24.04 is the HARVEST: a number of
+# phases copy files from the build machine into the target (the bulk of it in
+# _bootstrap_glibc_runtime(), which copies the host's multiarch libdir).
+# Those files only match what the image expects on Ubuntu 24.04, so harvest
+# is allowed only there (HOST_CAN_HARVEST) and fails loudly elsewhere instead
+# of silently mixing another distro's libraries into the image. Replacing
+# each harvest with a cross-built package is Stage 2.
+# ---------------------------------------------------------------------------
+BUILD_IMAGE_MARKER = "/etc/smechos-build-image"
+
+def _read_os_release():
+    info = {}
+    try:
+        with open("/etc/os-release") as f:
+            for line in f:
+                key, sep, value = line.strip().partition("=")
+                if sep:
+                    info[key] = value.strip('"')
+    except OSError:
+        pass
+    return info
+
+HOST_OS = _read_os_release()
+HOST_IN_BUILD_IMAGE = os.path.exists(BUILD_IMAGE_MARKER)
+HOST_CAN_HARVEST = HOST_IN_BUILD_IMAGE or (
+    HOST_OS.get("ID") == "ubuntu" and HOST_OS.get("VERSION_ID") == "24.04")
+
+def _detect_host_libdir():
+    """The build machine's own 64-bit libdir: Debian multiarch, Fedora/SUSE
+    lib64, or Arch-style plain lib."""
+    for d in (f"/usr/lib/{MULTIARCH_TRIPLET}", "/usr/lib64", "/usr/lib"):
+        if os.path.isdir(d) and not os.path.islink(d):
+            return d
+    return "/usr/lib"
+
+HOST_LIBDIR = _detect_host_libdir()
+
+def _detect_host_pkg_config_path():
+    """pkg-config search path of the build machine. Inside a harvest-capable
+    (Ubuntu 24.04) host this is the exact string the script always used, so
+    container builds are unchanged; elsewhere it is whatever the host's own
+    pkg-config reports."""
+    if HOST_CAN_HARVEST:
+        return (f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig:"
+                "/usr/share/pkgconfig:/usr/lib/pkgconfig")
+    pc = shutil.which("pkg-config") or shutil.which("pkgconf")
+    if pc:
+        try:
+            out = subprocess.run([pc, "--variable", "pc_path", "pkg-config"],
+                                 capture_output=True, text=True, timeout=10)
+            if out.returncode == 0 and out.stdout.strip():
+                return out.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return ":".join(d for d in (f"{HOST_LIBDIR}/pkgconfig", "/usr/share/pkgconfig",
+                                "/usr/lib/pkgconfig") if os.path.isdir(d))
+
+HOST_PKG_CONFIG_PATH = _detect_host_pkg_config_path()
+
+def host_harvest_path(path, what):
+    """Return `path` on the build machine for a phase that copies its content
+    into the target image. Stops with a clear message (instead of a bare
+    FileNotFoundError deep inside a phase) when this host cannot provide the
+    Ubuntu 24.04 files the image expects. Every caller is a Stage 2 item."""
+    if not HOST_CAN_HARVEST:
+        err(f"{what}: this phase still copies {path} from the build machine "
+            f"into the image, and only an Ubuntu 24.04 build machine "
+            f"(e.g. the smechos-builder image) provides the expected files. "
+            f"This host is {HOST_OS.get('PRETTY_NAME', 'unknown')}. Run this "
+            f"phase in smechos-builder until it is converted to a cross-built "
+            f"package (host-agnostic Stage 2).")
+    if not os.path.lexists(path):
+        err(f"{what}: expected {path} on the build machine, but it is missing.")
+    return path
+
 # RC4/FNDE cross-toolchain (crosstool-ng 1.27.0, built 2026-09-30/10-01):
 # binutils 2.43.1 + GCC 14.2.0 + glibc 2.41, all compiled from checksum-
 # verified upstream source (see SABI.md section 1). Verified end-to-end via
@@ -778,7 +862,7 @@ def build_env_glibc(target):
     e["PATH"] = f"{prefix}/bin:{e.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
     e["PKG_CONFIG_PATH"] = (
         f"{prefix}/lib/{MULTIARCH_TRIPLET}/pkgconfig:{prefix}/lib/pkgconfig:{prefix}/share/pkgconfig:"
-        f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig:/usr/share/pkgconfig:/usr/lib/pkgconfig"
+        f"{HOST_PKG_CONFIG_PATH}"
     )
     # -std=gnu17 (C only, NOT CXXFLAGS): GCC 14 switched its DEFAULT C
     # dialect from gnu17 to gnu23, and that switch (not C89-vs-C99 age) is
@@ -1634,9 +1718,7 @@ def meson_install(src_dir, prefix, extra_args=None, env=None, build_dir=None, pk
     # file lives outside any target/container search path at all) -- the
     # caller's own setup was silently thrown away before meson ever ran.
     # Prepend onto whatever the caller actually passed in instead.
-    _caller_pkg_config_path = host_env.get(
-        "PKG_CONFIG_PATH",
-        f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig:/usr/share/pkgconfig:/usr/lib/pkgconfig")
+    _caller_pkg_config_path = host_env.get("PKG_CONFIG_PATH", HOST_PKG_CONFIG_PATH)
     host_env["PKG_CONFIG_PATH"] = (
         f"{prefix}/lib/{MULTIARCH_TRIPLET}/pkgconfig:{prefix}/lib/pkgconfig:{prefix}/share/pkgconfig:"
         + _caller_pkg_config_path)
@@ -2784,6 +2866,86 @@ def _cross_deps_env(target):
     ensure(BUILD_TMP)
     e["TMPDIR"] = BUILD_TMP
     return e
+
+# Host-agnostic Stage 2: libraries the image used to get by copying the
+# Ubuntu build container's multiarch libdir (see _bootstrap_glibc_runtime).
+# Stage 0b found these reachable via DT_NEEDED from our own binaries and not
+# built by ANY phase of the profile (libpng, bzip2, gcrypt and ICU looked
+# missing too, but later phases build them: image-, desktop-, rest-cross-deps
+# and icu). Upstream tarballs only.
+LIBMD_VER       = "1.1.0"
+LIBBSD_VER      = "0.12.2"
+LZ4_VER         = "1.10.0"
+BROTLI_VER      = "1.1.0"
+GRAPHITE2_VER   = "1.3.14"
+
+def phase_base_libs(target):
+    """Cross-build the base libraries that used to be copied from the build
+    container and that no other phase builds: libmd, libbsd, lz4, brotli,
+    graphite2. Runs after cross-deps (needs zlib)."""
+    log_phase("base-libs", "Cross-build former container-harvest libraries (libbsd, lz4, brotli, graphite2)")
+    before_snapshot = _snapshot_tree(target)
+    src    = sources(target)
+    prefix = f"{target}/usr"
+    env    = _cross_deps_env(target)
+    cc     = f"{CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-gcc"
+    ar     = f"{CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-ar"
+    ranlib = f"{CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-ranlib"
+
+    def fetch(url, filename=None):
+        out = os.path.join(src, filename or os.path.basename(url))
+        download(url, out)
+        return out
+
+    def fresh(name):
+        bd = os.path.join(BUILD_TMP, f"baselibs-{name}")
+        shutil.rmtree(bd, ignore_errors=True)
+        return bd
+
+    def autotools(name, url, args=None, subdir=""):
+        log(f"base-libs: {name}", color=YELLOW)
+        bd = fresh(name)
+        extract(fetch(url), bd)
+        wd = os.path.join(bd, subdir)
+        run(["./configure", "--prefix=/usr", "--libdir=/usr/lib",
+             f"--host={CROSS_TRIPLET}", "--disable-static"] + (args or []),
+            cwd=wd, env=env)
+        run(["make", f"-j{nproc()}"], cwd=wd, env=env)
+        run(["make", "install", f"DESTDIR={target}", f"LDFLAGS={env['LDFLAGS']}"],
+            cwd=wd, env=env)
+        for _la in glob.glob(f"{target}/usr/lib/*.la"):
+            os.remove(_la)
+
+    def cmake_pkg(name, url, args=None, filename=None):
+        log(f"base-libs: {name}", color=YELLOW)
+        bd = fresh(name)
+        extract(fetch(url, filename), bd)
+        cmake_install(bd, prefix, extra_args=["-DCMAKE_INSTALL_LIBDIR=lib",
+                                              "-DBUILD_SHARED_LIBS=ON"] + (args or []),
+                      env=env, build_dir=os.path.join(BUILD_TMP, f"baselibs-{name}-build"),
+                      pkg_name=name, cross=True)
+
+    # libmd before libbsd (libbsd links libmd for its MD5/SHA wrappers).
+    autotools("libmd", f"https://libbsd.freedesktop.org/releases/libmd-{LIBMD_VER}.tar.xz")
+    autotools("libbsd", f"https://libbsd.freedesktop.org/releases/libbsd-{LIBBSD_VER}.tar.xz")
+
+    # lz4: plain Makefile.
+    log("base-libs: lz4", color=YELLOW)
+    bd = fresh("lz4")
+    extract(fetch(f"https://github.com/lz4/lz4/releases/download/v{LZ4_VER}/lz4-{LZ4_VER}.tar.gz"), bd)
+    _mk = [f"CC={cc}", f"AR={ar}", f"RANLIB={ranlib}", "PREFIX=/usr", "LIBDIR=/usr/lib",
+           "BUILD_STATIC=no"]
+    run(["make", f"-j{nproc()}", "-C", "lib"] + _mk, cwd=bd, env=env)
+    run(["make", "-C", "lib", "install", f"DESTDIR={target}"] + _mk, cwd=bd, env=env)
+
+    cmake_pkg("brotli", f"https://github.com/google/brotli/archive/refs/tags/v{BROTLI_VER}.tar.gz",
+              ["-DBROTLI_DISABLE_TESTS=ON"], filename=f"brotli-{BROTLI_VER}.tar.gz")
+    cmake_pkg("graphite2",
+              f"https://github.com/silnrsi/graphite/releases/download/{GRAPHITE2_VER}/graphite2-{GRAPHITE2_VER}.tgz",
+              ["-DGRAPHITE2_COMPARE_RENDERER=OFF"])
+
+    _record_component_manifest(target, "base-libs", target, before_snapshot)
+
 
 def phase_cross_deps(target):
     """Cross-build the full low-level dependency chain phase_mesa (and
@@ -3977,7 +4139,7 @@ def phase_mesa(target):
     # header-only fix with no risk of shadowing anything else.
     _target_va_include = os.path.join(target, "usr", "include", "va")
     if not os.path.isdir(_target_va_include):
-        shutil.copytree("/usr/include/va", _target_va_include)
+        shutil.copytree(host_harvest_path("/usr/include/va", "VA-API headers"), _target_va_include)
     # Bug #30: once clc_helpers.cpp's headers all resolved (bugs #28/#29),
     # linking intel_clc failed outright on -lz/-lzstd/-lSPIRV-Tools* --
     # real files, confirmed sitting in plain {target}/usr/lib (NOT the old
@@ -6901,7 +7063,8 @@ def phase_kde(target):
     if not _phase_done(_profile, _boost_hdr_stamp):
         _target_boost_include = os.path.join(target, "usr", "include", "boost")
         if not os.path.isdir(_target_boost_include):
-            shutil.copytree("/usr/include/boost", _target_boost_include)
+            shutil.copytree(host_harvest_path("/usr/include/boost", "Boost headers"),
+                            _target_boost_include)
         _mark_done(_profile, _boost_hdr_stamp)
         log("Copied boost/ headers into target rootfs", color=GREEN)
 
@@ -7600,7 +7763,8 @@ def phase_kde(target):
     if not _phase_done(_profile, _gschemas_stamp):
         _dst_schemas = os.path.join(target, "usr", "share", "glib-2.0", "schemas")
         if not os.path.isdir(_dst_schemas):
-            shutil.copytree("/usr/share/glib-2.0/schemas", _dst_schemas)
+            shutil.copytree(host_harvest_path("/usr/share/glib-2.0/schemas", "GLib schemas"),
+                            _dst_schemas)
         _mark_done(_profile, _gschemas_stamp)
         log("Copied GSettings desktop schemas into target rootfs", color=GREEN)
 
@@ -8811,7 +8975,8 @@ def phase_plasma_discover(target):
     if not _phase_done(_profile, _native_appstream_pc_stamp):
         _dst_pc = os.path.join(target, "usr", "lib", "pkgconfig", "appstream.pc")
         if not os.path.isfile(_dst_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/appstream.pc", _dst_pc)
+            shutil.copy2(host_harvest_path(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/appstream.pc",
+                                           "appstream.pc"), _dst_pc)
         _mark_done(_profile, _native_appstream_pc_stamp)
         log("Copied native appstream.pc into target rootfs", color=GREEN)
     # -Dgir=false: AppStream's meson.build unconditionally does
@@ -9982,77 +10147,16 @@ def _bootstrap_glibc_runtime(target):
         color=GREEN)
     copied += devlink_copied
 
-    # Everything else (zlib, libdbus, and anything not yet built by this
-    # toolchain) still comes from the build container -- see this
-    # function's own docstring. The skip-if-present check above means this
-    # loop never overwrites the glibc/libgcc_s/libstdc++ files just copied.
-    host_multiarch = f"/usr/lib/{MULTIARCH_TRIPLET}"
-    # Families nothing in the image links against (multiarch-reach.py found
-    # no DT_NEEDED path to them, and the live ISO was boot-tested in QEMU
-    # without them: batch 1 and batch 2, 2026-10-29). Not copied in, so a
-    # from-scratch rebuild doesn't bring ~500 MB of container-only
-    # sanitizer/LLVM/science/HPC libraries back.
-    unneeded_container_libs = re.compile(
-        r"^lib(asan|tsan|lsan|ubsan|hwasan|LLVM|clang|amd|opencv|vtk|gdal|"
-        r"boost|hdf|proj|geos|xerces|gdcm|spatialite|mysqlclient|flite|"
-        r"gfortran|OpenEXR|poppler|"
-        r"mpi|mlx|rdmacm|ucm|ucp|ucs|uct|tbb|tcl8|tk8|vala|sphinxad|fftw|"
-        r"superlu|qhull|gphoto|sz\.|raw1394|sass|yajl|zvbi-chains|tiffxx|"
-        r"vpf|XNVCtrl)")
-    skipped_unneeded = 0
-    for name in os.listdir(host_multiarch):
-        src_path = os.path.join(host_multiarch, name)
-        dst_path = os.path.join(dst_multiarch, name)
-        if os.path.exists(dst_path) or os.path.islink(dst_path):
-            continue
-        if unneeded_container_libs.match(name):
-            skipped_unneeded += 1
-            continue
-        if os.path.islink(src_path):
-            symlink(os.readlink(src_path), dst_path)
-            copied += 1
-        elif os.path.isfile(src_path):
-            shutil.copy2(src_path, dst_path)
-            copied += 1
-
-    # Some of the symlinks just copied point OUTSIDE this directory into
-    # other host lib trees this loop never visits -- e.g. Mesa's
-    # libLLVM.so.18.1 -> ../llvm-18/lib/libLLVM.so.1. Copying only the
-    # symlink without its real target leaves it dangling. Confirmed
-    # directly as the root cause of kwin_wayland silently exiting clean
-    # (no crash, no journal entry, no core dump) on every single boot:
-    # Mesa's DRI/GBM loader could never dlopen libLLVM.so.18.1 since the
-    # 123MB real file it pointed to didn't exist anywhere in the target,
-    # so KWin could never create a GBM device and just gave up quietly.
-    # ldconfig -r (see phase_iso_live_smechos) even actively made this
-    # worse on a rebuild: it prunes symlinks it finds dangling, so a
-    # rebuild without this fix would delete the broken symlink outright
-    # rather than leave a clue behind.
-    for name in os.listdir(dst_multiarch):
-        dst_path = os.path.join(dst_multiarch, name)
-        if not os.path.islink(dst_path):
-            continue
-        real_target = os.path.realpath(dst_path)
-        if os.path.exists(real_target):
-            continue
-        host_real_target = os.path.realpath(os.path.join(host_multiarch, name))
-        if not os.path.isfile(host_real_target):
-            continue
-        rel = os.path.relpath(host_real_target, "/")
-        target_real_path = os.path.join(target, rel)
-        ensure(os.path.dirname(target_real_path))
-        shutil.copy2(host_real_target, target_real_path)
-        shutil.copystat(host_real_target, target_real_path)
-        copied += 1
-        log(f"  resolved dangling symlink target: {name} -> /{rel}",
-            color=YELLOW)
-
-    log(f"glibc runtime bootstrapped ({cross_copied} from the cross-toolchain's "
-        f"own glibc 2.41, {copied - cross_copied} more from the host container "
-        f"for everything that toolchain doesn't build -- {copied} total "
-        f"files/links added to {dst_multiarch}, existing target-built libs "
-        f"preserved); {skipped_unneeded} unneeded container libs skipped.",
-        color=GREEN)
+    # Host-agnostic Stage 2: the build container's multiarch libdir is NO
+    # LONGER copied in. That bulk copy put 1,701 Ubuntu 24.04 files into the
+    # image, 105 of them second copies of SONAMEs our own phases build
+    # (glib, gnutls, libdrm, X11, ...). Every runtime library now comes from
+    # the cross-toolchain sysroot (above) or from a phase that builds it
+    # (cross-deps, base-libs, ...). A library nothing builds yet fails at
+    # configure/link time instead of being silently filled in from Ubuntu.
+    log(f"glibc runtime bootstrapped: {copied} files/links from the "
+        f"cross-toolchain's own glibc 2.41 sysroot into {dst_multiarch}; "
+        f"nothing copied from the build machine.", color=GREEN)
 
     # modprobe/insmod/rmmod/depmod/lsmod are all the same kmod multi-call
     # binary on the container -- copy that one file and recreate the same
@@ -10074,7 +10178,7 @@ def _bootstrap_glibc_runtime(target):
         # real directories those symlinks resolve to.
         ensure(os.path.dirname(kmod_dst))
         ensure(os.path.join(target, "usr", "sbin"))
-        shutil.copy2("/usr/bin/kmod", kmod_dst)
+        shutil.copy2(host_harvest_path("/usr/bin/kmod", "kmod"), kmod_dst)
         shutil.copystat("/usr/bin/kmod", kmod_dst)
         for applet in ("modprobe", "insmod", "rmmod", "depmod", "lsmod"):
             link_path = os.path.join(target, "usr", "sbin", applet)
@@ -10293,7 +10397,7 @@ def _bootstrap_glibc_runtime(target):
     # consumer links against (libdbus-1.so.3), not a host-specific
     # versioned filename target was never going to have in the first
     # place once dbus started being built from source.
-    host_libdbus_dir = f"/usr/lib/{MULTIARCH_TRIPLET}"
+    host_libdbus_dir = host_harvest_path(f"/usr/lib/{MULTIARCH_TRIPLET}", "libdbus runtime")
     target_libdbus_dir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
     target_libdbus_soname = os.path.join(target_libdbus_dir, "libdbus-1.so.3")
     host_libdbus_versioned = None
@@ -10383,7 +10487,7 @@ def _bootstrap_glibc_runtime(target):
     # local lookup (passwd/group/shadow) this system does.
     nsswitch_dst = os.path.join(target, "etc", "nsswitch.conf")
     if not os.path.exists(nsswitch_dst):
-        shutil.copy2("/etc/nsswitch.conf", nsswitch_dst)
+        shutil.copy2(host_harvest_path("/etc/nsswitch.conf", "nsswitch.conf"), nsswitch_dst)
         shutil.copystat("/etc/nsswitch.conf", nsswitch_dst)
         log("/etc/nsswitch.conf copied from host.", color=GREEN)
 
@@ -11643,7 +11747,8 @@ def phase_systemd(target):
     # in phase_plasma_configure for the other half of this fix -- not yet
     # verified via a real boot, same open-verification-gap category as the
     # rest of plasmalogin-autologin's PAM stack per SABI.md section 5.
-    host_pam_multiarch_dir = f"/usr/lib/{MULTIARCH_TRIPLET}/security"
+    host_pam_multiarch_dir = host_harvest_path(
+        f"/usr/lib/{MULTIARCH_TRIPLET}/security", "base PAM modules")
     base_pam_mods = ("pam_unix.so", "pam_nologin.so", "pam_env.so",
                       "pam_permit.so", "pam_deny.so", "pam_keyinit.so",
                       "pam_loginuid.so", "pam_namespace.so", "pam_umask.so")
@@ -11994,11 +12099,12 @@ def phase_calamares(target):
     # this profile has needed).
     _parted_hdr = os.path.join(target, "usr", "include", "parted")
     if not os.path.isdir(_parted_hdr):
-        shutil.copytree("/usr/include/parted", _parted_hdr)
+        shutil.copytree(host_harvest_path("/usr/include/parted", "parted headers"), _parted_hdr)
     for _pc_name in ("libparted.pc", "libparted-fs-resize.pc"):
         _dst_pc = os.path.join(prefix, "lib", "pkgconfig", _pc_name)
         if not os.path.isfile(_dst_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/{_pc_name}", _dst_pc)
+            shutil.copy2(host_harvest_path(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/{_pc_name}",
+                                           _pc_name), _dst_pc)
     log("Copied libparted header + .pc into target rootfs", color=GREEN)
 
     # yaml-cpp 0.8.0
@@ -13804,6 +13910,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     # cross-deps' own SPIRV-Tools sub-build needs real cmake.
     ("cmake-bootstrap",    phase_cmake_bootstrap,        f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
     ("cross-deps",         phase_cross_deps,             "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd/kmod/pam/xkbcommon from it too"),
+    ("base-libs",          phase_base_libs,              "Cross-build former container-harvest libraries (libbsd, lz4, brotli, graphite2)"),
     ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("dbus-systemd",    phase_dbus_systemd,              "Rebuild dbus with systemd support"),
     ("glib",           phase_glib,                      f"Cross-build glib {GLIB_VER}"),
@@ -13897,6 +14004,7 @@ SMECHOS_RC4_MINIMAL_PHASES = [
     ("etc",             phase_write_etc,                 "Write /etc skeleton"),
     ("cmake-bootstrap",  phase_cmake_bootstrap,          f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
     ("cross-deps",       phase_cross_deps,               "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd from it"),
+    ("base-libs",        phase_base_libs,                "Cross-build former container-harvest libraries (libbsd, lz4, brotli, graphite2)"),
     ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("systemd-config",  phase_systemd_configure,         "Configure baseline systemd state"),
     ("locale",          phase_locale,                    "Generate en_US.UTF-8 locale"),
@@ -13926,8 +14034,148 @@ def cmd_list(profile):
         print(f"  {GREEN}{i:2}. {name:<22}{R} {desc}")
     print()
 
+# Host tools the build machine must provide, whatever its distro: (command
+# alternatives, minimum version or None, what needs it). Derived from the
+# smechos-builder Dockerfile's package list, restricted to tools that RUN on
+# the build machine. Target libraries are not listed: those are cross-built
+# (or, until Stage 2, harvested -- see HOST_CAN_HARVEST).
+HOST_TOOLS = (
+    (("make",), None, "autotools/kernel builds"),
+    (("cmake",), "3.29", "KDE Frameworks (cmake_minimum_required 3.29)"),
+    (("ninja", "ninja-build"), None, "cmake/meson backend"),
+    (("meson",), None, "meson-based packages"),
+    (("pkg-config", "pkgconf"), None, "dependency lookup"),
+    (("python3",), None, "build scripts"),
+    ((f"python{'.'.join(PYTHON_VER.split('.')[:2])}",), None,
+     "phase_python --with-build-python (major.minor must match PYTHON_VER)"),
+    (("git",), None, "git sources (Calamares, ...)"),
+    (("curl",), None, "downloads"),
+    (("tar",), None, "source archives"),
+    (("xz",), None, "source archives"),
+    (("gzip",), None, "source archives"),
+    (("bzip2",), None, "source archives"),
+    (("zstd",), None, "firmware/initramfs compression"),
+    (("autoconf",), None, "autotools packages"),
+    (("automake",), None, "autotools packages"),
+    (("libtoolize",), None, "autotools packages"),
+    (("flex",), None, "parsers"),
+    (("bison",), None, "parsers"),
+    (("gperf",), None, "systemd, fontconfig"),
+    (("msgfmt",), None, "translations (gettext)"),
+    (("makeinfo",), None, "texinfo docs in GNU packages"),
+    (("perl",), None, "OpenSSL, kernel, autotools"),
+    (("patch",), None, "source patches"),
+    (("rsync",), None, "image staging"),
+    (("patchelf",), None, "RPATH fixes"),
+    (("gawk",), None, "GRUB genmoddep.awk (asorti)"),
+    (("bc",), None, "kernel build"),
+    (("cpio",), None, "initramfs"),
+    (("xsltproc",), None, "docs/man pages"),
+    (("itstool",), None, "AppStream/translations"),
+    (("sassc",), None, "Breeze GTK theme"),
+    (("glslangValidator",), None, "Mesa Vulkan shaders"),
+    (("wayland-scanner",), None, "wayland protocol codegen"),
+    (("glib-compile-schemas",), None, "GLib codegen (staged into target builds)"),
+    (("glib-compile-resources",), None, "GLib codegen"),
+    (("glib-mkenums",), None, "GLib codegen"),
+    (("glib-genmarshal",), None, "GLib codegen"),
+    (("gdbus-codegen",), None, "GLib codegen"),
+    (("tic",), None, "ncurses terminfo"),
+    (("mksquashfs",), None, "live ISO"),
+    (("xorriso",), None, "ISO image"),
+    (("mcopy",), None, "EFI image (mtools)"),
+    (("appstreamcli",), None, "AppStream cross build (native appstream)"),
+)
+HOST_PY_MODULES = (
+    ("mako", "Mesa"),
+    ("jinja2", "systemd"),
+    ("ply", "Mesa Intel GRL kernels"),
+    ("lxml", "systemd/docs"),
+)
+
+def _tool_version(cmd):
+    try:
+        out = subprocess.run([cmd, "--version"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", out.stdout + out.stderr)
+    return tuple(int(x or 0) for x in m.groups()) if m else None
+
+def host_preflight(quiet=False):
+    """Check that this build machine has every host tool the build runs.
+    Returns a list of problems (empty = OK). Never installs anything."""
+    problems = []
+    rows = []
+    for alternatives, min_ver, why in HOST_TOOLS:
+        found = next((a for a in alternatives if shutil.which(a)), None)
+        if not found:
+            problems.append(f"missing {alternatives[0]} -- {why}")
+            rows.append((alternatives[0], "MISSING", why))
+            continue
+        status = "ok"
+        if min_ver:
+            have = _tool_version(found)
+            need = tuple(int(x) for x in min_ver.split("."))
+            if have is None or have[:len(need)] < need:
+                shown = ".".join(map(str, have)) if have else "unknown"
+                problems.append(f"{found} {shown} is older than {min_ver} -- {why}")
+                status = f"TOO OLD ({shown} < {min_ver})"
+        rows.append((found, status, why))
+    try:
+        cc, _ = _detect_gcc_soft()
+        rows.append((cc, "ok", "build-machine gcc >= 14 (CC_FOR_BUILD)"))
+    except LookupError as e:
+        problems.append(str(e))
+        rows.append(("gcc", "MISSING", "build-machine gcc >= 14 (CC_FOR_BUILD)"))
+    py = shutil.which("python3") or sys.executable
+    for mod, why in HOST_PY_MODULES:
+        ok = subprocess.run([py, "-c", f"import {mod}"], capture_output=True).returncode == 0
+        if not ok:
+            problems.append(f"python3 module {mod} missing -- {why}")
+        rows.append((f"python3:{mod}", "ok" if ok else "MISSING", why))
+    if not quiet:
+        print(f"Build machine: {HOST_OS.get('PRETTY_NAME', 'unknown')}"
+              f"{' (smechos-builder image)' if HOST_IN_BUILD_IMAGE else ''}")
+        print(f"  host libdir:      {HOST_LIBDIR}")
+        print(f"  host pkg-config:  {HOST_PKG_CONFIG_PATH}")
+        print(f"  can harvest:      {'yes' if HOST_CAN_HARVEST else 'no (Stage 2 phases will stop)'}")
+        print(f"  cross-toolchain:  {CROSS_TOOLCHAIN_BIN}"
+              f"{'' if os.path.isfile(os.path.join(CROSS_TOOLCHAIN_BIN, CROSS_TRIPLET + '-gcc')) else '  (NOT FOUND)'}")
+        for name, status, why in rows:
+            print(f"  {name:28} {status:24} {why}")
+    if not os.path.isfile(os.path.join(CROSS_TOOLCHAIN_BIN, f"{CROSS_TRIPLET}-gcc")):
+        problems.append(f"SmechOS cross-toolchain not found at {CROSS_TOOLCHAIN_BIN} "
+                        f"(set SMECHOS_TOOLCHAIN_PREFIX)")
+    return problems
+
+def _detect_gcc_soft():
+    """_detect_gcc() without exiting: raises LookupError instead."""
+    for cc in ("gcc-14", "gcc-15", "gcc-16", "gcc-17", "gcc-18", "gcc"):
+        if not shutil.which(cc):
+            continue
+        ver = _tool_version(cc)
+        cxx = cc.replace("gcc", "g++")
+        if ver and ver[0] >= 14 and shutil.which(cxx):
+            return cc, cxx
+    raise LookupError("no build-machine gcc/g++ >= 14 found")
+
+def cmd_preflight():
+    problems = host_preflight()
+    if problems:
+        print(f"\n{len(problems)} problem(s):")
+        for p in problems:
+            print(f"  - {p}")
+        return 1
+    print("\nHost preflight OK.")
+    return 0
+
 def cmd_build(profile, target, only_phase=None):
     global PLASMA_VER, KF6_VER, PLASMA_URL, KF6_URL
+    problems = host_preflight(quiet=True)
+    if problems and os.environ.get("SMECHOS_SKIP_PREFLIGHT") != "1":
+        err("Host preflight failed (run `spk-compile.py --preflight` for the full "
+            "table, or set SMECHOS_SKIP_PREFLIGHT=1 to override):\n  - "
+            + "\n  - ".join(problems))
     # Always resolve KDE versions from the mirror so the build never uses EoL releases
     _plasma_ver, _kf6_minor, _kf6_ver = _resolve_kde_versions()
     PLASMA_VER = _plasma_ver
@@ -13943,6 +14191,20 @@ def cmd_build(profile, target, only_phase=None):
             err(f"Unknown phase '{only_phase}' for '{profile}'. "
                 f"Valid: {[n for n,_,_ in phases]}")
         phases = matches
+
+    # Until Stage 2 replaces every harvest with a cross-built package, a full
+    # build on a non-Ubuntu-24.04 host would stop (or, where a copy is
+    # guarded by isfile(), silently leave files out) at the first harvesting
+    # phase. Refuse up front; SMECHOS_ALLOW_HOST_PARTIAL=1 lets cross-only
+    # phases be tested on any host anyway.
+    if not HOST_CAN_HARVEST and os.environ.get("SMECHOS_ALLOW_HOST_PARTIAL") != "1":
+        pending = [n for n, _, _ in phases if only_phase or not _phase_done(profile, n)]
+        if pending:
+            err(f"This host ({HOST_OS.get('PRETTY_NAME', 'unknown')}) cannot provide "
+                f"the Ubuntu 24.04 files some phases still copy into the image "
+                f"(host-agnostic Stage 2 is not finished). Run in smechos-builder, "
+                f"or set SMECHOS_ALLOW_HOST_PARTIAL=1 to run cross-only phases here. "
+                f"Pending phases: {', '.join(pending)}")
 
     start = time.time()
     print(f"\n{MAGENTA}{BOLD}{'='*64}{R}")
@@ -13992,12 +14254,16 @@ def main():
     parser.add_argument("--list",  metavar="PROFILE", choices=list(PROFILES),
                         dest="list_profile")
     parser.add_argument("--version", action="store_true")
+    parser.add_argument("--preflight", action="store_true",
+                        help="check this build machine's host tools and exit")
 
     args = parser.parse_args()
 
     if args.version:
         print(f"spk-compile {VERSION}")
         sys.exit(0)
+    if args.preflight:
+        sys.exit(cmd_preflight())
     if args.list_profile:
         cmd_list(args.list_profile)
         sys.exit(0)
