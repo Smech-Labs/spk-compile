@@ -11463,6 +11463,20 @@ def phase_systemd(target):
         err(f"systemd: base PAM modules missing from {pam_legacy_dir}: "
             f"{', '.join(missing)} -- Linux-PAM (cross-deps) should install them")
     target_security_dir = os.path.join(target, "etc", "security")
+    # Linux-PAM 1.7 installs its default config into its vendor dir
+    # (/usr/share/pam/security), not /etc/security. Seed /etc/security from
+    # those vendor defaults -- our own Linux-PAM build, copied inside the
+    # target -- the way distros ship them; never overwrite an existing file.
+    vendor_security_dir = os.path.join(target, "usr", "share", "pam", "security")
+    if os.path.isdir(vendor_security_dir):
+        for root, _dirs, files in os.walk(vendor_security_dir):
+            rel = os.path.relpath(root, vendor_security_dir)
+            dst_root = os.path.normpath(os.path.join(target_security_dir, rel))
+            ensure(dst_root)
+            for name in files:
+                dst = os.path.join(dst_root, name)
+                if not os.path.lexists(dst):
+                    shutil.copy2(os.path.join(root, name), dst)
     missing_conf = [c for c in ("namespace.conf", "pam_env.conf", "limits.conf")
                     if not os.path.exists(os.path.join(target_security_dir, c))]
     if missing_conf:
@@ -13759,6 +13773,24 @@ HOST_TOOLS = (
     (("mcopy",), None, "EFI image (mtools)"),
     (("appstreamcli",), None, "AppStream cross build (native appstream)"),
 )
+# Perl modules the packages' own build helpers load on the build machine.
+# Distros split Perl differently (Fedora ships open, FindBin, IPC::Cmd,
+# Time::Piece and bigint as separate packages; Ubuntu's perl has them), so
+# check them by name. Found on bare Fedora: libxcrypt's configure died with
+# "bad value 'all' for --enable-hashes" because `use open` failed.
+HOST_PERL_MODULES = (
+    ("open", "libxcrypt build scripts"),
+    ("FindBin", "libxcrypt build scripts"),
+    ("File::Spec::Functions", "libxcrypt build scripts"),
+    ("IPC::Cmd", "OpenSSL Configure"),
+    ("Data::Dumper", "OpenSSL Configure"),
+    ("File::Compare", "OpenSSL Configure"),
+    ("File::Copy", "OpenSSL Configure"),
+    ("Time::Piece", "kernel/autotools helpers"),
+    ("bigint", "kernel build (timeconst)"),
+    ("Getopt::Long", "build scripts"),
+    ("Pod::Usage", "build scripts"),
+)
 HOST_PY_MODULES = (
     ("mako", "Mesa"),
     ("jinja2", "systemd"),
@@ -13800,6 +13832,13 @@ def host_preflight(quiet=False):
     except LookupError as e:
         problems.append(str(e))
         rows.append(("gcc", "MISSING", "build-machine gcc >= 14 (CC_FOR_BUILD)"))
+    if shutil.which("perl"):
+        for mod, why in HOST_PERL_MODULES:
+            ok = subprocess.run(["perl", "-e", f"use {mod} (); 1"],
+                                capture_output=True).returncode == 0
+            if not ok:
+                problems.append(f"perl module {mod} missing -- {why}")
+            rows.append((f"perl:{mod}", "ok" if ok else "MISSING", why))
     py = shutil.which("python3") or sys.executable
     for mod, why in HOST_PY_MODULES:
         ok = subprocess.run([py, "-c", f"import {mod}"], capture_output=True).returncode == 0
