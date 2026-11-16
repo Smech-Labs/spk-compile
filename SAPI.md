@@ -1,7 +1,7 @@
 # SAPI — SmechOS API
 
 This document is the declared userspace surface applications can rely on —
-what a `.spk` package or a third-party app should call into, and what
+what a `.spkg` package or a third-party app should call into, and what
 SmechOS commits to keeping stable. Companion to `SABI.md` (the binary/ABI
 contract); this covers the API/service surface instead.
 

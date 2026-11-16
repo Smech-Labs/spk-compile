@@ -1,6 +1,6 @@
 # SABI — SmechOS Application Binary Interface
 
-This document is the declared contract `.spk` packages and third-party
+This document is the declared contract `.spkg` packages and third-party
 binaries can rely on across SmechOS upgrades. Before this document existed,
 these behaviors were real but undeclared — accidents of how the build
 pipeline happened to be structured, not commitments. Several of them
@@ -275,7 +275,7 @@ silently.
   glibc's own default, and **not** what Fedora (`/usr/lib64`) or Arch (flat
   `/usr/lib`) use.
 - `spk-compile.py` centralizes this as the `MULTIARCH_TRIPLET` constant.
-  Any code (in this pipeline or in third-party `.spk` packages) that needs
+  Any code (in this pipeline or in third-party `.spkg` packages) that needs
   the multiarch path should reference that constant, not hardcode the
   literal string — this is what makes a future triplet change (e.g. once a
   custom glibc/toolchain lands) a one-line change instead of a many-site
@@ -308,7 +308,7 @@ silently.
 
 - A library's SONAME can and does change between point releases within the
   same pinned line (real precedent: `libPlasma.so.6` → `.so.7` between
-  Plasma 6.6.x point releases). `.spk` packages must declare the SONAME they
+  Plasma 6.6.x point releases). `.spkg` packages must declare the SONAME they
   actually link against, not just a package version — a package built
   against `libPlasma.so.6` will not load against a `.so.7`-only image.
 - **Update (RC4, 2026-10-14): the LTS pin described below no longer
@@ -396,7 +396,7 @@ shipping system" until that's actually true.
 
 ## How to apply this document
 
-- New `.spk` packages: build against the floor versions in §4, link against
+- New `.spkg` packages: build against the floor versions in §4, link against
   the multiarch path via the declared convention in §2, and use
   `$ORIGIN`-relative RPATH per §3.
 - New components sourced from another distro's packaging (RPM, AUR, etc.):
