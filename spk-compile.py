@@ -856,10 +856,11 @@ def build_env_glibc(target):
     e["CC_FOR_BUILD"], e["CXX_FOR_BUILD"] = _detect_gcc()
     prefix = f"{target}/usr"
     e["PATH"] = f"{prefix}/bin:{e.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
-    e["PKG_CONFIG_PATH"] = (
-        f"{prefix}/lib/{MULTIARCH_TRIPLET}/pkgconfig:{prefix}/lib/pkgconfig:{prefix}/share/pkgconfig:"
-        f"{HOST_PKG_CONFIG_PATH}"
-    )
+    # Target-only: PKG_CONFIG_LIBDIR replaces pkg-config's built-in (build
+    # machine) search path, so a target configure cannot pick up the host's
+    # .pc files on any distro.
+    e["PKG_CONFIG_PATH"] = ":".join(_target_pc_dirs(target))
+    e["PKG_CONFIG_LIBDIR"] = e["PKG_CONFIG_PATH"]
     # -std=gnu17 (C only, NOT CXXFLAGS): GCC 14 switched its DEFAULT C
     # dialect from gnu17 to gnu23, and that switch (not C89-vs-C99 age) is
     # what broke bash's mkbuiltins.c -- gnu23 strictly checks old K&R
@@ -969,7 +970,18 @@ def _cross_exe_wrapper():
 
 # Bump when _meson_cross_file()'s content changes, so a cached file from an
 # older revision in the bind-mounted BUILD_TMP is regenerated.
-_MESON_CROSS_FILE_REV = "meson-cross-file-rev: 2 (host glib tools pinned)"
+_MESON_CROSS_FILE_REV = "meson-cross-file-rev: 3 (host glib tools pinned, target-only pkg_config_libdir)"
+
+# Target root of the running build (set by cmd_build/cmd_iso). The meson
+# cross file and the CMake toolchain file seal host-machine dependency
+# lookups to it, so a target build can never resolve the BUILD MACHINE's
+# .pc files, headers or libraries -- on any distro.
+CURRENT_TARGET = None
+
+def _target_pc_dirs(target):
+    prefix = f"{target}/usr"
+    return [f"{prefix}/lib/{MULTIARCH_TRIPLET}/pkgconfig", f"{prefix}/lib/pkgconfig",
+            f"{prefix}/share/pkgconfig"]
 _HOST_GLIB_TOOLS = ("glib-compile-resources", "glib-compile-schemas", "glib-mkenums",
                     "glib-genmarshal", "gdbus-codegen", "gio-querymodules")
 
@@ -1012,7 +1024,8 @@ def _meson_cross_file():
             cached_txt = f.read()
         if (f"llvm-config = '{CROSS_LLVM_CONFIG}'" in cached_txt
                 and os.path.isfile(CROSS_LLVM_CONFIG)
-                and _MESON_CROSS_FILE_REV in cached_txt):
+                and _MESON_CROSS_FILE_REV in cached_txt
+                and f"# target: {CURRENT_TARGET}\n" in cached_txt):
             return path
         log(f"Stale {path} (doesn't match this process's CROSS_LLVM_CONFIG "
             f"= {CROSS_LLVM_CONFIG}, or that file doesn't exist here) "
@@ -1029,8 +1042,13 @@ def _meson_cross_file():
     # resource/schema formats match. Missing tools are simply left out.
     glib_tools = ("\n" + " " * 12).join(
         f"{t} = '{shutil.which(t)}'" for t in _HOST_GLIB_TOOLS if shutil.which(t))
+    # Host-machine pkg-config lookups see ONLY the target root (meson applies
+    # pkg_config_libdir to host-machine deps; native: true deps still use the
+    # build machine's own pkg-config path).
+    _pcl = ", ".join(f"'{d}'" for d in _target_pc_dirs(CURRENT_TARGET)) if CURRENT_TARGET else ""
+    _pcl_line = f"pkg_config_libdir = [{_pcl}]" if _pcl else ""
     with open(path, "w") as f:
-        f.write(f"# {_MESON_CROSS_FILE_REV}\n")
+        f.write(f"# {_MESON_CROSS_FILE_REV}\n# target: {CURRENT_TARGET}\n")
         f.write(textwrap.dedent(f"""\
             [binaries]
             c = '{CROSS_TRIPLET}-gcc'
@@ -1051,10 +1069,11 @@ def _meson_cross_file():
 
             [properties]
             needs_exe_wrapper = true
+            {_pcl_line}
         """))
     return path
 
-_CMAKE_TOOLCHAIN_REV = "# smechos-cmake-toolchain rev 2 (host python pinned)"
+_CMAKE_TOOLCHAIN_REV = "# smechos-cmake-toolchain rev 3 (host python pinned, find root = target)"
 
 
 def _cmake_cross_toolchain_file():
@@ -1098,7 +1117,8 @@ def _cmake_cross_toolchain_file():
             cached_txt = f.read()
         expected_cc = f"{CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-gcc"
         if (f"set(CMAKE_C_COMPILER   {expected_cc})" in cached_txt and os.path.isfile(expected_cc)
-                and _CMAKE_TOOLCHAIN_REV in cached_txt):
+                and _CMAKE_TOOLCHAIN_REV in cached_txt
+                and f"# target: {CURRENT_TARGET}\n" in cached_txt):
             return path
         log(f"Stale {path} (doesn't match this process's CROSS_TOOLCHAIN_BIN "
             f"= {CROSS_TOOLCHAIN_BIN}, or that compiler doesn't exist here) "
@@ -1125,6 +1145,23 @@ def _cmake_cross_toolchain_file():
             set(PYTHON_EXECUTABLE  {host_py} CACHE FILEPATH "build machine python")
             {_CMAKE_TOOLCHAIN_REV}
         """))
+        if CURRENT_TARGET:
+            # Seal find_path/find_library/find_package/pkg_check_modules to
+            # the target root: without this they also searched the BUILD
+            # MACHINE's /usr/include and /usr/lib (FindX11/FindCUPS found the
+            # builder's headers that way). Programs still come from the host.
+            _pcl = ":".join(_target_pc_dirs(CURRENT_TARGET))
+            f.write(textwrap.dedent(f"""\
+                # target: {CURRENT_TARGET}
+                set(CMAKE_FIND_ROOT_PATH "{CURRENT_TARGET}")
+                set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+                set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+                set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+                set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+                if(NOT DEFINED ENV{{PKG_CONFIG_LIBDIR}})
+                  set(ENV{{PKG_CONFIG_LIBDIR}} "{_pcl}")
+                endif()
+            """))
     return path
 
 def _qt6_cross_env(target):
@@ -1714,10 +1751,14 @@ def meson_install(src_dir, prefix, extra_args=None, env=None, build_dir=None, pk
     # file lives outside any target/container search path at all) -- the
     # caller's own setup was silently thrown away before meson ever ran.
     # Prepend onto whatever the caller actually passed in instead.
-    _caller_pkg_config_path = host_env.get("PKG_CONFIG_PATH", HOST_PKG_CONFIG_PATH)
+    # No host fallback: host-machine lookups are sealed to the target by the
+    # cross file's pkg_config_libdir; native: true lookups use the build
+    # machine's path via PKG_CONFIG_PATH_FOR_BUILD.
+    _caller_pkg_config_path = host_env.get("PKG_CONFIG_PATH", "")
+    host_env.setdefault("PKG_CONFIG_PATH_FOR_BUILD", HOST_PKG_CONFIG_PATH)
     host_env["PKG_CONFIG_PATH"] = (
         f"{prefix}/lib/{MULTIARCH_TRIPLET}/pkgconfig:{prefix}/lib/pkgconfig:{prefix}/share/pkgconfig:"
-        + _caller_pkg_config_path)
+        + _caller_pkg_config_path).rstrip(":")
     # PKG_CONFIG_SYSROOT_DIR was tried here and reverted: it globally
     # prepends the sysroot to *every* resolved .pc file's absolute paths,
     # which fixed Qt6's own .pc files (their Cflags/-I bakes in the real
@@ -13812,7 +13853,8 @@ def cmd_preflight():
     return 0
 
 def cmd_build(profile, target, only_phase=None):
-    global PLASMA_VER, KF6_VER, PLASMA_URL, KF6_URL
+    global PLASMA_VER, KF6_VER, PLASMA_URL, KF6_URL, CURRENT_TARGET
+    CURRENT_TARGET = os.path.abspath(target)
     problems = host_preflight(quiet=True)
     if problems and os.environ.get("SMECHOS_SKIP_PREFLIGHT") != "1":
         err("Host preflight failed (run `spk-compile.py --preflight` for the full "
@@ -13856,6 +13898,8 @@ def cmd_iso(profile, iso_type, target):
     if key not in ISO_BUILDERS:
         err(f"No ISO builder for '{profile} --iso {iso_type}'. "
             f"Valid: {[f'{p}/{t}' for p,t in ISO_BUILDERS]}")
+    global CURRENT_TARGET
+    CURRENT_TARGET = os.path.abspath(target)
     ensure(BUILD_TMP)
     ISO_BUILDERS[key](target)
 
