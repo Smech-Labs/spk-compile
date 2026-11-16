@@ -16,18 +16,30 @@ It also cross-checks every file against the per-component manifests recorded
 by the build (SPKG_MANIFEST_DIRNAME) so "no-provenance" files can be told apart
 into "attributed to a recorded component" and "not in any manifest".
 
+Build-provenance ledger (optional): the build records the sha256 of files it
+installs in <sources>/.provenance/<component>.jsonl (spk-compile.py,
+_record_provenance). A file with no .comment is counted as "ledger-proven" only
+if the ledger has an entry for that path whose sha256 still matches the file
+and whose cross flag is true. That is evidence about HOW the file got there
+(installed by a phase that ran with the cross toolchain, or a byte-identical
+copy of a cross sysroot file), not a compiler stamp, and it is reported as its
+own figure, never merged into the strict .comment figure.
+
 HEURISTIC, not proof: a stripped binary built by us would land in no-provenance,
 and a Debian binary rebuilt with crosstool-NG would be cross-built. Treat the
 report as a work list to verify, not as an audit result.
 """
 import argparse
 import collections
+import hashlib
+import json
 import os
 import re
 import struct
 import sys
 
 SPKG_MANIFEST_DIRNAME = ".spkg-manifests"
+PROVENANCE_DIRNAME = ".provenance"
 DEFAULT_ROOT = "/mnt/smechos_build_root"
 DEFAULT_SOURCES = "/mnt/spk-compile-sources"
 FIRMWARE_PREFIXES = ("usr/lib/firmware/", "lib/firmware/")
@@ -116,6 +128,56 @@ def exemption(rel):
     return None, None
 
 
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_ledger(sources_dir):
+    """relative path -> list of ledger entries (dicts) from <sources>/.provenance/*.jsonl."""
+    ledger = collections.defaultdict(list)
+    ldir = os.path.join(sources_dir, PROVENANCE_DIRNAME)
+    if not os.path.isdir(ldir):
+        return ledger
+    for fn in sorted(os.listdir(ldir)):
+        if not fn.endswith(".jsonl"):
+            continue
+        with open(os.path.join(ldir, fn), errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and "path" in e and "sha256" in e:
+                    ledger[e["path"].lstrip("/")].append(e)
+    return ledger
+
+
+def ledger_verdict(rel, path, ledger):
+    """('proven', component) when an entry for `rel` is marked cross and its sha256
+    equals the file's current sha256; ('mismatch', detail) when entries exist but none
+    qualifies (changed since it was recorded, or recorded as not-cross); ('none', None)."""
+    entries = ledger.get(rel)
+    if not entries:
+        return "none", None
+    try:
+        digest = sha256_file(path)
+    except OSError:
+        return "none", None
+    for e in entries:
+        if e.get("cross") and e.get("sha256") == digest:
+            return "proven", e.get("component", "?")
+    why = "file changed after it was recorded" if all(e.get("sha256") != digest for e in entries) \
+        else "recorded as not cross-built"
+    return "mismatch", why
+
+
 def stem(rel):
     base = os.path.basename(rel)
     base = re.sub(r"\.so(\.\d+)*$", "", base)
@@ -127,15 +189,20 @@ def main():
     ap.add_argument("--root", default=DEFAULT_ROOT)
     ap.add_argument("--sources", default=DEFAULT_SOURCES)
     ap.add_argument("--out", default="CROSS_COMPILE_INVENTORY.md")
+    ap.add_argument("--allow-nonroot", action="store_true",
+                    help="skip the root check (tests, or a readable root)")
     a = ap.parse_args()
 
-    if os.geteuid() != 0:
+    if os.geteuid() != 0 and not a.allow_nonroot:
         sys.exit("needs root to read the build root (re-run with sudo)")
     owners = load_manifests(a.sources)
+    ledger = load_ledger(a.sources)
 
     counts = collections.Counter()
     exempt = collections.defaultdict(list)
     exempt_why = {}
+    ledger_proven = collections.defaultdict(list)
+    ledger_mismatch = []
     nonelf_unattrib = collections.Counter()
     by_class = collections.defaultdict(lambda: collections.defaultdict(list))
     other_strings = collections.Counter()
@@ -167,6 +234,15 @@ def main():
             cls = classify(strs)
             counts["elf"] += 1
             ex_key, ex_why = exemption(rel) if cls != "cross-built" else (None, None)
+            if cls != "cross-built" and ledger:
+                verdict, detail = ledger_verdict(rel, p, ledger)
+                if verdict == "proven":
+                    counts["elf ledger-proven"] += 1
+                    ledger_proven[detail].append(rel)
+                    continue
+                if verdict == "mismatch":
+                    counts["ledger mismatch"] += 1
+                    ledger_mismatch.append((rel, detail))
             if ex_key:
                 counts["elf exempt (documented)"] += 1
                 exempt[ex_key].append(rel)
@@ -204,19 +280,39 @@ def main():
         w("## Summary\n\n| What | Count |\n|---|---:|\n")
         for k in ("entries", "symlinks", "firmware files (excluded)", "non-elf",
                   "non-elf attributed", "elf",
-                  "elf cross-built", "elf exempt (documented)", "elf other-tool",
-                  "elf no-provenance"):
+                  "elf cross-built", "elf ledger-proven", "elf exempt (documented)",
+                  "elf other-tool", "elf no-provenance", "ledger mismatch"):
             w(f"| {k} | {counts[k]} |\n")
         w("\n")
         total = counts["elf"] or 1
         strict = 100.0 * counts["elf cross-built"] / total
         with_ex = 100.0 * (counts["elf cross-built"] + counts["elf exempt (documented)"]) / total
+        backed = 100.0 * (counts["elf cross-built"] + counts["elf ledger-proven"]) / total
+        with_ex = 100.0 * (counts["elf cross-built"] + counts["elf ledger-proven"]
+                           + counts["elf exempt (documented)"]) / total
         w("## Cross-compile figure\n\n"
           f"- **Strict** (`.comment` names crosstool-NG): {counts['elf cross-built']} of "
           f"{counts['elf']} ELF files = **{strict:.2f}%**\n"
-          f"- **With documented exemptions**: {counts['elf cross-built'] + counts['elf exempt (documented)']} "
+          f"- **Evidence-backed** (`.comment` or a matching build-ledger entry from a cross phase): "
+          f"{counts['elf cross-built'] + counts['elf ledger-proven']} of {counts['elf']} = "
+          f"**{backed:.2f}%**\n"
+          f"- **With documented exemptions** (evidence-backed plus files with no evidence that are "
+          f"exempt by reason): "
+          f"{counts['elf cross-built'] + counts['elf ledger-proven'] + counts['elf exempt (documented)']} "
           f"of {counts['elf']} = **{with_ex:.2f}%**\n"
           f"- Not cross-built and not exempt: {counts['elf other-tool'] + counts['elf no-provenance']}\n\n")
+        if ledger_proven:
+            w("### Ledger-proven files\n\nNo `.comment`, but the build ledger has a matching "
+              "sha256 entry from a cross phase. This is evidence of how the file was installed, "
+              "not a compiler stamp.\n\n| Component | Files | Example |\n|---|---:|---|\n")
+            for comp, rels in sorted(ledger_proven.items()):
+                w(f"| `{comp}` | {len(rels)} | `{rels[0]}` |\n")
+            w("\n")
+        if ledger_mismatch:
+            w("### Ledger entries that do NOT prove the file\n\n| File | Why |\n|---|---|\n")
+            for rel, why in ledger_mismatch[:50]:
+                w(f"| `{rel}` | {why} |\n")
+            w("\n")
         if exempt:
             w("### Documented exemptions\n\n| Reason | Files | Why |\n|---|---:|---|\n")
             for key, rels in sorted(exempt.items()):
@@ -263,13 +359,15 @@ def main():
     if uid and gid:
         os.chown(a.out, int(uid), int(gid))
     print(f"wrote {a.out}")
-    for k in ("entries", "elf", "elf cross-built", "elf exempt (documented)", "elf other-tool",
-              "elf no-provenance"):
+    for k in ("entries", "elf", "elf cross-built", "elf ledger-proven", "elf exempt (documented)",
+              "elf other-tool", "elf no-provenance", "ledger mismatch"):
         print(f"  {k}: {counts[k]}")
     tot = counts["elf"] or 1
     print(f"  strict cross-built: {100.0 * counts['elf cross-built'] / tot:.2f}%")
+    print(f"  evidence-backed (comment or ledger): "
+          f"{100.0 * (counts['elf cross-built'] + counts['elf ledger-proven']) / tot:.2f}%")
     print(f"  with documented exemptions: "
-          f"{100.0 * (counts['elf cross-built'] + counts['elf exempt (documented)']) / tot:.2f}%")
+          f"{100.0 * (counts['elf cross-built'] + counts['elf ledger-proven'] + counts['elf exempt (documented)']) / tot:.2f}%")
 
 
 if __name__ == "__main__":
