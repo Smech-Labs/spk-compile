@@ -2847,17 +2847,15 @@ GSETTINGS_SCHEMAS_VER = "47.1"
 GSETTINGS_SCHEMAS_URL = (f"https://download.gnome.org/sources/gsettings-desktop-schemas/"
                          f"{GSETTINGS_SCHEMAS_VER.split('.')[0]}/"
                          f"gsettings-desktop-schemas-{GSETTINGS_SCHEMAS_VER}.tar.xz")
-LIBMD_VER       = "1.1.0"
-LIBBSD_VER      = "0.12.2"
 LZ4_VER         = "1.10.0"
 BROTLI_VER      = "1.1.0"
 GRAPHITE2_VER   = "1.3.14"
 
 def phase_base_libs(target):
     """Cross-build the base libraries that used to be copied from the build
-    container and that no other phase builds: libmd, libbsd, lz4, brotli,
-    graphite2. Runs after cross-deps (needs zlib)."""
-    log_phase("base-libs", "Cross-build former container-harvest libraries (libbsd, lz4, brotli, graphite2)")
+    container and that no other phase builds: lz4, brotli, graphite2. Runs
+    after cross-deps (needs zlib)."""
+    log_phase("base-libs", "Cross-build former container-harvest libraries (lz4, brotli, graphite2)")
     before_snapshot = _snapshot_tree(target)
     src    = sources(target)
     prefix = f"{target}/usr"
@@ -2899,9 +2897,10 @@ def phase_base_libs(target):
                       env=env, build_dir=os.path.join(BUILD_TMP, f"baselibs-{name}-build"),
                       pkg_name=name, cross=True)
 
-    # libmd before libbsd (libbsd links libmd for its MD5/SHA wrappers).
-    autotools("libmd", f"https://libbsd.freedesktop.org/releases/libmd-{LIBMD_VER}.tar.xz")
-    autotools("libbsd", f"https://libbsd.freedesktop.org/releases/libbsd-{LIBBSD_VER}.tar.xz")
+    # libmd/libbsd are NOT built: their only consumer was Ubuntu's own
+    # libXdmcp copy (Debian builds it against libbsd for arc4random); our
+    # libXdmcp uses glibc 2.41's arc4random. libbsd also fails to build
+    # against elfutils' <nlist.h> in the target include dir.
 
     # lz4: plain Makefile.
     log("base-libs: lz4", color=YELLOW)
@@ -13540,7 +13539,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     # cross-deps' own SPIRV-Tools sub-build needs real cmake.
     ("cmake-bootstrap",    phase_cmake_bootstrap,        f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
     ("cross-deps",         phase_cross_deps,             "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd/kmod/pam/xkbcommon from it too"),
-    ("base-libs",          phase_base_libs,              "Cross-build former container-harvest libraries (libbsd, lz4, brotli, graphite2)"),
+    ("base-libs",          phase_base_libs,              "Cross-build former container-harvest libraries (lz4, brotli, graphite2)"),
     ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("dbus-systemd",    phase_dbus_systemd,              "Rebuild dbus with systemd support"),
     ("glib",           phase_glib,                      f"Cross-build glib {GLIB_VER}"),
@@ -13637,7 +13636,7 @@ SMECHOS_RC4_MINIMAL_PHASES = [
     ("etc",             phase_write_etc,                 "Write /etc skeleton"),
     ("cmake-bootstrap",  phase_cmake_bootstrap,          f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
     ("cross-deps",       phase_cross_deps,               "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd from it"),
-    ("base-libs",        phase_base_libs,                "Cross-build former container-harvest libraries (libbsd, lz4, brotli, graphite2)"),
+    ("base-libs",        phase_base_libs,                "Cross-build former container-harvest libraries (lz4, brotli, graphite2)"),
     ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("systemd-config",  phase_systemd_configure,         "Configure baseline systemd state"),
     ("locale",          phase_locale,                    "Generate en_US.UTF-8 locale"),
