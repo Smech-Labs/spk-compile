@@ -287,6 +287,18 @@ CROSS_SPIRV_TRANSLATOR_BUILD = f"{CROSS_SPIRV_TRANSLATOR_WORKDIR}/build"
 # subdirectory of it -- not a separate constant).
 CROSS_CLANG_SRC_INCLUDE = f"{CROSS_LLVM_WORKDIR}/llvm-project-llvmorg-20.1.2/clang/include"
 
+# The LLVM version bootstrap_cross_llvm.py builds (its LLVM_TAG) and the one
+# phase_mesa's _llvm_major gates and the clang include path above expect.
+# phase_cross_llvm checks llvm-config against it; tests/test_cross_llvm_phase.py
+# checks it against the bootstrap script's own LLVM_TAG.
+CROSS_LLVM_VERSION = "20.1.2"
+CROSS_LLVM_BOOTSTRAP = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                    "bootstrap_cross_llvm.py")
+# Present while a bootstrap run is in progress (or died). Partial output can
+# already contain llvm-config, so while this file exists the prerequisites are
+# not trusted and the (incremental) bootstrap runs again.
+CROSS_LLVM_RUNNING_MARKER = os.path.join(CROSS_LLVM_WORKDIR, ".bootstrap-running")
+
 # Source versions
 LINUX_VER      = "6.12.16"
 GRUB_VER       = "2.12"
@@ -4145,28 +4157,102 @@ def phase_libglvnd(target):
     _record_component_manifest(target, "libglvnd", target, before_snapshot, pkg_version=LIBGLVND_VER)
     log(f"libglvnd {LIBGLVND_VER} installed", color=GREEN)
 
+def _cross_llvm_missing():
+    """The (name, path) pairs of the three phase_mesa prerequisites that do not
+    exist yet. Empty list: nothing to build."""
+    return [(n, pth) for n, pth in (
+        ("CROSS_LLVM_CONFIG", CROSS_LLVM_CONFIG),
+        ("CROSS_CLANG_SRC_INCLUDE", CROSS_CLANG_SRC_INCLUDE),
+        ("CROSS_SPIRV_TRANSLATOR_BUILD/LLVMSPIRVLib.pc",
+         os.path.join(CROSS_SPIRV_TRANSLATOR_BUILD, "LLVMSPIRVLib.pc")),
+    ) if not os.path.exists(pth)]
+
+def _cross_llvm_verify_version():
+    """Fail unless CROSS_LLVM_CONFIG reports CROSS_LLVM_VERSION. phase_mesa's
+    _llvm_major gate and the clang include path both assume that version."""
+    try:
+        out = subprocess.run([CROSS_LLVM_CONFIG, "--version"],
+            capture_output=True, text=True, check=True).stdout.strip()
+    except (subprocess.CalledProcessError, OSError) as e:
+        err(f"{CROSS_LLVM_CONFIG} --version failed ({e}). The cross LLVM "
+            f"build in {CROSS_LLVM_WORKDIR} is broken or incomplete; delete "
+            f"it (or fix SMECHOS_LLVM_WORKDIR) and run phase 'cross-llvm' again.")
+    m = re.match(r"\d+\.\d+\.\d+", out)
+    if not m or m.group(0) != CROSS_LLVM_VERSION:
+        err(f"{CROSS_LLVM_CONFIG} reports LLVM {out!r}, but phase_mesa needs "
+            f"{CROSS_LLVM_VERSION} (the source tree in CROSS_CLANG_SRC_INCLUDE "
+            f"and its patch gates are for that version). Point "
+            f"SMECHOS_LLVM_WORKDIR at a {CROSS_LLVM_VERSION} build or remove "
+            f"{CROSS_LLVM_WORKDIR} and rebuild.")
+    return out
+
+def phase_cross_llvm(target):
+    log_phase("cross-llvm", f"Cross-build LLVM/Clang {CROSS_LLVM_VERSION} + SPIRV-LLVM-Translator (phase_mesa prerequisite)")
+    # Slow (hours) and one-time: the result lives in CROSS_LLVM_WORKDIR /
+    # CROSS_SPIRV_TRANSLATOR_WORKDIR, not in the target. Skipped when the
+    # prerequisites already exist (a hand-built or earlier workdir counts),
+    # unless a previous bootstrap run never finished. The runner's stamp keeps
+    # a finished run from ever being repeated.
+    interrupted = os.path.exists(CROSS_LLVM_RUNNING_MARKER)
+    missing = _cross_llvm_missing()
+    if not missing and not interrupted:
+        log(f"Cross LLVM prerequisites already present in {CROSS_LLVM_WORKDIR} "
+            f"and {CROSS_SPIRV_TRANSLATOR_WORKDIR}; nothing to build")
+    else:
+        if interrupted:
+            log("A previous bootstrap run did not finish; resuming it "
+                f"(remove {CROSS_LLVM_RUNNING_MARKER} only if you know the "
+                "workdir is complete)", color=YELLOW)
+        else:
+            log("Missing: " + ", ".join(n for n, _ in missing) +
+                f" -- running {os.path.basename(CROSS_LLVM_BOOTSTRAP)} "
+                "(hours, one time)", color=YELLOW)
+        gcc = os.path.join(CROSS_TOOLCHAIN_BIN, f"{CROSS_TRIPLET}-gcc")
+        if not os.path.exists(gcc):
+            err(f"Cross toolchain compiler {gcc} not found; the bootstrap "
+                f"builds with it. Set SMECHOS_TOOLCHAIN_PREFIX.")
+        for tool in ("cmake", "ninja", "curl", "tar", "git"):
+            if not shutil.which(tool):
+                err(f"'{tool}' not found on PATH; the cross LLVM bootstrap needs it")
+        # Run it as a child with this interpreter and pass our resolved paths
+        # explicitly. The script reads its settings from the environment at
+        # import time and its own defaults differ from ours (home directory,
+        # toolchain prefix), so importing it in-process would read the wrong
+        # values, and its sys.exit()/stdout stay out of ours this way.
+        env = dict(os.environ)
+        env["SMECHOS_LLVM_WORKDIR"] = CROSS_LLVM_WORKDIR
+        env["SMECHOS_SPIRV_TRANSLATOR_WORKDIR"] = CROSS_SPIRV_TRANSLATOR_WORKDIR
+        env["SMECHOS_TOOLCHAIN_PREFIX"] = CROSS_TOOLCHAIN_PREFIX
+        ensure(CROSS_LLVM_WORKDIR)
+        with open(CROSS_LLVM_RUNNING_MARKER, "w") as f:
+            f.write("bootstrap_cross_llvm.py started; removed when it finishes\n")
+        r = subprocess.run([sys.executable, CROSS_LLVM_BOOTSTRAP], env=env)
+        if r.returncode != 0:
+            err(f"bootstrap_cross_llvm.py failed (exit {r.returncode}). It is "
+                f"incremental: fix the cause and run phase 'cross-llvm' again.")
+        os.remove(CROSS_LLVM_RUNNING_MARKER)
+        still = _cross_llvm_missing()
+        if still:
+            err("bootstrap_cross_llvm.py finished but these are still "
+                "missing: " + ", ".join(f"{n} ({pth})" for n, pth in still))
+    ver = _cross_llvm_verify_version()
+    log(f"cross llvm-config reports {ver}")
+
 def phase_mesa(target):
     log_phase("mesa", f"Compile Mesa {MESA_VER}")
     # Task #72: fail loudly and early if the LLVM/Clang/SPIRV-Translator
     # cross-build prerequisites aren't present, instead of several hundred
     # ninja steps into a real build with a cryptic missing-header error
     # (that's exactly how bugs #28/#29 first surfaced). Point whoever hits
-    # this at the actual fix -- run bootstrap_cross_llvm.py once -- rather
+    # this at the actual fix -- phase cross-llvm -- rather
     # than a bare file-not-found.
-    for _name, _path in (
-        ("CROSS_LLVM_CONFIG", CROSS_LLVM_CONFIG),
-        ("CROSS_CLANG_SRC_INCLUDE", CROSS_CLANG_SRC_INCLUDE),
-        ("CROSS_SPIRV_TRANSLATOR_BUILD/LLVMSPIRVLib.pc",
-         os.path.join(CROSS_SPIRV_TRANSLATOR_BUILD, "LLVMSPIRVLib.pc")),
-    ):
-        if not os.path.exists(_path):
-            err(f"{_name} not found at {_path!r}. phase_mesa needs a "
-                f"cross-built LLVM/Clang/SPIRV-Translator prerequisite that "
-                f"spk-compile.py does not build itself -- run "
-                f"bootstrap_cross_llvm.py once (see its own docstring), then "
-                f"export SMECHOS_LLVM_WORKDIR / "
-                f"SMECHOS_SPIRV_TRANSLATOR_WORKDIR to point at its output "
-                f"before retrying.")
+    for _name, _path in _cross_llvm_missing():
+        err(f"{_name} not found at {_path!r}. phase_mesa needs the "
+            f"cross-built LLVM/Clang/SPIRV-Translator prerequisite, which "
+            f"phase 'cross-llvm' builds (it runs before 'mesa' in the full "
+            f"profile). Run it first: spk-compile.py <profile> "
+            f"--phase cross-llvm. SMECHOS_LLVM_WORKDIR / "
+            f"SMECHOS_SPIRV_TRANSLATOR_WORKDIR move where it builds.")
     src     = sources(target)
     tarball = os.path.join(src, f"mesa-{MESA_VER}.tar.xz")
     download(MESA_URL, tarball)
@@ -13814,6 +13900,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("desktop-cross-deps", phase_desktop_cross_deps,     "Cross-build openssl, bzip2, hunspell, libical, libsecret, libva, zxing-cpp"),
     ("media-cross-deps",   phase_media_cross_deps,       "Cross-build libvpx, ffmpeg 6.1, FreeRDP 3 (server)"),
     ("icu",                phase_icu,                    f"Cross-build ICU {ICU_VER}"),
+    ("cross-llvm",      phase_cross_llvm,                f"Cross-build LLVM/Clang {CROSS_LLVM_VERSION} + SPIRV-LLVM-Translator (hours, one time; no-op when present)"),
     ("mesa",            phase_mesa,                      "Compile Mesa stack"),
     # final-cross-deps moved ahead of qt-deps: Qt's PrintSupport needs the
     # libcups headers it installs (they used to be copied from the build

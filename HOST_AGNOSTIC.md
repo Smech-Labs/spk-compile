@@ -42,6 +42,31 @@ wrapper before use.
 Remaining build-machine use is build-time only: the host tools that
 `--preflight` checks.
 
+## Cross LLVM prerequisite (phase `cross-llvm`)
+
+Mesa's OpenCL support needs a cross-built LLVM/Clang 20.1.2 and a
+SPIRV-LLVM-Translator. They are built by `bootstrap_cross_llvm.py`, which
+the `cross-llvm` phase runs for you. It sits right before `mesa`.
+
+- If `cross-build/bin/llvm-config`, the clang source headers and
+  `LLVMSPIRVLib.pc` all exist, the phase builds nothing.
+- Otherwise it runs the bootstrap script with the same Python, into
+  `SMECHOS_LLVM_WORKDIR` and `SMECHOS_SPIRV_TRANSLATOR_WORKDIR`
+  (same defaults as `phase_mesa`). It passes those paths and
+  `SMECHOS_TOOLCHAIN_PREFIX` to the script explicitly, so both agree.
+- It is slow (hours). The phase stamp stops a finished run from repeating.
+  While the script runs, `.bootstrap-running` exists in the LLVM workdir. If
+  the run dies, the next run sees it and resumes (the script is incremental)
+  instead of trusting half-built output.
+- Afterwards `llvm-config --version` must report 20.1.2, or the phase fails.
+- It needs the cross toolchain and host `cmake`, `ninja`, `curl`, `tar`, `git`.
+- `SMECHOS_LLVM_NINJA_TARGETS` is passed through. A full `all` build of the
+  static LLVM tools needs a lot of disk; see the script for the target list
+  the cloud run uses.
+
+Not verified: the bootstrap script itself has not been run end to end on a
+clean machine (see its docstring). The tests fake it.
+
 ## Running on any distro
 
 ```
