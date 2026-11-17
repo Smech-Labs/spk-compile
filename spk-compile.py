@@ -12681,27 +12681,31 @@ def phase_gtk3(target):
             _csource_swapped.append((_dst, os.path.join(GDK_PIXBUF_TOOLS_REAL, _t)))
 
     only = {n for n in os.environ.get("GTK3_ONLY", "").split(",") if n}
-    for name, ver, url, margs in pkgs:
-        if only and name not in only:
-            continue
-        if name in ("at-spi2-core", "gtk3") and not _csource_swapped:
-            _csource_stage()
-        tar = os.path.join(src, os.path.basename(url))
-        download(url, tar)
-        sdir = os.path.join(BUILD_TMP, f"{name}-src")
-        bdir = os.path.join(BUILD_TMP, f"{name}-build")
-        shutil.rmtree(sdir, ignore_errors=True)
-        shutil.rmtree(bdir, ignore_errors=True)
-        extract(tar, sdir)
-        meson_install(sdir, prefix, extra_args=margs + ["-Dlibdir=lib"],
-                      env=env, build_dir=bdir, cross_file=_meson_cross_file(),
-                      pkg_name=name, pkg_version=ver)
-        log(f"gtk3: {name} {ver} installed", color=GREEN)
+    try:
+        for name, ver, url, margs in pkgs:
+            if only and name not in only:
+                continue
+            if name in ("at-spi2-core", "gtk3") and not _csource_swapped:
+                _csource_stage()
+            tar = os.path.join(src, os.path.basename(url))
+            download(url, tar)
+            sdir = os.path.join(BUILD_TMP, f"{name}-src")
+            bdir = os.path.join(BUILD_TMP, f"{name}-build")
+            shutil.rmtree(sdir, ignore_errors=True)
+            shutil.rmtree(bdir, ignore_errors=True)
+            extract(tar, sdir)
+            meson_install(sdir, prefix, extra_args=margs + ["-Dlibdir=lib"],
+                          env=env, build_dir=bdir, cross_file=_meson_cross_file(),
+                          pkg_name=name, pkg_version=ver)
+            log(f"gtk3: {name} {ver} installed", color=GREEN)
+    finally:
+        # Put the target's ELF back even when a build above fails (err() exits),
+        # so a stopped run never leaves the build-machine wrapper in the image.
+        for _dst, _real in _csource_swapped:
+            shutil.copy2(_real, _dst)
 
     for _t in _staged_tools:
         os.remove(_t)
-    for _dst, _real in _csource_swapped:
-        shutil.copy2(_real, _dst)
     if _schemas_dir_new:
         try:
             os.rmdir(os.path.dirname(_schemas_dst))
