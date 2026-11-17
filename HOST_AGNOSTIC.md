@@ -21,9 +21,16 @@ twice: Ubuntu's copy in `/usr/lib/x86_64-linux-gnu`, ours in `/usr/lib`.
 | 2 | Remove the bulk libdir copy and every stand-in (kmod, dbus, PAM, nsswitch.conf, /etc/fonts, /etc/security); cross-build what no phase built (`base-libs`: lz4, brotli, graphite2) | done in code, build test running |
 | 3 | Headers and data from our builds or upstream (X11/SM/ICE, cups, VA-API, parted verified from phases; Boost headers and gsettings-desktop-schemas from upstream); `final-cross-deps` moved before `qt-deps` | done in code, build test running |
 
+GLib build tools (gdbus-codegen, glib-mkenums, glib-genmarshal,
+glib-compile-resources, glib-compile-schemas, gio-querymodules) come from the
+`glib-tools` phase: glib 2.80.5 cross-built into its own prefix under
+`SMECHOS_BUILD_TMP/glib-tools`, outside the image. The build machine's glib
+tools are never used. (Fedora 46's own gdbus-codegen wrote
+`g_variant_builder_init_static()` calls, a glib 2.84 API, and NetworkManager
+failed to compile against the target's glib 2.80.5.)
+
 Remaining build-machine use is build-time only: the host tools that
-`--preflight` checks, and GLib code generators staged while a package builds
-(moved out again by `container-fallback`).
+`--preflight` checks.
 
 ## Running on any distro
 

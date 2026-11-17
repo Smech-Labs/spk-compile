@@ -970,7 +970,7 @@ def _cross_exe_wrapper():
 
 # Bump when _meson_cross_file()'s content changes, so a cached file from an
 # older revision in the bind-mounted BUILD_TMP is regenerated.
-_MESON_CROSS_FILE_REV = "meson-cross-file-rev: 3 (host glib tools pinned, target-only pkg_config_libdir)"
+_MESON_CROSS_FILE_REV = "meson-cross-file-rev: 4 (cross-built glib tools pinned, target-only pkg_config_libdir)"
 
 # Target root of the running build (set by cmd_build/cmd_iso). The meson
 # cross file and the CMake toolchain file seal host-machine dependency
@@ -982,8 +982,28 @@ def _target_pc_dirs(target):
     prefix = f"{target}/usr"
     return [f"{prefix}/lib/{MULTIARCH_TRIPLET}/pkgconfig", f"{prefix}/lib/pkgconfig",
             f"{prefix}/share/pkgconfig"]
-_HOST_GLIB_TOOLS = ("glib-compile-resources", "glib-compile-schemas", "glib-mkenums",
-                    "glib-genmarshal", "gdbus-codegen", "gio-querymodules")
+# Build-time glib tools come from phase_glib_tools: glib {GLIB_VER} cross-built
+# into its own prefix, never the build machine's glib. A host's gdbus-codegen
+# writes code for the HOST's glib (Fedora 46's emits
+# g_variant_builder_init_static(), new in 2.84), which then fails to compile
+# against the target's glib 2.80.5.
+GLIB_TOOLS_PREFIX = os.path.join(BUILD_TMP, "glib-tools", "usr")
+GLIB_TOOLS_BIN = os.path.join(BUILD_TMP, "glib-tools", "bin")
+_GLIB_PY_TOOLS = ("gdbus-codegen", "glib-mkenums", "glib-genmarshal")
+_GLIB_ELF_TOOLS = ("glib-compile-resources", "glib-compile-schemas", "gio-querymodules")
+_GLIB_TOOLS = _GLIB_ELF_TOOLS + _GLIB_PY_TOOLS
+
+
+def _glib_tools_ready():
+    return all(os.access(os.path.join(GLIB_TOOLS_BIN, t), os.X_OK) for t in _GLIB_TOOLS)
+
+
+def _activate_glib_tools():
+    """Put the cross-built glib tools first on PATH, so builds that look the
+    tools up by name (autotools, scripts) get them, not the host's."""
+    if _glib_tools_ready():
+        parts = [p for p in os.environ.get("PATH", "").split(":") if p and p != GLIB_TOOLS_BIN]
+        os.environ["PATH"] = ":".join([GLIB_TOOLS_BIN] + parts)
 
 def _meson_cross_file():
     """Generate (once per process) a Meson cross-file pointing at the
@@ -1025,30 +1045,34 @@ def _meson_cross_file():
         if (f"llvm-config = '{CROSS_LLVM_CONFIG}'" in cached_txt
                 and os.path.isfile(CROSS_LLVM_CONFIG)
                 and _MESON_CROSS_FILE_REV in cached_txt
-                and f"# target: {CURRENT_TARGET}\n" in cached_txt):
+                and f"# target: {CURRENT_TARGET}\n" in cached_txt
+                and f"# glib-tools: {_glib_tools_ready()}\n" in cached_txt):
             return path
         log(f"Stale {path} (doesn't match this process's CROSS_LLVM_CONFIG "
             f"= {CROSS_LLVM_CONFIG}, or that file doesn't exist here) "
             "-- regenerating.", color=YELLOW)
     ensure(BUILD_TMP)
     wrapper = _cross_exe_wrapper()
-    # Build-time glib tools: always the build machine's own. Meson's gnome
-    # module (find_tool) checks the machine file's [binaries] BEFORE the
-    # gio-2.0/glib-2.0 pkg-config variables, which point at the TARGET's
-    # {target}/usr/bin once glib is cross-built (phase_glib) -- running
-    # those target ELF tools on the build machine would be exactly the
-    # implicit, unwrapped target execution _cross_exe_wrapper() exists to
-    # rule out. Host glib is 2.80.x, same series as phase_glib's, so the
-    # resource/schema formats match. Missing tools are simply left out.
+    # Build-time glib tools: the wrappers phase_glib_tools writes around its
+    # own cross-built glib {GLIB_VER} (ELF tools run through
+    # _cross_exe_wrapper(), the Python codegen scripts through python3).
+    # Meson's gnome module (find_tool) checks the machine file's [binaries]
+    # BEFORE the gio-2.0/glib-2.0 pkg-config variables, which point at the
+    # TARGET's {target}/usr/bin -- running those directly would be the
+    # implicit, unwrapped target execution _cross_exe_wrapper() rules out.
+    # The build machine's glib tools are never used. Before
+    # phase_glib_tools has run, no glib tools are pinned (nothing that early
+    # needs them).
     glib_tools = ("\n" + " " * 12).join(
-        f"{t} = '{shutil.which(t)}'" for t in _HOST_GLIB_TOOLS if shutil.which(t))
+        f"{t} = '{os.path.join(GLIB_TOOLS_BIN, t)}'" for t in _GLIB_TOOLS) if _glib_tools_ready() else ""
     # Host-machine pkg-config lookups see ONLY the target root (meson applies
     # pkg_config_libdir to host-machine deps; native: true deps still use the
     # build machine's own pkg-config path).
     _pcl = ", ".join(f"'{d}'" for d in _target_pc_dirs(CURRENT_TARGET)) if CURRENT_TARGET else ""
     _pcl_line = f"pkg_config_libdir = [{_pcl}]" if _pcl else ""
     with open(path, "w") as f:
-        f.write(f"# {_MESON_CROSS_FILE_REV}\n# target: {CURRENT_TARGET}\n")
+        f.write(f"# {_MESON_CROSS_FILE_REV}\n# target: {CURRENT_TARGET}\n"
+                f"# glib-tools: {_glib_tools_ready()}\n")
         f.write(textwrap.dedent(f"""\
             [binaries]
             c = '{CROSS_TRIPLET}-gcc'
@@ -3526,10 +3550,10 @@ def phase_glib(target):
     libsecret block, the staging hacks in phase_polkit/phase_gtk3).
 
     2.80.x on purpose: the container's own glib is 2.80.0 (Ubuntu 24.04),
-    so every consumer built against those headers keeps the same ABI, and
-    the build machine's glib-compile-resources/-schemas -- pinned in
-    _meson_cross_file() -- write the same formats. glib 2.82+ also needs
-    meson >= 1.4 and the image has 1.3.2.
+    so every consumer built against those headers keeps the same ABI. The
+    build-time glib tools are this same version, cross-built by
+    phase_glib_tools. glib 2.82+ also needs meson >= 1.4 and the image has
+    1.3.2.
 
     Installs into {target}/usr/lib (-Dlibdir=lib). The Debian libglib-2.0
     copy in the multiarch dir is replaced by phase replace-shadowed-libs;
@@ -3552,6 +3576,79 @@ def phase_glib(target):
                                       "gio-unix-2.0", "gmodule-2.0"),
                              "glib's meson install did not produce its .pc files")
     log(f"glib {GLIB_VER} installed", color=GREEN)
+
+
+def phase_glib_tools(target):
+    """Cross-build glib {GLIB_VER} a second time, into its own prefix
+    (GLIB_TOOLS_PREFIX, outside the image), as the build-time glib tools:
+    gdbus-codegen, glib-mkenums, glib-genmarshal, glib-compile-resources,
+    glib-compile-schemas, gio-querymodules.
+
+    These used to be the build machine's own. That only worked while the
+    build machine had glib 2.80 like the target (Ubuntu 24.04): on Fedora 46
+    the host gdbus-codegen generated g_variant_builder_init_static() calls
+    (glib 2.84+) and NetworkManager failed to compile against glib 2.80.5.
+    Now the tools always match the target's glib, on any distro.
+
+    GLIB_TOOLS_BIN gets small wrappers: the Python tools run with python3
+    (gdbus-codegen finds its codegen package relative to its own bin dir),
+    the ELF tools run through _cross_exe_wrapper() against the cross
+    toolchain's glibc, with this prefix's and the target's libs on the
+    library path. _meson_cross_file() pins the wrappers, and they go first
+    on PATH (_activate_glib_tools()).
+    """
+    log_phase("glib-tools", f"Cross-build glib {GLIB_VER} build tools")
+    env = _cross_deps_env(target)
+    tools_root = os.path.dirname(GLIB_TOOLS_PREFIX)
+    shutil.rmtree(tools_root, ignore_errors=True)
+    tar = os.path.join(sources(target), os.path.basename(GLIB_URL))
+    download(GLIB_URL, tar)
+    sdir = os.path.join(BUILD_TMP, "glib-tools-src")
+    bdir = os.path.join(BUILD_TMP, "glib-tools-build")
+    shutil.rmtree(sdir, ignore_errors=True)
+    shutil.rmtree(bdir, ignore_errors=True)
+    extract(tar, sdir)
+    meson_install(sdir, GLIB_TOOLS_PREFIX, extra_args=GLIB_MESON_ARGS + ["-Dlibdir=lib"],
+                  env=env, build_dir=bdir, cross_file=_meson_cross_file())
+    missing = [t for t in _GLIB_TOOLS
+               if not os.path.isfile(os.path.join(GLIB_TOOLS_PREFIX, "bin", t))]
+    if missing:
+        err(f"glib-tools: the cross-built glib did not install {', '.join(missing)}")
+
+    exe_wrapper = _cross_exe_wrapper()
+    libpath = ":".join([f"{GLIB_TOOLS_PREFIX}/lib", f"{target}/usr/lib",
+                        f"{target}/usr/lib/{MULTIARCH_TRIPLET}"])
+    ensure(GLIB_TOOLS_BIN)
+    for t in _GLIB_TOOLS:
+        real = os.path.join(GLIB_TOOLS_PREFIX, "bin", t)
+        if t in _GLIB_PY_TOOLS:
+            body = f'exec python3 "{real}" "$@"\n'
+        else:
+            body = f'LD_LIBRARY_PATH="{libpath}" exec "{exe_wrapper}" "{real}" "$@"\n'
+        wpath = os.path.join(GLIB_TOOLS_BIN, t)
+        with open(wpath, "w") as f:
+            f.write("#!/bin/sh\n# Generated by phase_glib_tools() -- cross-built "
+                    f"glib {GLIB_VER} tool.\n" + body)
+        os.chmod(wpath, 0o755)
+
+    # Each tool must run on this build machine, and gdbus-codegen must be
+    # the target's glib version.
+    for t in _GLIB_TOOLS:
+        # gio-querymodules has no --help: with no arguments it prints its
+        # usage and exits 1. A loader failure would be 127.
+        args = [] if t == "gio-querymodules" else ["--help"]
+        ok = (0, 1) if t == "gio-querymodules" else (0,)
+        r = subprocess.run([os.path.join(GLIB_TOOLS_BIN, t)] + args,
+                           capture_output=True, text=True)
+        if r.returncode not in ok:
+            err(f"glib-tools: {t} --help failed (exit {r.returncode}): "
+                f"{(r.stderr or r.stdout).strip()[:300]}")
+    r = subprocess.run([os.path.join(GLIB_TOOLS_BIN, "gdbus-codegen"), "--version"],
+                       capture_output=True, text=True)
+    if r.stdout.strip() != GLIB_VER:
+        err(f"glib-tools: gdbus-codegen reports {r.stdout.strip()!r}, expected {GLIB_VER}")
+    _activate_glib_tools()
+    log(f"glib-tools: glib {GLIB_VER} build tools ready in {GLIB_TOOLS_BIN}", color=GREEN)
 
 
 def phase_netlibs(target):
@@ -3743,11 +3840,12 @@ def phase_networkmanager(target):
     shutil.rmtree(sdir, ignore_errors=True)
     extract(tar, sdir)
 
-    # glib's code generators are scripts that meson runs on THIS container;
-    # stage the host copies temporarily, same as phase_gtk3.
+    # glib's code generators: the cross-built ones from phase_glib_tools
+    # (also pinned in the meson cross file), staged temporarily where the
+    # glib .pc variables point, same as phase_gtk3.
     staged = []
     for tool in ("glib-genmarshal", "gdbus-codegen", "glib-mkenums", "glib-compile-resources"):
-        src_tool, dst_tool = f"/usr/bin/{tool}", os.path.join(prefix, "bin", tool)
+        src_tool, dst_tool = os.path.join(GLIB_TOOLS_BIN, tool), os.path.join(prefix, "bin", tool)
         if os.path.isfile(src_tool) and not os.path.lexists(dst_tool):
             ensure(os.path.dirname(dst_tool))
             shutil.copy2(src_tool, dst_tool)
@@ -3862,13 +3960,13 @@ def phase_polkit(target):
     # --- polkit ---
     # polkit's meson.build resolves glib-genmarshal / gdbus-codegen / glib-mkenums
     # through glib-2.0.pc / gio-2.0.pc variables, which point at {target}/usr/bin
-    # (same situation as AppStream's glib tools in phase_kde). They are
-    # architecture-independent codegen scripts run on THIS container, so stage
-    # the host copies for the build and remove the ones added here afterwards.
+    # (same situation as AppStream's glib tools in phase_kde). Stage the
+    # cross-built tools from phase_glib_tools for the build and remove the
+    # ones added here afterwards.
     _staged_tools = []
     for _tool in ("glib-genmarshal", "gdbus-codegen", "glib-mkenums",
                   "glib-compile-resources", "glib-compile-schemas"):
-        _src_tool = f"/usr/bin/{_tool}"
+        _src_tool = os.path.join(GLIB_TOOLS_BIN, _tool)
         _dst_tool = os.path.join(prefix, "bin", _tool)
         if os.path.isfile(_src_tool) and not os.path.lexists(_dst_tool):
             ensure(os.path.dirname(_dst_tool))
@@ -8966,27 +9064,15 @@ def phase_plasma_discover(target):
     # source into {target}/usr, not apt-installed) resolve to
     # {target}/usr/bin/... specifically -- confirmed via the exact configure
     # errors ("Program /mnt/.../usr/bin/glib-mkenums found: NO", then the
-    # same for glib-compile-resources once that one was fixed). These are
-    # build-time codegen tools that run directly on THIS container (never
-    # cross-executed on target hardware), so the host's own copies are
-    # correct as-is -- glib-mkenums is a pure architecture-independent
-    # Python script; glib-compile-resources/glib-compile-schemas are native
-    # x86_64 ELF binaries dynamically linked against the container's own
-    # libc/libglib, which matches this container's own architecture, so
-    # that's fine too. glib-compile-schemas copied preemptively alongside
-    # (same tool family, same gap, likely needed next).
-    _glib_tools_stamp = "kde-discover-glib-build-tools"
-    if not _phase_done(_profile, _glib_tools_stamp):
-        _dst_bindir = os.path.join(target, "usr", "bin")
-        ensure(_dst_bindir)
-        for _tool in ("glib-mkenums", "glib-compile-resources", "glib-compile-schemas"):
-            _src_tool = f"/usr/bin/{_tool}"
-            _dst_tool = os.path.join(_dst_bindir, _tool)
-            if os.path.isfile(_src_tool) and not os.path.isfile(_dst_tool):
-                shutil.copy2(_src_tool, _dst_tool)
-                os.chmod(_dst_tool, 0o755)
-        _mark_done(_profile, _glib_tools_stamp)
-        log("Copied glib-mkenums/glib-compile-resources/glib-compile-schemas into target rootfs", color=GREEN)
+    # same for glib-compile-resources once that one was fixed).
+    # No longer copied from the build machine: phase_glib installs the
+    # target's own tools at those paths, and meson runs the cross-built
+    # build-time ones from phase_glib_tools (pinned in the cross file).
+    _missing_gt = [t for t in ("glib-mkenums", "glib-compile-resources", "glib-compile-schemas")
+                   if not os.path.isfile(os.path.join(target, "usr", "bin", t))]
+    if _missing_gt or not _glib_tools_ready():
+        err(f"Discover/AppStream: glib tools missing (target: {', '.join(_missing_gt) or 'ok'}; "
+            f"build tools ready: {_glib_tools_ready()}) -- run phases glib and glib-tools first")
 
     # AppStream
     url     = f"https://www.freedesktop.org/software/appstream/releases/AppStream-{APPSTREAM_VER}.tar.xz"
@@ -12429,14 +12515,16 @@ def phase_gtk3(target):
         run(["make", "install", f"DESTDIR={target}"], cwd=sdir, env=env)
         log(f"gtk3: {name} {ver} installed", color=GREEN)
 
-    # glib's code generators are architecture-independent scripts that the
-    # meson builds below run on THIS container; their pkg-config variables
-    # point into {target}/usr/bin, so stage the host copies temporarily.
+    # glib's code generators that the meson builds below run; their
+    # pkg-config variables point into {target}/usr/bin, so stage the
+    # cross-built ones from phase_glib_tools temporarily.
+    # (gdk-pixbuf-csource is not a glib tool and still comes from the host.)
     _staged_tools = []
     for _tool in ("glib-genmarshal", "gdbus-codegen", "glib-mkenums",
                   "glib-compile-resources", "glib-compile-schemas",
                   "gdk-pixbuf-csource"):
-        _src_tool = f"/usr/bin/{_tool}"
+        _src_tool = (f"/usr/bin/{_tool}" if _tool == "gdk-pixbuf-csource"
+                     else os.path.join(GLIB_TOOLS_BIN, _tool))
         _dst_tool = os.path.join(prefix, "bin", _tool)
         if os.path.isfile(_src_tool) and not os.path.lexists(_dst_tool):
             ensure(os.path.dirname(_dst_tool))
@@ -12448,9 +12536,10 @@ def phase_gtk3(target):
     # multiarch libdir, where only a container host would have it.
     _schemas_dst = os.path.join(prefix, "lib", "x86_64-linux-gnu", "glib-2.0", "glib-compile-schemas")
     _schemas_dir_new = not os.path.isdir(os.path.dirname(_schemas_dst))
-    if not os.path.lexists(_schemas_dst) and os.path.isfile("/usr/bin/glib-compile-schemas"):
+    _schemas_src = os.path.join(GLIB_TOOLS_BIN, "glib-compile-schemas")
+    if not os.path.lexists(_schemas_dst) and os.path.isfile(_schemas_src):
         ensure(os.path.dirname(_schemas_dst))
-        shutil.copy2("/usr/bin/glib-compile-schemas", _schemas_dst)
+        shutil.copy2(_schemas_src, _schemas_dst)
         os.chmod(_schemas_dst, 0o755)
         _staged_tools.append(_schemas_dst)
 
@@ -12469,7 +12558,7 @@ def phase_gtk3(target):
                     if not _m or os.path.lexists(_m.group(1)):
                         continue
                     _base = os.path.basename(_m.group(1))
-                    for _cand in (f"/usr/bin/{_base}", f"/usr/lib/x86_64-linux-gnu/glib-2.0/{_base}"):
+                    for _cand in (os.path.join(GLIB_TOOLS_BIN, _base),):
                         if os.path.isfile(_cand):
                             ensure(os.path.dirname(_m.group(1)))
                             shutil.copy2(_cand, _m.group(1))
@@ -13598,6 +13687,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("dbus-systemd",    phase_dbus_systemd,              "Rebuild dbus with systemd support"),
     ("glib",           phase_glib,                      f"Cross-build glib {GLIB_VER}"),
+    ("glib-tools",     phase_glib_tools,                f"Cross-build glib {GLIB_VER} build tools (gdbus-codegen, glib-compile-*, ...)"),
     ("netlibs",        phase_netlibs,                   "Cross-build libnl3 and libndp"),
     ("gnutls",         phase_gnutls,                    "Cross-build the gnutls chain"),
     ("iwd",            phase_iwd,                       "Cross-build ncurses, readline, ell, iwd and iw"),
@@ -13762,11 +13852,6 @@ HOST_TOOLS = (
     (("sassc",), None, "Breeze GTK theme"),
     (("glslangValidator",), None, "Mesa Vulkan shaders"),
     (("wayland-scanner",), None, "wayland protocol codegen"),
-    (("glib-compile-schemas",), None, "GLib codegen (staged into target builds)"),
-    (("glib-compile-resources",), None, "GLib codegen"),
-    (("glib-mkenums",), None, "GLib codegen"),
-    (("glib-genmarshal",), None, "GLib codegen"),
-    (("gdbus-codegen",), None, "GLib codegen"),
     (("tic",), None, "ncurses terminfo"),
     (("mksquashfs",), None, "live ISO"),
     (("xorriso",), None, "ISO image"),
@@ -13894,6 +13979,7 @@ def cmd_preflight():
 def cmd_build(profile, target, only_phase=None):
     global PLASMA_VER, KF6_VER, PLASMA_URL, KF6_URL, CURRENT_TARGET
     CURRENT_TARGET = os.path.abspath(target)
+    _activate_glib_tools()
     problems = host_preflight(quiet=True)
     if problems and os.environ.get("SMECHOS_SKIP_PREFLIGHT") != "1":
         err("Host preflight failed (run `spk-compile.py --preflight` for the full "
