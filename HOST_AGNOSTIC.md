@@ -29,6 +29,16 @@ tools are never used. (Fedora 46's own gdbus-codegen wrote
 `g_variant_builder_init_static()` calls, a glib 2.84 API, and NetworkManager
 failed to compile against the target's glib 2.80.5.)
 
+gdk-pixbuf-csource is not a glib tool. It is built with gdk-pixbuf in the
+`gtk3` phase, for the target. The phase copies the target ELF to
+`SMECHOS_BUILD_TMP/gdk-pixbuf-tools/real` and writes a wrapper in
+`SMECHOS_BUILD_TMP/gdk-pixbuf-tools/bin` that runs it through the cross
+toolchain's loader (`--library-path`, never `LD_LIBRARY_PATH`), like the glib
+ELF tools. The wrapper replaces the ELF in the staging root only while
+at-spi2-core and gtk3 build, then the ELF is put back. The build machine's
+`/usr/bin/gdk-pixbuf-csource` is never used. A `--help` run checks the
+wrapper before use.
+
 Remaining build-machine use is build-time only: the host tools that
 `--preflight` checks.
 
