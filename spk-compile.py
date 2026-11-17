@@ -3646,10 +3646,13 @@ def phase_glib_tools(target):
         if r.returncode not in ok:
             err(f"glib-tools: {t} --help failed (exit {r.returncode}): "
                 f"{(r.stderr or r.stdout).strip()[:300]}")
-    r = subprocess.run([os.path.join(GLIB_TOOLS_BIN, "gdbus-codegen"), "--version"],
-                       capture_output=True, text=True)
-    if r.stdout.strip() != GLIB_VER:
-        err(f"glib-tools: gdbus-codegen reports {r.stdout.strip()!r}, expected {GLIB_VER}")
+    # glib 2.80's gdbus-codegen has no --version; its version is in the
+    # codegen package it loads (relative to its bin dir).
+    _cfg = os.path.join(GLIB_TOOLS_PREFIX, "share", "glib-2.0", "codegen", "config.py")
+    with open(_cfg) as f:
+        _m = re.search(r'^VERSION = "([^"]+)"', f.read(), re.M)
+    if not _m or _m.group(1) != GLIB_VER:
+        err(f"glib-tools: gdbus-codegen is {_m.group(1) if _m else 'unknown'}, expected {GLIB_VER}")
     _activate_glib_tools()
     log(f"glib-tools: glib {GLIB_VER} build tools ready in {GLIB_TOOLS_BIN}", color=GREEN)
 
