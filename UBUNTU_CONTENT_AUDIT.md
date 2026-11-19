@@ -73,7 +73,7 @@ overwrites the same files.
 | `dbus-daemon`, `dbus-send`, `dbus-uuidgen`, `dbus-run-session`, `libdbus-1`, dbus units and `system.conf`/`session.conf` | `_bootstrap_glibc_runtime` (~9960–10190) | dbus 1.16.2 from source in `dbus-systemd` |
 | Base PAM modules (`pam_unix` etc.) | `phase_systemd` (~11476) | Cross-built linux-pam. The host copy only fills missing names. |
 | `xrdb` | `phase_plasma_configure` (~8148) | `final-cross-deps` runs first, so the host copy is skipped |
-| `libQt6UiTools.so` | `phase_qt6uitools` (~8591) | Only if qtbase/qttools didn't provide it |
+| `libQt6UiTools.so` | `phase_qt6uitools` (removed 2026-11-19) | Cross-built by qttools in `qt-deps`; the phase now fails instead of copying |
 | `glib-compile-*`, `glib-mkenums`, `gdbus-codegen` | `phase_gtk3`, `phase_networkmanager`, `phase_plasma_discover` | gtk3/NM remove theirs after the build. Discover's are moved out by `_move_build_only_host_tools` only if a cross twin exists. |
 | Chrome in `/opt/google` | none (old leftover) | Moved out by `container-fallback` |
 

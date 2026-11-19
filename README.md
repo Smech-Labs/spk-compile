@@ -264,7 +264,7 @@ check `SMECHOS_PLASMA_LIVE_PHASES` in `spk-compile.py` itself if in doubt.
 | 15 | `plasma-configure` | Configure display manager (PLM, fallback SDDM) |
 | 16 | `kwin-deps` | Copy KWin runtime dependencies |
 | 17 | `xwayland-deps` | Fetch Xwayland + xkbcomp + xkb-data |
-| 18 | `qt6uitools` | Ensure Qt6UITools is present |
+| 18 | `qt6uitools` | Check Qt6UiTools is cross-built (no host copy) |
 | 19 | `kernel` | Compile Linux 6.12.16 |
 | 20 | `firmware` | Bundle GPU firmware (amdgpu + i915 + radeon) |
 | 21 | `patch-metadata` | Patch metadata for SmechOS branding |

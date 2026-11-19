@@ -639,7 +639,7 @@ real short name, function, and description:
 | 15 | `plasma-configure` | `phase_plasma_configure` | Configure display manager (PLM, fallback SDDM) |
 | 16 | `kwin-deps` | `phase_kwin_deps` | Copy KWin dependencies |
 | 17 | `xwayland-deps` | `phase_xwayland_deps` | Fetch Xwayland + xkbcomp + xkb-data |
-| 18 | `qt6uitools` | `phase_qt6uitools` | Ensure Qt6UITools present |
+| 18 | `qt6uitools` | `phase_qt6uitools` | Check Qt6UiTools is cross-built |
 | 19 | `kernel` | `phase_kernel` | Compile Linux 6.12.16 |
 | 20 | `firmware` | `phase_firmware` | Bundle full linux-firmware tree |
 | 21 | `patch-metadata` | `phase_patch_metadata` | Patch metadata for SmechOS branding |

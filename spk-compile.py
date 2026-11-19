@@ -8967,17 +8967,20 @@ def phase_xwayland_deps(target):
 
 
 def phase_qt6uitools(target):
-    log_phase("qt6uitools", "Ensure Qt6UITools present")
-    if os.path.exists(os.path.join(target, "usr", "lib", "libQt6UiTools.so")):
-        log("Qt6UITools already present.", color=GREEN)
-        return
-    for candidate in [f"/usr/lib/{MULTIARCH_TRIPLET}/libQt6UiTools.so",
-                      "/usr/lib/libQt6UiTools.so"]:
-        if os.path.exists(candidate):
-            shutil.copy2(candidate, os.path.join(target, "usr", "lib"))
-            log("Qt6UITools copied from host.", color=GREEN)
-            return
-    log("Qt6UITools not found -- will arrive with qtbase.", color=YELLOW)
+    """Check that qt-deps cross-built Qt6UiTools (part of qttools).
+
+    This phase used to copy libQt6UiTools.so from the build machine's
+    /usr/lib/x86_64-linux-gnu or /usr/lib when the image lacked it, which put
+    Ubuntu's (or Arch's) Qt library into the image. It now only verifies the
+    cross-built copy and stops otherwise."""
+    log_phase("qt6uitools", "Check Qt6UiTools is cross-built")
+    lib = os.path.join(target, "usr", "lib", "libQt6UiTools.so")
+    if not os.path.exists(lib):
+        err(f"qt6uitools: {lib} missing -- run the qt-deps phase (qttools) first")
+    if not _is_cross_built(os.path.realpath(lib)):
+        err(f"qt6uitools: {lib} is not cross-built (a build-machine copy?); "
+            "remove it and re-run the qt-deps phase")
+    log("Qt6UiTools cross-built by qt-deps.", color=GREEN)
 
 def phase_patch_metadata(target):
     log_phase("patch-metadata", "Patch KDE metadata for SmechOS branding")
@@ -13836,7 +13839,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("plymouth-splash",phase_plymouth_splash,            "Install the SmechOS Plymouth boot splash"),
     ("kwin-deps",       phase_kwin_deps,                 "Check KWin runtime libs are cross-built"),
     ("xwayland-deps",   phase_xwayland_deps,             "Cross-build Xwayland + xkbcomp (+ xkb data)"),
-    ("qt6uitools",      phase_qt6uitools,                "Ensure Qt6UITools present"),
+    ("qt6uitools",      phase_qt6uitools,                "Check Qt6UiTools is cross-built"),
     ("kernel",          phase_kernel,                    "Compile Linux 6.12.16"),
     ("firmware",        phase_firmware,                  "Bundle full linux-firmware tree"),
     ("patch-metadata",  phase_patch_metadata,            "Patch metadata for SmechOS branding"),
