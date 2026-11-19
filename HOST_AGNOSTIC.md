@@ -45,13 +45,26 @@ Remaining build-machine use is build-time only: the host tools that
 ## Running on any distro
 
 ```
-sudo -E SMECHOS_TOOLCHAIN_PREFIX=/path/to/x-tools/x86_64-smechos-linux-gnu \
-  python3 spk-compile.py --preflight
-sudo -E ... python3 spk-compile.py smechos-plasma-live --target /path/to/root
+SMECHOS_TOOLCHAIN_PREFIX=/path/to/x-tools/x86_64-smechos-linux-gnu ./build.sh --preflight
+SMECHOS_TOOLCHAIN_PREFIX=/path/to/x-tools/x86_64-smechos-linux-gnu ./build.sh
+SMECHOS_TARGET=/path/to/root ./build.sh smechos-plasma-live --iso live
 ```
 
-`SMECHOS_BUILD_TMP` and `SMECHOS_STAMP_DIR` move the temp tree and phase
-stamps, so two builds can run side by side.
+`build.sh` needs no container: it runs `spk-compile.py` directly, as root
+(through `sudo` or `doas` when needed), and passes every `SMECHOS_*`
+variable through explicitly, so it does not depend on the distro's sudo
+`env_reset` policy. `SMECHOS_BUILD_TMP` and `SMECHOS_STAMP_DIR` move the temp
+tree and phase stamps, so two builds can run side by side.
+
+`build-one.sh <package> <version> [root] [--gear|--kf6]` rebuilds one KDE
+package into an existing build root through `spk-compile.py --one`, with the
+same cross environment, patches and per-package flags as the full `kde`
+phase. It replaced the old `ubuntu:24.04` container path. `--one` keeps its
+own stamps (`build-one-kde-pkg-<name>`), so the full build's stamps are not
+touched.
+
+The `Dockerfile` (Ubuntu 24.04 builder image) stays in the repository only
+for byte-for-byte comparison builds; nothing requires it.
 
 ## Testing
 

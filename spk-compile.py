@@ -7184,6 +7184,14 @@ def _patch_flatpak_system_exe_check(sdir):
     log("flatpak: skipped host --version probe of system bwrap/xdg-dbus-proxy", color=GREEN)
 
 
+def _kde_qmldir_link(target):
+    """ecm_find_qmlmodule() checks the absolute /usr/qml on the build
+    machine (see the comment at the top of phase_kde), so point it at
+    {target}/usr/qml. Shared by phase_kde and --one."""
+    if os.path.isdir(f"{target}/usr/qml") and not os.path.exists("/usr/qml"):
+        run(["ln", "-s", f"{target}/usr/qml", "/usr/qml"], sudo=(os.geteuid() != 0))
+        log(f"Symlinked /usr/qml -> {target}/usr/qml (container-root fix for ecm_find_qmlmodule)", color=GREEN)
+
 def phase_kde(target):
     log_phase("kde", f"Compile KDE Frameworks {KF6_VER} + Plasma {PLASMA_VER}")
     _symlink_arch_libs(target)
@@ -7203,9 +7211,7 @@ def phase_kde(target):
     # phase_cmake_bootstrap's own container-root install, and just as
     # unconditional/non-stamped since --rm means the container's own
     # filesystem (unlike {target}) never persists between runs.
-    if os.path.isdir(f"{target}/usr/qml") and not os.path.exists("/usr/qml"):
-        run(["ln", "-s", f"{target}/usr/qml", "/usr/qml"], sudo=(os.geteuid() != 0))
-        log(f"Symlinked /usr/qml -> {target}/usr/qml (container-root fix for ecm_find_qmlmodule)", color=GREEN)
+    _kde_qmldir_link(target)
     _profile = "smechos-plasma-live"
     # Some -dev packages this session needed (see Dockerfile.build) back a
     # library the target rootfs never shipped at all, unlike the far more
@@ -14118,6 +14124,57 @@ def cmd_iso(profile, iso_type, target):
     ensure(BUILD_TMP)
     ISO_BUILDERS[key](target)
 
+KDE_ONE_TRACKS = ("plasma", "gear", "kf6")
+
+def _kde_one_base_url(track, version):
+    """download.kde.org directory holding <name>-<version>.tar.xz."""
+    if track == "gear":
+        return f"https://download.kde.org/stable/release-service/{version}/src"
+    if track == "kf6":
+        # Frameworks nest under major.minor: 6.27.0 lives in 6.27/.
+        return f"https://download.kde.org/stable/frameworks/{version.rsplit('.', 1)[0]}"
+    return f"https://download.kde.org/stable/plasma/{version}"
+
+def cmd_one(target, name, version, track):
+    """Rebuild a single KDE package into an existing build root, on any
+    distro: the same cross toolchain, environment, patches and per-package
+    cmake flags phase_kde uses (_kde_pkg), and no container.
+
+    The target must be a build root left by a full spk-compile run (it has
+    the cross-built headers and .pc files), and SMECHOS_BUILD_TMP must be
+    that run's temp tree (QT_HOST_PATH comes from its qt6-host-install).
+    Uses its own stamp namespace, so the full build's stamps are untouched.
+    """
+    global CURRENT_TARGET
+    if track not in KDE_ONE_TRACKS:
+        err(f"Unknown track '{track}'. Valid: {list(KDE_ONE_TRACKS)}")
+    target = os.path.abspath(target)
+    CURRENT_TARGET = target
+    _activate_glib_tools()
+    problems = host_preflight(quiet=True)
+    if problems and os.environ.get("SMECHOS_SKIP_PREFLIGHT") != "1":
+        err("Host preflight failed (run `spk-compile.py --preflight` for the full "
+            "table, or set SMECHOS_SKIP_PREFLIGHT=1 to override):\n  - "
+            + "\n  - ".join(problems))
+    for need in (f"usr/lib/{MULTIARCH_TRIPLET}", "usr/include", "usr/lib/pkgconfig"):
+        if not os.path.isdir(os.path.join(target, need)):
+            err(f"{target} is not a SmechOS build root (no {need}). --one builds "
+                "into the root of a previous full build, not an extracted image.")
+    qt_host = os.path.join(BUILD_TMP, "qt6-host-install")
+    if not os.path.isdir(qt_host):
+        err(f"{qt_host} is missing: point SMECHOS_BUILD_TMP at the temp tree of "
+            "the full build that made this root (it holds the host Qt tools).")
+    ensure(BUILD_TMP)
+    _symlink_arch_libs(target)
+    _kde_qmldir_link(target)
+    one_profile = "build-one"
+    stamp = _stamp_path(one_profile, f"kde-pkg-{name}")
+    if os.path.exists(stamp):
+        os.remove(stamp)
+    base_url = _kde_one_base_url(track, version)
+    log(f"--one: {name} {version} ({track}) from {base_url} into {target}", color=MAGENTA)
+    _kde_pkg(name, version, base_url, target, _qt6_cross_env(target), profile=one_profile)
+
 def main():
     parser = argparse.ArgumentParser(
         prog="spk-compile",
@@ -14131,6 +14188,7 @@ def main():
               python3 spk-compile.py smechvisor --iso shim
               python3 spk-compile.py smechos-plasma-live --iso live
               python3 spk-compile.py --list smechos-plasma-live
+              python3 spk-compile.py --one konsole 25.08.3 --track gear
         """))
 
     parser.add_argument("profile", nargs="?", choices=list(PROFILES))
@@ -14143,6 +14201,10 @@ def main():
     parser.add_argument("--version", action="store_true")
     parser.add_argument("--preflight", action="store_true",
                         help="check this build machine's host tools and exit")
+    parser.add_argument("--one", nargs=2, metavar=("PACKAGE", "VERSION"),
+                        help="rebuild one KDE package into --target (see build-one.sh)")
+    parser.add_argument("--track", default="plasma", choices=KDE_ONE_TRACKS,
+                        help="--one: download.kde.org series (default: plasma)")
 
     args = parser.parse_args()
 
@@ -14153,6 +14215,9 @@ def main():
         sys.exit(cmd_preflight())
     if args.list_profile:
         cmd_list(args.list_profile)
+        sys.exit(0)
+    if args.one:
+        cmd_one(args.target, args.one[0], args.one[1], args.track)
         sys.exit(0)
     if not args.profile:
         parser.print_help()
