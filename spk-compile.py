@@ -13080,6 +13080,10 @@ def _ensure_smechos_rust_std(panic_abort=False):
     std_env = dict(os.environ)
     std_env["RUSTC_BOOTSTRAP"] = "1"
     std_env["RUSTC"] = wrapper
+    # Start from an empty target dir: leftovers from an earlier std build (e.g.
+    # the unwind one) would otherwise be copied into the sysroot next to the new
+    # crates, giving rustc two candidates per crate.
+    shutil.rmtree(os.path.join(BUILD_TMP, "std-target"), ignore_errors=True)
     std_env["CARGO_TARGET_DIR"] = os.path.join(BUILD_TMP, "std-target")
     # Select the target by NAME (via RUST_TARGET_PATH), not by .json path: a path
     # makes rustc record the triple with a hash suffix, and then the crates no
