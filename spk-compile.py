@@ -8170,7 +8170,7 @@ def phase_kde(target):
             _gsd = os.path.join(BUILD_TMP, "gsettings-desktop-schemas-src")
             shutil.rmtree(_gsd, ignore_errors=True)
             extract(_gtar, _gsd)
-            meson_install(_gsd, prefix, extra_args=["-Dintrospection=false"],
+            meson_install(_gsd, f"{target}/usr", extra_args=["-Dintrospection=false"],
                           env=_cross_deps_env(target),
                           build_dir=os.path.join(BUILD_TMP, "gsettings-desktop-schemas-build"),
                           cross_file=_meson_cross_file(),
