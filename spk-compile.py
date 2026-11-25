@@ -13186,6 +13186,11 @@ def _firefox_build_from_source(target):
     open(rc, "w").write(txt)
 
     wrapper, spec_dir = _ensure_smechos_rust_std()
+    # std was just rebuilt, so any Rust artifacts a previous run left in the
+    # objdir's cargo target dir were compiled against a different std and fail
+    # with E0460 ("found possibly newer version of crate `std`"). Drop them;
+    # the C++ objects in the rest of the objdir stay.
+    shutil.rmtree(os.path.join(objdir, CROSS_TRIPLET), ignore_errors=True)
 
     tc   = CROSS_TOOLCHAIN_BIN
     jobs = os.environ.get("FIREFOX_JOBS", "6")
