@@ -13096,6 +13096,11 @@ def _ensure_smechos_rust_std():
     # makes rustc record the triple with a hash suffix, and then the crates no
     # longer match the plain name that Firefox's configure and cargo ask for.
     std_env["RUST_TARGET_PATH"] = spec_dir
+    # Firefox's release build links gkrust with -Clto, which needs every crate,
+    # std included, to carry embedded bitcode (the official std does; cargo's
+    # -Zbuild-std release profile does not) -- else rustc fails with
+    # "failed to get bitcode from object file for LTO (Can't find section .llvmbc)".
+    std_env["RUSTFLAGS"] = "-Cembed-bitcode=yes"
     run(["cargo", "build", "--release", "-Zbuild-std=std,panic_abort", "-Zjson-target-spec",
          "--target", CROSS_TRIPLET], cwd=stub, env=std_env)
     deps = os.path.join(BUILD_TMP, "std-target", CROSS_TRIPLET, "release", "deps")
