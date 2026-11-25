@@ -5837,6 +5837,12 @@ def _kde_pkg(name, version, base_url, target, env, profile="smechos-plasma-live"
         "kpty":              ["-DCMAKE_DISABLE_FIND_PACKAGE_UTEMPTER=ON"],
         # DocBook DTD/XSL for the handbook tools: see _docbook_cmake_args().
         "kdoctools":         _docbook_cmake_args() if name == "kdoctools" else [],
+        # FindXattr does find_path(sys/xattr.h /usr/include ...), which the cross
+        # toolchain file confines to the target root. sys/xattr.h is glibc's and
+        # lives in the toolchain sysroot, not the target root (the old build had the
+        # container's glibc headers copied in), so the search fails with
+        # "REQUIRED packages not found: Xattr". libattr itself is in the target.
+        "kfilemetadata":     [f"-DXATTR_INCLUDE={CROSS_TOOLCHAIN_PREFIX}/{CROSS_TRIPLET}/sysroot/usr/include"],
         # Skip syntax-highlighting's own ExternalProject_Add native-tool
         # sub-build entirely (see _build_native_katehighlightingindexer):
         # that nested cmake/ninja invocation runs AS A SUBPROCESS of this
