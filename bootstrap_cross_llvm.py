@@ -13,11 +13,11 @@ files, not guessed -- so a clean machine or CI can reproduce the same
 prerequisite from a plain `git clone` instead of inheriting tribal state.
 
 This is a slow, one-time toolchain prerequisite (LLVM/Clang from source),
-not a per-rootfs build -- it does NOT run as part of a normal spk-compile.py
-phase, and does not touch any target rootfs. Run it once; point spk-
-compile.py at its output via the SMECHOS_LLVM_WORKDIR /
-SMECHOS_SPIRV_TRANSLATOR_WORKDIR env vars (see spk-compile.py's own
-CROSS_LLVM_BUILD / CROSS_SPIRV_TRANSLATOR_BUILD constants) once it's done.
+not a per-rootfs build, and does not touch any target rootfs. spk-compile.py's
+"cross-llvm" phase (right before "mesa") runs it when the prerequisites are
+missing, with SMECHOS_LLVM_WORKDIR / SMECHOS_SPIRV_TRANSLATOR_WORKDIR /
+SMECHOS_TOOLCHAIN_PREFIX set from its own constants. You can still run it by
+hand; point spk-compile.py at its output via the same env vars.
 
 NOT YET RE-RUN END TO END ON A CLEAN MACHINE. Every flag and path below was
 read directly out of the real CMakeCache.txt / cross-toolchain.cmake files
