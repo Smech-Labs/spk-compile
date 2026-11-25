@@ -5706,6 +5706,34 @@ def _patch_plasma_login_manager(bd):
         run(["patch", "-p1", "--forward", "-i", tmp_patch], cwd=bd)
         log(f"plasma-login-manager: applied {label}", color=GREEN)
 
+def _docbook_cmake_args():
+    """cmake args pointing kdoctools at the BUILD MACHINE's DocBook XML 4.5 DTD
+    and DocBook XSL stylesheets.
+
+    kdoctools' FindDocBookXML4/FindDocBookXSL search CMAKE_SYSTEM_PREFIX_PATH, which
+    the cross toolchain file confines to the target root, and the target has no
+    DocBook data, so configure stops with "REQUIRED packages have not been found:
+    DocBookXML4, DocBookXSL". They are only needed at build time (meinproc6
+    renders the handbooks), so use the build machine's copies; both modules
+    report their result in cache variables, which -D pre-seeds. Debian/Ubuntu
+    (docbook-xml, docbook-xsl) and Fedora (docbook-dtds, docbook-style-xsl)
+    layouts are tried; returns [] when the build machine has neither."""
+    dtd = next((p for p in ("/usr/share/xml/docbook/schema/dtd/4.5",
+                            "/usr/share/xml/docbook/xml-dtd-4.5",
+                            *sorted(glob.glob("/usr/share/sgml/docbook/xml-dtd-4.5*")))
+                if os.path.isfile(os.path.join(p, "docbookx.dtd"))), None)
+    xsl = next((p for p in ("/usr/share/xml/docbook/stylesheet/docbook-xsl",
+                            "/usr/share/sgml/docbook/xsl-stylesheets",
+                            *sorted(glob.glob("/usr/share/sgml/docbook/xsl-stylesheets-*")),
+                            "/usr/share/xml/docbook/xsl-stylesheets")
+                if os.path.isfile(os.path.join(p, "lib", "lib.xsl"))), None)
+    if not (dtd and xsl):
+        log("kdoctools: no DocBook XML 4.5 DTD / XSL stylesheets on the build machine "
+            "(install docbook-xml and docbook-xsl)", color=YELLOW)
+        return []
+    log(f"kdoctools: DocBook DTD {dtd}, XSL {xsl}", color=GREEN)
+    return [f"-DDocBookXML4_DTD_DIR={dtd}", f"-DDocBookXSL_DIR={xsl}"]
+
 def _kde_pkg(name, version, base_url, target, env, profile="smechos-plasma-live"):
     stamp = f"kde-pkg-{name}"
     if _phase_done(profile, stamp):
@@ -5807,6 +5835,8 @@ def _kde_pkg(name, version, base_url, target, env, profile="smechos-plasma-live"
         # who/w), not a hard requirement, so disabling it outright is the
         # upstream-sanctioned path rather than cross-building libutempter.
         "kpty":              ["-DCMAKE_DISABLE_FIND_PACKAGE_UTEMPTER=ON"],
+        # DocBook DTD/XSL for the handbook tools: see _docbook_cmake_args().
+        "kdoctools":         _docbook_cmake_args() if name == "kdoctools" else [],
         # Skip syntax-highlighting's own ExternalProject_Add native-tool
         # sub-build entirely (see _build_native_katehighlightingindexer):
         # that nested cmake/ninja invocation runs AS A SUBPROCESS of this
