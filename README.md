@@ -24,8 +24,10 @@ changes). General build-system usage (below) applies to both.
 | File | Purpose |
 |---|---|
 | `spk-compile.py` | The whole build system: phases, package lists, patches |
-| `build-one.sh` | Build a **single** package against an existing rootfs |
-| `Dockerfile`, `build.sh` | Containerised full build |
+| `build.sh` | Full build on **any Linux distro**, no container |
+| `build-one.sh` | Rebuild a **single** KDE package into an existing build root |
+| `HOST_AGNOSTIC.md` | How the build stays independent of the build machine |
+| `Dockerfile`, `Dockerfile.build` | Legacy Ubuntu 24.04 builder image; optional, `build.sh` no longer uses it |
 
 ---
 
@@ -36,104 +38,80 @@ list"*. The code change is genuinely one line. The expensive part is
 **verifying** it, and you do not need a full distribution build for that.
 
 ```bash
-./build-one.sh spectacle 6.7.2 /path/to/rootfs
+./build-one.sh spectacle 6.8.0
 ```
 
-That compiles just the one package against a rootfs you already have and
-installs it. Minutes, not hours.
+That cross-compiles just the one package, exactly the way the full build's
+`kde` phase does, and installs it into your build root. Minutes, not hours.
 
-Requirements: `podman`, `sudo`, ~6 GB free, and an extracted SmechOS rootfs
-(see below).
+Requirements: any Linux distro, root via `sudo` or `doas`, the SmechOS cross
+toolchain (`SMECHOS_TOOLCHAIN_PREFIX`), and the build root plus temp tree of
+a previous full build (see below). No Docker or Podman.
 
 ### KDE Gear vs Plasma — the trap
 
-KDE ships on two independent release tracks with **different version
+KDE ships on independent release tracks with **different version
 numbers**, and guessing wrong gives a confusing 404:
 
 | Track | Examples | Version style | Flag |
 |---|---|---|---|
-| Plasma | `kwin`, `spectacle`, `kinfocenter` | `6.7.2` | *(default)* |
+| Plasma | `kwin`, `spectacle`, `kinfocenter` | `6.8.0` | *(default)* |
 | KDE Gear | `konsole`, `dolphin`, `ark` | `25.08.3` | `--gear` |
+| Frameworks | `kpty`, `kio`, `kcoreaddons` | `6.31.0` | `--kf6` |
 
 ```bash
-./build-one.sh konsole 25.08.3 /path/to/rootfs --gear
+./build-one.sh konsole 25.08.3 --gear
 ```
 
 ---
 
-## Getting a rootfs
+## Getting a build root
 
-Either extract one from an existing ISO:
+`build-one.sh` builds into the root left behind by a full build
+(`/mnt/smechos_build_root` by default, or `$SMECHOS_TARGET`), and needs that
+build's temp tree (`/mnt/smechos_build_tmp`, or `$SMECHOS_BUILD_TMP`), which
+holds the host Qt tools. An extracted ISO will not do: the image ships no
+headers or `.pc` files, and a cross build needs both.
+
+Make one with a full build (long — several hours):
 
 ```bash
-mkdir -p /tmp/iso && sudo mount -o loop,ro SmechOS-1.0-RC2.iso /tmp/iso
-unsquashfs -d ./rootfs /tmp/iso/live/filesystem.squashfs
-```
-
-…or build one from scratch (long — several hours):
-
-```bash
-sudo python3 spk-compile.py smechos-plasma-live
+./build.sh
 ```
 
 ---
 
-## Why builds happen in a container
+## Why there is no build container any more
 
-This is the single most important thing to understand before touching the
-build, and it is not obvious.
+Through RC3 the image reused Ubuntu 24.04's glibc 2.39, so the build had to
+run inside an `ubuntu:24.04` container: only there did the image's own build
+tools (`qtpaths`, `moc`, `msgfmt`) run, and only there did headers and
+libraries agree.
 
-**The SmechOS rootfs ships no libc headers.** There is no
-`/usr/include/bits`, and the multiarch include directory contains only
-`qt6`. It is a pure *runtime* image, so it **cannot be used as a build
-sysroot** — `--sysroot` against it fails immediately.
+RC4 removed that dependency. Every file in the image is cross-built with the
+SmechOS cross toolchain (`x86_64-smechos-linux-gnu`, crosstool-ng, its own
+glibc 2.41) or taken from an upstream source release. The build machine only
+provides host tools, which `spk-compile.py --preflight` checks; Qt's
+build-time tools (`moc`, `uic`, `rcc`) come from a host Qt that the build
+compiles itself (`qt6-host-install`). Nothing is copied from the build
+machine into the image, so any distro works. `HOST_AGNOSTIC.md` has the
+details and the test status.
 
-Building on a modern host instead runs into a second wall. The rootfs is
-**Ubuntu glibc 2.39**; a current host is much newer. The rootfs's own build
-tools (`qtpaths`, `moc`, `msgfmt`) then cannot run at all:
-
-```
-qtpaths: symbol lookup error: .../libc.so.6:
-         undefined symbol: __nptl_change_stack_perm, version GLIBC_PRIVATE
-```
-
-That is the target's `libc.so.6` being loaded by a newer host `ld.so`. You
-can work around it with explicit `ld.so --library-path` invocations, but
-build systems call these tools by absolute path, so you end up bind-mounting
-a directory of wrapper scripts over the rootfs's `bin` — at which point mount
-propagation bites too.
-
-`ubuntu:24.04` **is** glibc 2.39. Inside it every one of those problems
-disappears at once: the rootfs's tools run natively, headers and libraries
-agree, and output is ABI-correct by construction. `build-one.sh` does exactly
-this and nothing clever.
-
-**This describes most of the pipeline, but not all of it anymore.** RC4 is
-introducing a real cross-toolchain (`CROSS_TRIPLET = "x86_64-smechos-linux-gnu"`,
-built with crosstool-ng) for specific phases — `cross-deps`, and parts of
-`mesa`/`qt-deps`/`kernel` — instead of the container-glibc-match trick above.
-Those phases cross-compile properly (`CROSS_COMPILE=x86_64-smechos-linux-gnu-`)
-and don't depend on the container's glibc version matching the target at
-all. Qt6 specifically now builds twice per module — once natively for the
-host (`QT_HOST_PATH`, needed for `moc`/`uic`/`rcc` and other build-time
-tools) and once cross-compiled for the target — rather than once, as the
-old container-match approach did. If you're touching one of those phases,
-the glibc-mismatch failure mode above doesn't apply; if you hit something
-that looks like it, you're more likely looking at a genuine cross-toolchain
-issue (wrong sysroot, missing `--host=` flag, etc.), not this.
+If you hit a failure that looks like a glibc mismatch, you're more likely
+looking at a genuine cross-toolchain issue (wrong sysroot, missing `--host=`
+flag, a host path leaking into a `.pc` file), not a host-distro problem.
 
 ### RUNPATH leaks
 
-CMake bakes the staging path into `RUNPATH` even with
-`CMAKE_INSTALL_RPATH_USE_LINK_PATH=FALSE`:
+CMake can bake the staging path into `RUNPATH`:
 
 ```
-RUNPATH: [/usr/lib/x86_64-linux-gnu:/home/you/rootfs/usr/lib/...]
+RUNPATH: [/usr/lib/x86_64-linux-gnu:/mnt/smechos_build_root/usr/lib/...]
 ```
 
 Binaries still work (the real path is first, dead entries are skipped) but it
-ships your home directory inside the ISO. `build-one.sh` strips this with
-`patchelf` automatically. If you install packages by hand, check it:
+ships a build-machine path inside the ISO. If you install packages by hand,
+check it:
 
 ```bash
 readelf -d <binary> | grep -i runpath
@@ -144,6 +122,8 @@ readelf -d <binary> | grep -i runpath
 ## Repacking and testing
 
 ```bash
+./build.sh smechos-plasma-live --iso live
+# or by hand, from any rootfs:
 sudo mksquashfs ./rootfs iso-build/live/filesystem.squashfs -comp xz -noappend
 grub2-mkrescue -o smechos.iso iso-build -- -volid SMECHOS_LIVE
 ```
@@ -180,8 +160,8 @@ Phases run in order and are stamped, so completed work is skipped on re-run.
 Run one phase with `--phase <name>`, which bypasses the stamp check.
 
 ```bash
-sudo python3 spk-compile.py smechos-plasma-live --phase mesa
-sudo python3 spk-compile.py --list smechos-plasma-live
+./build.sh smechos-plasma-live --phase mesa
+python3 spk-compile.py --list smechos-plasma-live
 ```
 
 Component lists live near the bottom: `kf6` (Frameworks), `plasma` (Plasma),
@@ -190,94 +170,69 @@ are fixed by adding one string to one of these lists.**
 
 ---
 
-## Building the full ISO in a container
+## Building the full ISO
 
-`build-one.sh` (above) is for verifying a single package. Building the
-**whole** ISO — all 27 phases, several hours end to end — needs a much
-larger set of exact host packages (a specific GCC version, matching Qt6/KDE
-build deps, kernel build tools…), and the only way to get that set reliably
-is inside the same `ubuntu:24.04` container `build-one.sh` already uses,
-built once from the `Dockerfile` in this repo.
+`build-one.sh` (above) is for verifying a single package. The **whole**
+ISO — all phases, several hours end to end — is one command on any Linux
+distro:
 
 ```bash
-# Build the compile image (a few minutes; cached after the first run)
-podman build -t ghcr.io/smech-labs/smechos-build:latest -f Dockerfile .
-# (docker build works identically if you have Docker instead of podman)
-
-# Run the full build. Requires --privileged (kernel build needs it) and
-# --cgroupns=host if your container runtime nests cgroups for podman-in-
-# docker use elsewhere in the pipeline.
-docker run --rm --privileged --cgroupns=host \
-    -v /path/to/spk-compile-sources:/mnt/spk-compile-sources \
-    -v /path/to/smechos_build_root:/mnt/smechos_build_root \
-    -v /tmp/smechos_build:/tmp/smechos_build \
-    ghcr.io/smech-labs/smechos-build:latest smechos-plasma-live
+./build.sh                                  # smechos-plasma-live, all phases
 ```
 
-The two persistent volumes matter: `spk-compile-sources` caches every
-downloaded tarball (so a re-run after a failure doesn't re-download
-anything already fetched), and `smechos_build_root` is the actual rootfs
-being assembled — it's what eventually gets squashed into the ISO. Losing
-either one means starting that phase over, not the whole build.
+`build.sh` runs `spk-compile.py --preflight` first, then the build as root
+(through `sudo` or `doas` if you are not root), passing every `SMECHOS_*`
+variable through. Point `SMECHOS_TOOLCHAIN_PREFIX` at the unpacked cross
+toolchain if it is not in the default location.
 
-**This only builds and bundles the rootfs — it does not produce an ISO.**
-Packing is a genuinely separate `spk-compile.py` invocation
-(`cmd_iso()`, triggered by `--iso live`, runs *instead of* the phase list,
-not after it). Phase completion is stamp-file-persisted, so this second
-run doesn't redo any of the first one's work — it only assembles the ISO
-from the already-built rootfs:
+Two persistent directories matter: `spk-compile-sources` (next to the build
+root) caches every downloaded tarball, so a re-run after a failure doesn't
+re-download anything already fetched, and the build root is the rootfs being
+assembled — it's what eventually gets squashed into the ISO. Losing either
+one means starting that phase over, not the whole build.
+
+**This only builds the rootfs — it does not produce an ISO.** Packing is a
+separate `spk-compile.py` invocation (`cmd_iso()`, triggered by
+`--iso live`, runs *instead of* the phase list, not after it). Phase
+completion is stamp-file-persisted, so this second run doesn't redo any of
+the first one's work:
 
 ```bash
-mkdir -p /path/to/smechos-iso-output
-docker run --rm --privileged --cgroupns=host \
-    -v /path/to/spk-compile-sources:/mnt/spk-compile-sources \
-    -v /path/to/smechos_build_root:/mnt/smechos_build_root \
-    -v /tmp/smechos_build:/tmp/smechos_build \
-    -v /path/to/smechos-iso-output:/mnt/smechos-iso-output \
-    ghcr.io/smech-labs/smechos-build:latest smechos-plasma-live --iso live
+./build.sh smechos-plasma-live --iso live
 ```
 
-The finished ISO lands at `smechos-iso-output/smechos-plasma-live.iso`.
+The finished ISO lands in `smechos-iso-output/smechos-plasma-live.iso`, next
+to the build root.
 
-**The container runs as root, so the ISO output directory ends up
-root-owned on the host.** If you hash/sign it as a regular user afterward,
-`chown` the directory first — otherwise `sha256sum ... | tee` and `gpg`
-fail to write their output files silently (no `set -e` catches it, and the
-script prints its final success line regardless):
+**The build runs as root, so the ISO output directory is root-owned.** If you
+hash/sign it as a regular user afterward, `chown` the directory first —
+otherwise `sha256sum ... | tee` and `gpg` fail to write their output files:
 
 ```bash
-sudo chown -R $(whoami):$(whoami) /path/to/smechos-iso-output
-cd /path/to/smechos-iso-output
+sudo chown -R $(whoami):$(whoami) /mnt/smechos-iso-output
+cd /mnt/smechos-iso-output
 sha256sum smechos-plasma-live.iso > smechos-plasma-live.iso.sha256
 gpg --detach-sign --armor smechos-plasma-live.iso
 ```
 
-### If a phase fails on a missing package
+### If a phase fails on a missing dependency
 
-This is the normal way this build breaks, and it's a one-line fix, not a
-real bug: `spk-compile.py` targets exact upstream CMake/Meson dependency
-names, and mapping "CMake couldn't find `Foo`" to the actual Ubuntu
-`-dev` package that provides it is manual. When it happens:
+Two different things can be missing:
 
-1. Read the actual error (`Could NOT find X` / `Dependency "y" not found` /
-   `undefined reference to Z`) — not just "it failed."
-2. Find the Ubuntu package: `apt-cache search <name>` or
-   `apt-cache policy <guessed-package-name>` inside a `docker run` shell
-   into the image (`--entrypoint bash`).
-3. Add it to the relevant `apt-get install` block in `Dockerfile` — a new
-   `RUN apt-get install ...` line near the bottom keeps the big base layer
-   cached and only invalidates a small layer, so the rebuild is seconds,
-   not minutes.
-4. Rebuild the image and re-run. Already-completed phases and packages are
-   skipped via stamp files under `spk-compile-sources/.stamps/` — you only
-   pay for the phase that just failed, not the whole build again.
+1. **A host tool** (a compiler, `bison`, `xorriso`, a Perl or Python module).
+   `./build.sh --preflight` lists every host tool the build runs and what it
+   is for. Install the missing one with your distro's package manager and
+   re-run.
+2. **A library the target needs** (`Could NOT find X` /
+   `Dependency "y" not found` during a cross configure). The image never
+   takes libraries from the build machine, so this is never fixed by
+   installing a `-dev` package. Cross-build it in the matching
+   `*-cross-deps` phase instead — see `phase_rest_cross_deps()` and
+   `_cross_generic()` in `spk-compile.py` for the pattern to copy.
 
-A small number of dependencies aren't in apt at all (KDE-adjacent projects
-with their own release schedule, e.g. `polkit-qt-1`, or third-party
-libraries like `QCoro6`, `libdisplay-info`). For those, `spk-compile.py`
-builds them from source directly — see the small inline build blocks near
-the top of `phase_kde()` for the existing pattern to copy if you hit a new
-one.
+Re-run afterward. Already-completed phases and packages are skipped via
+stamp files under `spk-compile-sources/.stamps/`, so you only pay for the
+phase that just failed.
 
 ### Current phase list (`smechos-plasma-live`, 27 phases)
 
@@ -309,7 +264,7 @@ check `SMECHOS_PLASMA_LIVE_PHASES` in `spk-compile.py` itself if in doubt.
 | 15 | `plasma-configure` | Configure display manager (PLM, fallback SDDM) |
 | 16 | `kwin-deps` | Copy KWin runtime dependencies |
 | 17 | `xwayland-deps` | Fetch Xwayland + xkbcomp + xkb-data |
-| 18 | `qt6uitools` | Ensure Qt6UITools is present |
+| 18 | `qt6uitools` | Check Qt6UiTools is cross-built (no host copy) |
 | 19 | `kernel` | Compile Linux 6.12.16 |
 | 20 | `firmware` | Bundle GPU firmware (amdgpu + i915 + radeon) |
 | 21 | `patch-metadata` | Patch metadata for SmechOS branding |
@@ -320,14 +275,10 @@ check `SMECHOS_PLASMA_LIVE_PHASES` in `spk-compile.py` itself if in doubt.
 | — | `bundle` | Bundle output into spk-installable `.tar.xz` packages |
 | — | `bundle-spkg` | Emit per-component `.spkg` packages from recorded manifests |
 
-Run one phase in isolation the same way as on bare metal, just via
-`docker run` instead of `sudo python3`:
+Run one phase in isolation:
 
 ```bash
-docker run --rm --privileged --cgroupns=host \
-    -v /path/to/spk-compile-sources:/mnt/spk-compile-sources \
-    -v /path/to/smechos_build_root:/mnt/smechos_build_root \
-    ghcr.io/smech-labs/smechos-build:latest smechos-plasma-live --phase kde
+./build.sh smechos-plasma-live --phase kde
 ```
 
 ---

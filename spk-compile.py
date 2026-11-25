@@ -99,8 +99,11 @@ DEFAULT_TARGET = "/mnt/smechos_build_root"
 # TMPDIR in build_env_glibc() -- BUILD_TMP alone doesn't cover GCC's OWN internal
 # temp files (those follow $TMPDIR, independently of where source is
 # extracted/built).
-BUILD_TMP  = "/mnt/smechos_build_tmp"
-STAMP_DIR  = "/mnt/spk-compile-sources/.stamps"  # persistent across reboots
+# Both overridable so two builds (e.g. a container build and a bare-host
+# build) can run side by side without sharing temp trees or phase stamps.
+BUILD_TMP  = os.environ.get("SMECHOS_BUILD_TMP", "/mnt/smechos_build_tmp")
+STAMP_DIR  = os.environ.get("SMECHOS_STAMP_DIR",
+                            "/mnt/spk-compile-sources/.stamps")  # persistent across reboots
 
 # Debian/Ubuntu's multiarch library path convention, inherited from the
 # build container (not upstream glibc's own default, and not what Fedora
@@ -110,6 +113,83 @@ STAMP_DIR  = "/mnt/spk-compile-sources/.stamps"  # persistent across reboots
 # RC4 cross-toolchain/custom-glibc work lands) is a one-line change here
 # instead of a many-site hunt.
 MULTIARCH_TRIPLET = "x86_64-linux-gnu"
+
+# ---------------------------------------------------------------------------
+# Build machine ("host") detection -- RC4 host-agnostic build.
+#
+# MULTIARCH_TRIPLET above is the TARGET image's layout and stays fixed. The
+# values below describe the machine running this script, which can be any
+# Linux distro: every file in the image is cross-built by a phase or taken
+# from the SmechOS cross-toolchain sysroot / an upstream source release.
+# Nothing is copied from the build machine into the image. The build machine
+# only provides host tools (host_preflight() checks them); a few phases stage
+# host GLib code generators into the target while they build, and
+# container-fallback moves those out again.
+#
+# HOST_UBUNTU_2404 only keeps the historical pkg-config path string on the
+# old smechos-builder image so its builds stay byte-for-byte comparable.
+# ---------------------------------------------------------------------------
+BUILD_IMAGE_MARKER = "/etc/smechos-build-image"
+
+def _read_os_release():
+    info = {}
+    try:
+        with open("/etc/os-release") as f:
+            for line in f:
+                key, sep, value = line.strip().partition("=")
+                if sep:
+                    info[key] = value.strip('"')
+    except OSError:
+        pass
+    return info
+
+HOST_OS = _read_os_release()
+HOST_IN_BUILD_IMAGE = os.path.exists(BUILD_IMAGE_MARKER)
+HOST_UBUNTU_2404 = HOST_IN_BUILD_IMAGE or (
+    HOST_OS.get("ID") == "ubuntu" and HOST_OS.get("VERSION_ID") == "24.04")
+
+def _detect_host_libdir():
+    """The build machine's own 64-bit libdir: Debian multiarch, Fedora/SUSE
+    lib64, or Arch-style plain lib."""
+    for d in (f"/usr/lib/{MULTIARCH_TRIPLET}", "/usr/lib64", "/usr/lib"):
+        if os.path.isdir(d) and not os.path.islink(d):
+            return d
+    return "/usr/lib"
+
+HOST_LIBDIR = _detect_host_libdir()
+
+def _detect_host_pkg_config_path():
+    """pkg-config search path of the build machine. Inside a harvest-capable
+    (Ubuntu 24.04) host this is the exact string the script always used, so
+    container builds are unchanged; elsewhere it is whatever the host's own
+    pkg-config reports."""
+    if HOST_UBUNTU_2404:
+        return (f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig:"
+                "/usr/share/pkgconfig:/usr/lib/pkgconfig")
+    pc = shutil.which("pkg-config") or shutil.which("pkgconf")
+    if pc:
+        try:
+            out = subprocess.run([pc, "--variable", "pc_path", "pkg-config"],
+                                 capture_output=True, text=True, timeout=10)
+            if out.returncode == 0 and out.stdout.strip():
+                return out.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return ":".join(d for d in (f"{HOST_LIBDIR}/pkgconfig", "/usr/share/pkgconfig",
+                                "/usr/lib/pkgconfig") if os.path.isdir(d))
+
+HOST_PKG_CONFIG_PATH = _detect_host_pkg_config_path()
+
+def host_native_pc(name):
+    """Path of the BUILD MACHINE's <name>.pc (any distro), for native: true
+    meson lookups that a target-only PKG_CONFIG_LIBDIR hides. Build-time
+    only; never shipped. None when the host has no such package."""
+    for d in HOST_PKG_CONFIG_PATH.split(":"):
+        p = os.path.join(d, f"{name}.pc")
+        if d and os.path.isfile(p):
+            return p
+    return None
+
 
 # RC4/FNDE cross-toolchain (crosstool-ng 1.27.0, built 2026-09-30/10-01):
 # binutils 2.43.1 + GCC 14.2.0 + glibc 2.41, all compiled from checksum-
@@ -545,6 +625,11 @@ def _resolve_kde_versions():
     6.6 / Frameworks 6.24). For RC4 "Founder Name Day Edition" that pin was
     dropped deliberately -- this now always resolves whatever Plasma/
     Frameworks release is genuinely newest upstream, no minor-line filter.
+
+    RC4 feature freeze: Plasma is held to one minor series (default 6.8),
+    so the newest bugfix release of that series flows in (6.8.3, 6.8.4, ...)
+    but a new minor (6.9) does not. Override with SMECHOS_PLASMA_SERIES
+    (e.g. "6.9" after the freeze, or "" to take the newest of anything).
     """
     import re
     log("Resolving latest stable KDE Plasma + Frameworks from download.kde.org...")
@@ -561,6 +646,13 @@ def _resolve_kde_versions():
                                   _fetch("https://download.kde.org/stable/plasma/"))
     if not all_plasma_vers:
         err("Could not detect latest Plasma version from download.kde.org/stable/plasma/")
+    plasma_series = os.environ.get("SMECHOS_PLASMA_SERIES", "6.8").strip()
+    if plasma_series:
+        all_plasma_vers = [v for v in all_plasma_vers
+                           if v.startswith(plasma_series + ".")]
+        if not all_plasma_vers:
+            err(f"No Plasma {plasma_series}.x release found on download.kde.org "
+                f"(SMECHOS_PLASMA_SERIES={plasma_series!r})")
     plasma_ver = sorted(all_plasma_vers, key=lambda v: [int(x) for x in v.split(".")])[-1]
 
     # KF6 doesn't point-release the way Plasma does -- one tarball set per
@@ -764,10 +856,11 @@ def build_env_glibc(target):
     e["CC_FOR_BUILD"], e["CXX_FOR_BUILD"] = _detect_gcc()
     prefix = f"{target}/usr"
     e["PATH"] = f"{prefix}/bin:{e.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
-    e["PKG_CONFIG_PATH"] = (
-        f"{prefix}/lib/{MULTIARCH_TRIPLET}/pkgconfig:{prefix}/lib/pkgconfig:{prefix}/share/pkgconfig:"
-        f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig:/usr/share/pkgconfig:/usr/lib/pkgconfig"
-    )
+    # Target-only: PKG_CONFIG_LIBDIR replaces pkg-config's built-in (build
+    # machine) search path, so a target configure cannot pick up the host's
+    # .pc files on any distro.
+    e["PKG_CONFIG_PATH"] = ":".join(_target_pc_dirs(target))
+    e["PKG_CONFIG_LIBDIR"] = e["PKG_CONFIG_PATH"]
     # -std=gnu17 (C only, NOT CXXFLAGS): GCC 14 switched its DEFAULT C
     # dialect from gnu17 to gnu23, and that switch (not C89-vs-C99 age) is
     # what broke bash's mkbuiltins.c -- gnu23 strictly checks old K&R
@@ -877,9 +970,49 @@ def _cross_exe_wrapper():
 
 # Bump when _meson_cross_file()'s content changes, so a cached file from an
 # older revision in the bind-mounted BUILD_TMP is regenerated.
-_MESON_CROSS_FILE_REV = "meson-cross-file-rev: 2 (host glib tools pinned)"
-_HOST_GLIB_TOOLS = ("glib-compile-resources", "glib-compile-schemas", "glib-mkenums",
-                    "glib-genmarshal", "gdbus-codegen", "gio-querymodules")
+_MESON_CROSS_FILE_REV = "meson-cross-file-rev: 4 (cross-built glib tools pinned, target-only pkg_config_libdir)"
+
+# Target root of the running build (set by cmd_build/cmd_iso). The meson
+# cross file and the CMake toolchain file seal host-machine dependency
+# lookups to it, so a target build can never resolve the BUILD MACHINE's
+# .pc files, headers or libraries -- on any distro.
+CURRENT_TARGET = None
+
+def _target_pc_dirs(target):
+    prefix = f"{target}/usr"
+    return [f"{prefix}/lib/{MULTIARCH_TRIPLET}/pkgconfig", f"{prefix}/lib/pkgconfig",
+            f"{prefix}/share/pkgconfig"]
+# Build-time glib tools come from phase_glib_tools: glib {GLIB_VER} cross-built
+# into its own prefix, never the build machine's glib. A host's gdbus-codegen
+# writes code for the HOST's glib (Fedora 46's emits
+# g_variant_builder_init_static(), new in 2.84), which then fails to compile
+# against the target's glib 2.80.5.
+GLIB_TOOLS_PREFIX = os.path.join(BUILD_TMP, "glib-tools", "usr")
+GLIB_TOOLS_BIN = os.path.join(BUILD_TMP, "glib-tools", "bin")
+_GLIB_PY_TOOLS = ("gdbus-codegen", "glib-mkenums", "glib-genmarshal")
+_GLIB_ELF_TOOLS = ("glib-compile-resources", "glib-compile-schemas", "gio-querymodules")
+_GLIB_TOOLS = _GLIB_ELF_TOOLS + _GLIB_PY_TOOLS
+
+
+# gdk-pixbuf-csource: cross-built by phase_gtk3's gdk-pixbuf step (it is not a
+# glib tool), then run through the toolchain loader by a wrapper, the same way
+# the glib ELF tools are. The target's ELF is copied to _REAL, outside the
+# image; the wrapper goes in _BIN.
+GDK_PIXBUF_TOOLS_BIN = os.path.join(BUILD_TMP, "gdk-pixbuf-tools", "bin")
+GDK_PIXBUF_TOOLS_REAL = os.path.join(BUILD_TMP, "gdk-pixbuf-tools", "real")
+_GDK_PIXBUF_TOOLS = ("gdk-pixbuf-csource",)
+
+
+def _glib_tools_ready():
+    return all(os.access(os.path.join(GLIB_TOOLS_BIN, t), os.X_OK) for t in _GLIB_TOOLS)
+
+
+def _activate_glib_tools():
+    """Put the cross-built glib tools first on PATH, so builds that look the
+    tools up by name (autotools, scripts) get them, not the host's."""
+    if _glib_tools_ready():
+        parts = [p for p in os.environ.get("PATH", "").split(":") if p and p != GLIB_TOOLS_BIN]
+        os.environ["PATH"] = ":".join([GLIB_TOOLS_BIN] + parts)
 
 def _meson_cross_file():
     """Generate (once per process) a Meson cross-file pointing at the
@@ -920,25 +1053,35 @@ def _meson_cross_file():
             cached_txt = f.read()
         if (f"llvm-config = '{CROSS_LLVM_CONFIG}'" in cached_txt
                 and os.path.isfile(CROSS_LLVM_CONFIG)
-                and _MESON_CROSS_FILE_REV in cached_txt):
+                and _MESON_CROSS_FILE_REV in cached_txt
+                and f"# target: {CURRENT_TARGET}\n" in cached_txt
+                and f"# glib-tools: {_glib_tools_ready()}\n" in cached_txt):
             return path
         log(f"Stale {path} (doesn't match this process's CROSS_LLVM_CONFIG "
             f"= {CROSS_LLVM_CONFIG}, or that file doesn't exist here) "
             "-- regenerating.", color=YELLOW)
     ensure(BUILD_TMP)
     wrapper = _cross_exe_wrapper()
-    # Build-time glib tools: always the build machine's own. Meson's gnome
-    # module (find_tool) checks the machine file's [binaries] BEFORE the
-    # gio-2.0/glib-2.0 pkg-config variables, which point at the TARGET's
-    # {target}/usr/bin once glib is cross-built (phase_glib) -- running
-    # those target ELF tools on the build machine would be exactly the
-    # implicit, unwrapped target execution _cross_exe_wrapper() exists to
-    # rule out. Host glib is 2.80.x, same series as phase_glib's, so the
-    # resource/schema formats match. Missing tools are simply left out.
+    # Build-time glib tools: the wrappers phase_glib_tools writes around its
+    # own cross-built glib {GLIB_VER} (ELF tools run through
+    # _cross_exe_wrapper(), the Python codegen scripts through python3).
+    # Meson's gnome module (find_tool) checks the machine file's [binaries]
+    # BEFORE the gio-2.0/glib-2.0 pkg-config variables, which point at the
+    # TARGET's {target}/usr/bin -- running those directly would be the
+    # implicit, unwrapped target execution _cross_exe_wrapper() rules out.
+    # The build machine's glib tools are never used. Before
+    # phase_glib_tools has run, no glib tools are pinned (nothing that early
+    # needs them).
     glib_tools = ("\n" + " " * 12).join(
-        f"{t} = '{shutil.which(t)}'" for t in _HOST_GLIB_TOOLS if shutil.which(t))
+        f"{t} = '{os.path.join(GLIB_TOOLS_BIN, t)}'" for t in _GLIB_TOOLS) if _glib_tools_ready() else ""
+    # Host-machine pkg-config lookups see ONLY the target root (meson applies
+    # pkg_config_libdir to host-machine deps; native: true deps still use the
+    # build machine's own pkg-config path).
+    _pcl = ", ".join(f"'{d}'" for d in _target_pc_dirs(CURRENT_TARGET)) if CURRENT_TARGET else ""
+    _pcl_line = f"pkg_config_libdir = [{_pcl}]" if _pcl else ""
     with open(path, "w") as f:
-        f.write(f"# {_MESON_CROSS_FILE_REV}\n")
+        f.write(f"# {_MESON_CROSS_FILE_REV}\n# target: {CURRENT_TARGET}\n"
+                f"# glib-tools: {_glib_tools_ready()}\n")
         f.write(textwrap.dedent(f"""\
             [binaries]
             c = '{CROSS_TRIPLET}-gcc'
@@ -959,10 +1102,11 @@ def _meson_cross_file():
 
             [properties]
             needs_exe_wrapper = true
+            {_pcl_line}
         """))
     return path
 
-_CMAKE_TOOLCHAIN_REV = "# smechos-cmake-toolchain rev 2 (host python pinned)"
+_CMAKE_TOOLCHAIN_REV = "# smechos-cmake-toolchain rev 3 (host python pinned, find root = target)"
 
 
 def _cmake_cross_toolchain_file():
@@ -1006,7 +1150,8 @@ def _cmake_cross_toolchain_file():
             cached_txt = f.read()
         expected_cc = f"{CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-gcc"
         if (f"set(CMAKE_C_COMPILER   {expected_cc})" in cached_txt and os.path.isfile(expected_cc)
-                and _CMAKE_TOOLCHAIN_REV in cached_txt):
+                and _CMAKE_TOOLCHAIN_REV in cached_txt
+                and f"# target: {CURRENT_TARGET}\n" in cached_txt):
             return path
         log(f"Stale {path} (doesn't match this process's CROSS_TOOLCHAIN_BIN "
             f"= {CROSS_TOOLCHAIN_BIN}, or that compiler doesn't exist here) "
@@ -1033,6 +1178,23 @@ def _cmake_cross_toolchain_file():
             set(PYTHON_EXECUTABLE  {host_py} CACHE FILEPATH "build machine python")
             {_CMAKE_TOOLCHAIN_REV}
         """))
+        if CURRENT_TARGET:
+            # Seal find_path/find_library/find_package/pkg_check_modules to
+            # the target root: without this they also searched the BUILD
+            # MACHINE's /usr/include and /usr/lib (FindX11/FindCUPS found the
+            # builder's headers that way). Programs still come from the host.
+            _pcl = ":".join(_target_pc_dirs(CURRENT_TARGET))
+            f.write(textwrap.dedent(f"""\
+                # target: {CURRENT_TARGET}
+                set(CMAKE_FIND_ROOT_PATH "{CURRENT_TARGET}")
+                set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+                set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+                set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+                set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+                if(NOT DEFINED ENV{{PKG_CONFIG_LIBDIR}})
+                  set(ENV{{PKG_CONFIG_LIBDIR}} "{_pcl}")
+                endif()
+            """))
     return path
 
 def _qt6_cross_env(target):
@@ -1622,12 +1784,14 @@ def meson_install(src_dir, prefix, extra_args=None, env=None, build_dir=None, pk
     # file lives outside any target/container search path at all) -- the
     # caller's own setup was silently thrown away before meson ever ran.
     # Prepend onto whatever the caller actually passed in instead.
-    _caller_pkg_config_path = host_env.get(
-        "PKG_CONFIG_PATH",
-        f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig:/usr/share/pkgconfig:/usr/lib/pkgconfig")
+    # No host fallback: host-machine lookups are sealed to the target by the
+    # cross file's pkg_config_libdir; native: true lookups use the build
+    # machine's path via PKG_CONFIG_PATH_FOR_BUILD.
+    _caller_pkg_config_path = host_env.get("PKG_CONFIG_PATH", "")
+    host_env.setdefault("PKG_CONFIG_PATH_FOR_BUILD", HOST_PKG_CONFIG_PATH)
     host_env["PKG_CONFIG_PATH"] = (
         f"{prefix}/lib/{MULTIARCH_TRIPLET}/pkgconfig:{prefix}/lib/pkgconfig:{prefix}/share/pkgconfig:"
-        + _caller_pkg_config_path)
+        + _caller_pkg_config_path).rstrip(":")
     # PKG_CONFIG_SYSROOT_DIR was tried here and reverted: it globally
     # prepends the sysroot to *every* resolved .pc file's absolute paths,
     # which fixed Qt6's own .pc files (their Cflags/-I bakes in the real
@@ -2426,46 +2590,17 @@ def phase_qt_deps(target):
         err(f"QT6_FROM={os.environ['QT6_FROM']}: no Qt6 installed in the target to resume "
             f"on; run qt-deps without QT6_FROM")
 
-    # libSM.so/libICE.so are already in {target}/usr/lib (copied in by an
-    # earlier phase) but their headers never were -- same "header carries no
-    # ABI" gap as kidletime's libXss/kcalendarcore's libical fixes elsewhere
-    # in this pipeline. Without them, CMake's FindX11 module still resolves
-    # X11_SM_FOUND/X11_ICE_FOUND=TRUE (it finds the container's own
-    # /usr/include/X11/SM/SMlib.h via a plain filesystem find_path(), not
-    # through the cross compiler's restricted sysroot), silently enabling
-    # QT_FEATURE_xcb_sm -- then qxcbsessionmanager.cpp's real #include
-    # <X11/SM/SMlib.h> fails since that header was never actually reachable
-    # via {prefix}/include. Copying the real header dirs in (not disabling
-    # the feature) keeps real XCB session-management support working.
-    _sm_ice_hdr_stamp = "qtdeps-sm-ice-headers"
-    if not _phase_done("smechos-plasma-live", _sm_ice_hdr_stamp):
-        for _subdir in ("SM", "ICE"):
-            _src_dir = f"/usr/include/X11/{_subdir}"
-            _dst_dir = f"{prefix}/include/X11/{_subdir}"
-            if os.path.isdir(_src_dir) and not os.path.isdir(_dst_dir):
-                shutil.copytree(_src_dir, _dst_dir)
-        _mark_done("smechos-plasma-live", _sm_ice_hdr_stamp)
-        log("Copied X11/SM + X11/ICE headers into target rootfs", color=GREEN)
-
-    # Same gap, same fix, for CUPS: libcups.so/libcupsimage.so are already in
-    # {target}/usr/lib (copied in for print-manager, much later in the KDE
-    # package list), but the headers never were. CMake's FindCUPS still
-    # resolves CUPS_FOUND=TRUE off the container's own /usr/include/cups
-    # (the same filesystem-level find_path() escape as SM/ICE above), so
-    # qtbase's PrintSupport module tries to build CUPS support and fails on
-    # the missing header rather than silently skipping it. A prior decision
-    # here (_patch_xdg_desktop_portal_kde's comment) deliberately dropped
-    # CUPS/print support rather than pay for *another* full Qt6 rebuild --
-    # but this phase is already being rebuilt for the SSL fix above, so
-    # fixing this now is free, not a second rebuild.
-    _cups_hdr_stamp = "qtdeps-cups-headers"
-    if not _phase_done("smechos-plasma-live", _cups_hdr_stamp):
-        _cups_src = "/usr/include/cups"
-        _cups_dst = f"{prefix}/include/cups"
-        if os.path.isdir(_cups_src) and not os.path.isdir(_cups_dst):
-            shutil.copytree(_cups_src, _cups_dst)
-        _mark_done("smechos-plasma-live", _cups_hdr_stamp)
-        log("Copied cups headers into target rootfs", color=GREEN)
+    # X11/SM + X11/ICE and cups headers: these used to be copied from the
+    # build container because CMake's FindX11/FindCUPS would otherwise find
+    # the HOST's headers via find_path() and enable xcb_sm / CUPS support
+    # with no reachable header. They now come from our own builds: libICE/
+    # libSM from the xsm phase, libcups from final-cross-deps (which runs
+    # before qt-deps). Verify instead of copying.
+    _missing_hdr = [h for h in ("X11/SM/SMlib.h", "X11/ICE/ICElib.h", "cups/cups.h")
+                    if not os.path.isfile(f"{prefix}/include/{h}")]
+    if _missing_hdr:
+        err(f"qt-deps: headers missing from the target: {', '.join(_missing_hdr)} "
+            f"(expected from the xsm and final-cross-deps phases)")
 
     modules = [
         # FEATURE_xcb must be forced ON: it silently auto-disables unless every
@@ -2773,6 +2908,92 @@ def _cross_deps_env(target):
     e["TMPDIR"] = BUILD_TMP
     return e
 
+# Host-agnostic Stage 2: libraries the image used to get by copying the
+# Ubuntu build container's multiarch libdir (see _bootstrap_glibc_runtime).
+# Stage 0b found these reachable via DT_NEEDED from our own binaries and not
+# built by ANY phase of the profile (libpng, bzip2, gcrypt and ICU looked
+# missing too, but later phases build them: image-, desktop-, rest-cross-deps
+# and icu). Upstream tarballs only.
+BOOST_VER       = "1.86.0"
+BOOST_URL       = (f"https://archives.boost.io/release/{BOOST_VER}/source/"
+                   f"boost_{BOOST_VER.replace('.', '_')}.tar.bz2")
+GSETTINGS_SCHEMAS_VER = "47.1"
+GSETTINGS_SCHEMAS_URL = (f"https://download.gnome.org/sources/gsettings-desktop-schemas/"
+                         f"{GSETTINGS_SCHEMAS_VER.split('.')[0]}/"
+                         f"gsettings-desktop-schemas-{GSETTINGS_SCHEMAS_VER}.tar.xz")
+LZ4_VER         = "1.10.0"
+BROTLI_VER      = "1.1.0"
+GRAPHITE2_VER   = "1.3.14"
+
+def phase_base_libs(target):
+    """Cross-build the base libraries that used to be copied from the build
+    container and that no other phase builds: lz4, brotli, graphite2. Runs
+    after cross-deps (needs zlib)."""
+    log_phase("base-libs", "Cross-build former container-harvest libraries (lz4, brotli, graphite2)")
+    before_snapshot = _snapshot_tree(target)
+    src    = sources(target)
+    prefix = f"{target}/usr"
+    env    = _cross_deps_env(target)
+    cc     = f"{CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-gcc"
+    ar     = f"{CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-ar"
+    ranlib = f"{CROSS_TOOLCHAIN_BIN}/{CROSS_TRIPLET}-ranlib"
+
+    def fetch(url, filename=None):
+        out = os.path.join(src, filename or os.path.basename(url))
+        download(url, out)
+        return out
+
+    def fresh(name):
+        bd = os.path.join(BUILD_TMP, f"baselibs-{name}")
+        shutil.rmtree(bd, ignore_errors=True)
+        return bd
+
+    def autotools(name, url, args=None, subdir=""):
+        log(f"base-libs: {name}", color=YELLOW)
+        bd = fresh(name)
+        extract(fetch(url), bd)
+        wd = os.path.join(bd, subdir)
+        run(["./configure", "--prefix=/usr", "--libdir=/usr/lib",
+             f"--host={CROSS_TRIPLET}", "--disable-static"] + (args or []),
+            cwd=wd, env=env)
+        run(["make", f"-j{nproc()}"], cwd=wd, env=env)
+        run(["make", "install", f"DESTDIR={target}", f"LDFLAGS={env['LDFLAGS']}"],
+            cwd=wd, env=env)
+        for _la in glob.glob(f"{target}/usr/lib/*.la"):
+            os.remove(_la)
+
+    def cmake_pkg(name, url, args=None, filename=None):
+        log(f"base-libs: {name}", color=YELLOW)
+        bd = fresh(name)
+        extract(fetch(url, filename), bd)
+        cmake_install(bd, prefix, extra_args=["-DCMAKE_INSTALL_LIBDIR=lib",
+                                              "-DBUILD_SHARED_LIBS=ON"] + (args or []),
+                      env=env, build_dir=os.path.join(BUILD_TMP, f"baselibs-{name}-build"),
+                      pkg_name=name, cross=True)
+
+    # libmd/libbsd are NOT built: their only consumer was Ubuntu's own
+    # libXdmcp copy (Debian builds it against libbsd for arc4random); our
+    # libXdmcp uses glibc 2.41's arc4random. libbsd also fails to build
+    # against elfutils' <nlist.h> in the target include dir.
+
+    # lz4: plain Makefile.
+    log("base-libs: lz4", color=YELLOW)
+    bd = fresh("lz4")
+    extract(fetch(f"https://github.com/lz4/lz4/releases/download/v{LZ4_VER}/lz4-{LZ4_VER}.tar.gz"), bd)
+    _mk = [f"CC={cc}", f"AR={ar}", f"RANLIB={ranlib}", "PREFIX=/usr", "LIBDIR=/usr/lib",
+           "BUILD_STATIC=no"]
+    run(["make", f"-j{nproc()}", "-C", "lib"] + _mk, cwd=bd, env=env)
+    run(["make", "-C", "lib", "install", f"DESTDIR={target}"] + _mk, cwd=bd, env=env)
+
+    cmake_pkg("brotli", f"https://github.com/google/brotli/archive/refs/tags/v{BROTLI_VER}.tar.gz",
+              ["-DBROTLI_DISABLE_TESTS=ON"], filename=f"brotli-{BROTLI_VER}.tar.gz")
+    cmake_pkg("graphite2",
+              f"https://github.com/silnrsi/graphite/releases/download/{GRAPHITE2_VER}/graphite2-{GRAPHITE2_VER}.tgz",
+              ["-DGRAPHITE2_COMPARE_RENDERER=OFF"])
+
+    _record_component_manifest(target, "base-libs", target, before_snapshot)
+
+
 def phase_cross_deps(target):
     """Cross-build the full low-level dependency chain phase_mesa (and
     eventually phase_qt_deps) actually need, directly into {target}/usr
@@ -2878,8 +3099,11 @@ def phase_cross_deps(target):
     build_autotools("freetype", FREETYPE_URL,
                      ["--without-harfbuzz", "--without-png", "--without-bzip2"])
     build_autotools("expat", EXPAT_URL, ["--without-docbook"])
+    # sysconfdir=/etc: /etc/fonts used to be copied from the build container;
+    # now fontconfig's own install provides fonts.conf and conf.d there.
     build_autotools("fontconfig", FONTCONFIG_URL,
-                     ["--disable-docs", "--enable-libxml2=no"])
+                     ["--disable-docs", "--enable-libxml2=no",
+                      "--sysconfdir=/etc", "--localstatedir=/var"])
     build_autotools("libffi", LIBFFI_URL)
     # libffi's own Makefile.am computes an internal MULTIOSDIR/
     # toolexeclibdir from the cross-compiler's own multilib spec for its
@@ -3031,6 +3255,13 @@ def phase_cross_deps(target):
         cwd=_kmod_bd, env=env, sudo=(os.geteuid() != 0))
     for _la in glob.glob(f"{target}/usr/lib/*.la"):
         os.remove(_la)
+    # modprobe/insmod/rmmod/depmod/lsmod are the kmod multi-call binary
+    # (these used to come from the build container's kmod copy).
+    ensure(os.path.join(target, "usr", "sbin"))
+    for _applet in ("modprobe", "insmod", "rmmod", "depmod", "lsmod", "modinfo"):
+        _lp = os.path.join(target, "usr", "sbin", _applet)
+        if not os.path.lexists(_lp):
+            symlink("../bin/kmod", _lp)
     build_autotools("attr", ATTR_URL)
     build_autotools("acl", ACL_URL)
     build_autotools("seccomp", SECCOMP_URL)
@@ -3328,10 +3559,10 @@ def phase_glib(target):
     libsecret block, the staging hacks in phase_polkit/phase_gtk3).
 
     2.80.x on purpose: the container's own glib is 2.80.0 (Ubuntu 24.04),
-    so every consumer built against those headers keeps the same ABI, and
-    the build machine's glib-compile-resources/-schemas -- pinned in
-    _meson_cross_file() -- write the same formats. glib 2.82+ also needs
-    meson >= 1.4 and the image has 1.3.2.
+    so every consumer built against those headers keeps the same ABI. The
+    build-time glib tools are this same version, cross-built by
+    phase_glib_tools. glib 2.82+ also needs meson >= 1.4 and the image has
+    1.3.2.
 
     Installs into {target}/usr/lib (-Dlibdir=lib). The Debian libglib-2.0
     copy in the multiarch dir is replaced by phase replace-shadowed-libs;
@@ -3354,6 +3585,140 @@ def phase_glib(target):
                                       "gio-unix-2.0", "gmodule-2.0"),
                              "glib's meson install did not produce its .pc files")
     log(f"glib {GLIB_VER} installed", color=GREEN)
+
+
+def phase_glib_tools(target):
+    """Cross-build glib {GLIB_VER} a second time, into its own prefix
+    (GLIB_TOOLS_PREFIX, outside the image), as the build-time glib tools:
+    gdbus-codegen, glib-mkenums, glib-genmarshal, glib-compile-resources,
+    glib-compile-schemas, gio-querymodules.
+
+    These used to be the build machine's own. That only worked while the
+    build machine had glib 2.80 like the target (Ubuntu 24.04): on Fedora 46
+    the host gdbus-codegen generated g_variant_builder_init_static() calls
+    (glib 2.84+) and NetworkManager failed to compile against glib 2.80.5.
+    Now the tools always match the target's glib, on any distro.
+
+    GLIB_TOOLS_BIN gets small wrappers: the Python tools run with python3
+    (gdbus-codegen finds its codegen package relative to its own bin dir),
+    the ELF tools run through the cross toolchain's own loader (as
+    _cross_exe_wrapper() does), with the toolchain's, this prefix's and the
+    target's libs on --library-path. _meson_cross_file() pins the wrappers, and they go first
+    on PATH (_activate_glib_tools()).
+    """
+    log_phase("glib-tools", f"Cross-build glib {GLIB_VER} build tools")
+    env = _cross_deps_env(target)
+    tools_root = os.path.dirname(GLIB_TOOLS_PREFIX)
+    shutil.rmtree(tools_root, ignore_errors=True)
+    tar = os.path.join(sources(target), os.path.basename(GLIB_URL))
+    download(GLIB_URL, tar)
+    sdir = os.path.join(BUILD_TMP, "glib-tools-src")
+    bdir = os.path.join(BUILD_TMP, "glib-tools-build")
+    shutil.rmtree(sdir, ignore_errors=True)
+    shutil.rmtree(bdir, ignore_errors=True)
+    extract(tar, sdir)
+    meson_install(sdir, GLIB_TOOLS_PREFIX, extra_args=GLIB_MESON_ARGS + ["-Dlibdir=lib"],
+                  env=env, build_dir=bdir, cross_file=_meson_cross_file())
+    missing = [t for t in _GLIB_TOOLS
+               if not os.path.isfile(os.path.join(GLIB_TOOLS_PREFIX, "bin", t))]
+    if missing:
+        err(f"glib-tools: the cross-built glib did not install {', '.join(missing)}")
+
+    # Same as _cross_exe_wrapper(): the toolchain's own loader with an
+    # explicit --library-path. Not LD_LIBRARY_PATH -- that would also load
+    # the target's libc into the host /bin/sh running the wrapper.
+    interp = os.path.join(CROSS_SYSROOT_LIB, "ld-linux-x86-64.so.2")
+    libpath = ":".join([CROSS_SYSROOT_LIB, f"{GLIB_TOOLS_PREFIX}/lib", f"{target}/usr/lib",
+                        f"{target}/usr/lib/{MULTIARCH_TRIPLET}"])
+    ensure(GLIB_TOOLS_BIN)
+    for t in _GLIB_TOOLS:
+        real = os.path.join(GLIB_TOOLS_PREFIX, "bin", t)
+        if t in _GLIB_PY_TOOLS:
+            body = f'exec python3 "{real}" "$@"\n'
+        else:
+            body = f'exec "{interp}" --library-path "{libpath}" "{real}" "$@"\n'
+        wpath = os.path.join(GLIB_TOOLS_BIN, t)
+        with open(wpath, "w") as f:
+            f.write("#!/bin/sh\n# Generated by phase_glib_tools() -- cross-built "
+                    f"glib {GLIB_VER} tool.\n" + body)
+        os.chmod(wpath, 0o755)
+
+    # Each tool must run on this build machine, and gdbus-codegen must be
+    # the target's glib version.
+    for t in _GLIB_TOOLS:
+        # gio-querymodules has no --help: with no arguments it prints its
+        # usage and exits 1. A loader failure would be 127.
+        args = [] if t == "gio-querymodules" else ["--help"]
+        ok = (0, 1) if t == "gio-querymodules" else (0,)
+        r = subprocess.run([os.path.join(GLIB_TOOLS_BIN, t)] + args,
+                           capture_output=True, text=True)
+        if r.returncode not in ok:
+            err(f"glib-tools: {t} --help failed (exit {r.returncode}): "
+                f"{(r.stderr or r.stdout).strip()[:300]}")
+    # glib 2.80's gdbus-codegen has no --version; its version is in the
+    # codegen package it loads (relative to its bin dir).
+    _cfg = os.path.join(GLIB_TOOLS_PREFIX, "share", "glib-2.0", "codegen", "config.py")
+    with open(_cfg) as f:
+        _m = re.search(r'^VERSION = "([^"]+)"', f.read(), re.M)
+    if not _m or _m.group(1) != GLIB_VER:
+        err(f"glib-tools: gdbus-codegen is {_m.group(1) if _m else 'unknown'}, expected {GLIB_VER}")
+    _activate_glib_tools()
+    log(f"glib-tools: glib {GLIB_VER} build tools ready in {GLIB_TOOLS_BIN}", color=GREEN)
+
+
+def _is_elf(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+
+def _gdk_pixbuf_tools_install(target):
+    """Make the cross-built gdk-pixbuf tools runnable on the build machine.
+    Returns {tool: wrapper path}; the wrappers are in GDK_PIXBUF_TOOLS_BIN.
+
+    gdk-pixbuf (phase_gtk3) installs gdk-pixbuf-csource into {target}/usr/bin
+    as a target ELF. It cannot run directly on the build machine: its
+    interpreter is the target's loader. The ELF is copied to
+    GDK_PIXBUF_TOOLS_REAL and the wrapper runs it through the cross toolchain's
+    loader with an explicit --library-path (never LD_LIBRARY_PATH, as in
+    phase_glib_tools). The build machine's own gdk-pixbuf-csource is never
+    used. Safe to call again: if {target}/usr/bin already holds a wrapper
+    (an earlier gtk3 run that stopped before cleanup), the saved ELF is reused.
+    """
+    prefix = f"{target}/usr"
+    interp = os.path.join(CROSS_SYSROOT_LIB, "ld-linux-x86-64.so.2")
+    libpath = ":".join([CROSS_SYSROOT_LIB, f"{prefix}/lib", f"{prefix}/lib/{MULTIARCH_TRIPLET}"])
+    ensure(GDK_PIXBUF_TOOLS_BIN)
+    ensure(GDK_PIXBUF_TOOLS_REAL)
+    wrappers = {}
+    for t in _GDK_PIXBUF_TOOLS:
+        built = os.path.join(prefix, "bin", t)
+        real = os.path.join(GDK_PIXBUF_TOOLS_REAL, t)
+        if _is_elf(built):
+            if not _is_cross_built(built):
+                err(f"gdk-pixbuf-tools: {built} is not a cross-built binary")
+            shutil.copy2(built, real)
+        elif not _is_elf(real):
+            err(f"gdk-pixbuf-tools: no cross-built {t} in {prefix}/bin -- "
+                "run the gdk-pixbuf step of phase gtk3 first")
+        wpath = os.path.join(GDK_PIXBUF_TOOLS_BIN, t)
+        with open(wpath, "w") as f:
+            f.write("#!/bin/sh\n# Generated by _gdk_pixbuf_tools_install() -- cross-built "
+                    f"{t}, run through the toolchain loader.\n"
+                    f'exec "{interp}" --library-path "{libpath}" "{real}" "$@"\n')
+        os.chmod(wpath, 0o755)
+        # The tool must run on this build machine. A loader failure is 127
+        # (or 126, or a signal); a missing library is reported on stderr.
+        r = subprocess.run([wpath, "--help"], capture_output=True, text=True)
+        out = (r.stderr or "") + (r.stdout or "")
+        if r.returncode not in (0, 1) or "error while loading shared libraries" in out:
+            err(f"gdk-pixbuf-tools: {t} --help failed (exit {r.returncode}): {out.strip()[:300]}")
+        wrappers[t] = wpath
+    log(f"gdk-pixbuf-tools: {', '.join(_GDK_PIXBUF_TOOLS)} ready in {GDK_PIXBUF_TOOLS_BIN}",
+        color=GREEN)
+    return wrappers
 
 
 def phase_netlibs(target):
@@ -3545,11 +3910,12 @@ def phase_networkmanager(target):
     shutil.rmtree(sdir, ignore_errors=True)
     extract(tar, sdir)
 
-    # glib's code generators are scripts that meson runs on THIS container;
-    # stage the host copies temporarily, same as phase_gtk3.
+    # glib's code generators: the cross-built ones from phase_glib_tools
+    # (also pinned in the meson cross file), staged temporarily where the
+    # glib .pc variables point, same as phase_gtk3.
     staged = []
     for tool in ("glib-genmarshal", "gdbus-codegen", "glib-mkenums", "glib-compile-resources"):
-        src_tool, dst_tool = f"/usr/bin/{tool}", os.path.join(prefix, "bin", tool)
+        src_tool, dst_tool = os.path.join(GLIB_TOOLS_BIN, tool), os.path.join(prefix, "bin", tool)
         if os.path.isfile(src_tool) and not os.path.lexists(dst_tool):
             ensure(os.path.dirname(dst_tool))
             shutil.copy2(src_tool, dst_tool)
@@ -3664,13 +4030,13 @@ def phase_polkit(target):
     # --- polkit ---
     # polkit's meson.build resolves glib-genmarshal / gdbus-codegen / glib-mkenums
     # through glib-2.0.pc / gio-2.0.pc variables, which point at {target}/usr/bin
-    # (same situation as AppStream's glib tools in phase_kde). They are
-    # architecture-independent codegen scripts run on THIS container, so stage
-    # the host copies for the build and remove the ones added here afterwards.
+    # (same situation as AppStream's glib tools in phase_kde). Stage the
+    # cross-built tools from phase_glib_tools for the build and remove the
+    # ones added here afterwards.
     _staged_tools = []
     for _tool in ("glib-genmarshal", "gdbus-codegen", "glib-mkenums",
                   "glib-compile-resources", "glib-compile-schemas"):
-        _src_tool = f"/usr/bin/{_tool}"
+        _src_tool = os.path.join(GLIB_TOOLS_BIN, _tool)
         _dst_tool = os.path.join(prefix, "bin", _tool)
         if os.path.isfile(_src_tool) and not os.path.lexists(_dst_tool):
             ensure(os.path.dirname(_dst_tool))
@@ -3963,9 +4329,11 @@ def phase_mesa(target):
     # {target}/usr/include -- already first in the search order, and
     # containing nothing LLVM-related to collide with -- gets the same
     # header-only fix with no risk of shadowing anything else.
+    # The va/ headers come from desktop-cross-deps' libva (runs before mesa);
+    # they used to be copied from the build container.
     _target_va_include = os.path.join(target, "usr", "include", "va")
-    if not os.path.isdir(_target_va_include):
-        shutil.copytree("/usr/include/va", _target_va_include)
+    if not os.path.isfile(os.path.join(_target_va_include, "va.h")):
+        err("mesa: target has no va/va.h -- desktop-cross-deps (libva) must run first")
     # Bug #30: once clc_helpers.cpp's headers all resolved (bugs #28/#29),
     # linking intel_clc failed outright on -lz/-lzstd/-lSPIRV-Tools* --
     # real files, confirmed sitting in plain {target}/usr/lib (NOT the old
@@ -6774,8 +7142,8 @@ def phase_flatpak_fwupd_cross_deps(target):
             # the lookup can see it; this very install overwrites it with the
             # cross-built appstream.pc moments later.
             _as_pc = os.path.join(target, "usr", "lib", "pkgconfig", "appstream.pc")
-            _native_pc = f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/appstream.pc"
-            if not os.path.isfile(_as_pc) and os.path.isfile(_native_pc):
+            _native_pc = host_native_pc("appstream")
+            if not os.path.isfile(_as_pc) and _native_pc:
                 ensure(os.path.dirname(_as_pc))
                 shutil.copy2(_native_pc, _as_pc)
             meson_install(inner if os.path.isdir(inner) else sdir, prefix,
@@ -6816,6 +7184,14 @@ def _patch_flatpak_system_exe_check(sdir):
     log("flatpak: skipped host --version probe of system bwrap/xdg-dbus-proxy", color=GREEN)
 
 
+def _kde_qmldir_link(target):
+    """ecm_find_qmlmodule() checks the absolute /usr/qml on the build
+    machine (see the comment at the top of phase_kde), so point it at
+    {target}/usr/qml. Shared by phase_kde and --one."""
+    if os.path.isdir(f"{target}/usr/qml") and not os.path.exists("/usr/qml"):
+        run(["ln", "-s", f"{target}/usr/qml", "/usr/qml"], sudo=(os.geteuid() != 0))
+        log(f"Symlinked /usr/qml -> {target}/usr/qml (container-root fix for ecm_find_qmlmodule)", color=GREEN)
+
 def phase_kde(target):
     log_phase("kde", f"Compile KDE Frameworks {KF6_VER} + Plasma {PLASMA_VER}")
     _symlink_arch_libs(target)
@@ -6835,9 +7211,7 @@ def phase_kde(target):
     # phase_cmake_bootstrap's own container-root install, and just as
     # unconditional/non-stamped since --rm means the container's own
     # filesystem (unlike {target}) never persists between runs.
-    if os.path.isdir(f"{target}/usr/qml") and not os.path.exists("/usr/qml"):
-        run(["ln", "-s", f"{target}/usr/qml", "/usr/qml"], sudo=(os.geteuid() != 0))
-        log(f"Symlinked /usr/qml -> {target}/usr/qml (container-root fix for ecm_find_qmlmodule)", color=GREEN)
+    _kde_qmldir_link(target)
     _profile = "smechos-plasma-live"
     # Some -dev packages this session needed (see Dockerfile.build) back a
     # library the target rootfs never shipped at all, unlike the far more
@@ -6885,13 +7259,24 @@ def phase_kde(target):
     # under the container's own /usr/include. Header-only (no ABI/.so
     # surface at all for the parts kactivitymanagerd uses), so a straight
     # copytree is the complete fix, not just a stopgap.
+    # Boost is header-only for what kactivitymanagerd uses: take boost/ from
+    # the upstream release tarball (it used to be copied from the build
+    # container's libboost-dev).
     _boost_hdr_stamp = "kde-boost-header"
     if not _phase_done(_profile, _boost_hdr_stamp):
         _target_boost_include = os.path.join(target, "usr", "include", "boost")
         if not os.path.isdir(_target_boost_include):
-            shutil.copytree("/usr/include/boost", _target_boost_include)
+            _btar = os.path.join(sources(target), f"boost_{BOOST_VER.replace('.', '_')}.tar.bz2")
+            download(BOOST_URL, _btar)
+            _bsd = os.path.join(BUILD_TMP, "boost-headers")
+            shutil.rmtree(_bsd, ignore_errors=True)
+            ensure(_bsd)
+            run(["tar", "--strip-components", "1", "-xjf", _btar, "-C", _bsd,
+                 f"boost_{BOOST_VER.replace('.', '_')}/boost"])
+            shutil.copytree(os.path.join(_bsd, "boost"), _target_boost_include)
+            shutil.rmtree(_bsd, ignore_errors=True)
         _mark_done(_profile, _boost_hdr_stamp)
-        log("Copied boost/ headers into target rootfs", color=GREEN)
+        log(f"Boost {BOOST_VER} headers installed from upstream", color=GREEN)
 
     # Removed container copy (kde-pcap-sensors-header) -- now cross-built: libpcap + lm-sensors: rest-cross-deps.
 
@@ -7584,13 +7969,26 @@ def phase_kde(target):
     # gsettings-desktop-schemas (already installed in the Dockerfile) was
     # never copied there -- same gap pattern, just a pure data/XML package
     # with no .so/.pc of its own to also copy.
+    # gsettings-desktop-schemas built from upstream (pure data; it used to
+    # be copied from the build container).
     _gschemas_stamp = "kde-gtk-config-gsettings-schemas"
     if not _phase_done(_profile, _gschemas_stamp):
-        _dst_schemas = os.path.join(target, "usr", "share", "glib-2.0", "schemas")
-        if not os.path.isdir(_dst_schemas):
-            shutil.copytree("/usr/share/glib-2.0/schemas", _dst_schemas)
+        _gx = os.path.join(target, "usr", "share", "glib-2.0", "schemas",
+                           "org.gnome.desktop.interface.gschema.xml")
+        if not os.path.isfile(_gx):
+            _gtar = os.path.join(sources(target), os.path.basename(GSETTINGS_SCHEMAS_URL))
+            download(GSETTINGS_SCHEMAS_URL, _gtar)
+            _gsd = os.path.join(BUILD_TMP, "gsettings-desktop-schemas-src")
+            shutil.rmtree(_gsd, ignore_errors=True)
+            extract(_gtar, _gsd)
+            meson_install(_gsd, prefix, extra_args=["-Dintrospection=false"],
+                          env=_cross_deps_env(target),
+                          build_dir=os.path.join(BUILD_TMP, "gsettings-desktop-schemas-build"),
+                          cross_file=_meson_cross_file(),
+                          pkg_name="gsettings-desktop-schemas",
+                          pkg_version=GSETTINGS_SCHEMAS_VER)
         _mark_done(_profile, _gschemas_stamp)
-        log("Copied GSettings desktop schemas into target rootfs", color=GREEN)
+        log("gsettings-desktop-schemas installed from upstream", color=GREEN)
 
     # Removed container copy (kde-flatpak-kcm-flatpak-ostree-headers) -- now cross-built: flatpak-fwupd-cross-deps.
 
@@ -8137,15 +8535,11 @@ def phase_plasma_configure(target):
     # xrdb's absence is correct regardless and removes one real, confirmed
     # failure from the boot log even though it doesn't fully explain the
     # timeout on its own.)
+    # xrdb is cross-built by final-cross-deps (it used to be copied from the
+    # build container here).
     xrdb_dst = os.path.join(target, "usr", "bin", "xrdb")
     if not os.path.exists(xrdb_dst):
-        xrdb_src = "/usr/bin/xrdb"
-        if os.path.exists(xrdb_src):
-            ensure(os.path.dirname(xrdb_dst))
-            shutil.copy2(xrdb_src, xrdb_dst)
-            shutil.copystat(xrdb_src, xrdb_dst)
-            log("xrdb copied from host (kcminit forks it unconditionally "
-                "for its X resource-merge step).", color=GREEN)
+        err("plasma-configure: usr/bin/xrdb missing -- final-cross-deps builds it")
 
     # plasma-setup's own sysusers.d line has no "video"/"render" group
     # membership -- same root cause already fixed for the "smech" user
@@ -8573,17 +8967,20 @@ def phase_xwayland_deps(target):
 
 
 def phase_qt6uitools(target):
-    log_phase("qt6uitools", "Ensure Qt6UITools present")
-    if os.path.exists(os.path.join(target, "usr", "lib", "libQt6UiTools.so")):
-        log("Qt6UITools already present.", color=GREEN)
-        return
-    for candidate in [f"/usr/lib/{MULTIARCH_TRIPLET}/libQt6UiTools.so",
-                      "/usr/lib/libQt6UiTools.so"]:
-        if os.path.exists(candidate):
-            shutil.copy2(candidate, os.path.join(target, "usr", "lib"))
-            log("Qt6UITools copied from host.", color=GREEN)
-            return
-    log("Qt6UITools not found -- will arrive with qtbase.", color=YELLOW)
+    """Check that qt-deps cross-built Qt6UiTools (part of qttools).
+
+    This phase used to copy libQt6UiTools.so from the build machine's
+    /usr/lib/x86_64-linux-gnu or /usr/lib when the image lacked it, which put
+    Ubuntu's (or Arch's) Qt library into the image. It now only verifies the
+    cross-built copy and stops otherwise."""
+    log_phase("qt6uitools", "Check Qt6UiTools is cross-built")
+    lib = os.path.join(target, "usr", "lib", "libQt6UiTools.so")
+    if not os.path.exists(lib):
+        err(f"qt6uitools: {lib} missing -- run the qt-deps phase (qttools) first")
+    if not _is_cross_built(os.path.realpath(lib)):
+        err(f"qt6uitools: {lib} is not cross-built (a build-machine copy?); "
+            "remove it and re-run the qt-deps phase")
+    log("Qt6UiTools cross-built by qt-deps.", color=GREEN)
 
 def phase_patch_metadata(target):
     log_phase("patch-metadata", "Patch KDE metadata for SmechOS branding")
@@ -8746,27 +9143,15 @@ def phase_plasma_discover(target):
     # source into {target}/usr, not apt-installed) resolve to
     # {target}/usr/bin/... specifically -- confirmed via the exact configure
     # errors ("Program /mnt/.../usr/bin/glib-mkenums found: NO", then the
-    # same for glib-compile-resources once that one was fixed). These are
-    # build-time codegen tools that run directly on THIS container (never
-    # cross-executed on target hardware), so the host's own copies are
-    # correct as-is -- glib-mkenums is a pure architecture-independent
-    # Python script; glib-compile-resources/glib-compile-schemas are native
-    # x86_64 ELF binaries dynamically linked against the container's own
-    # libc/libglib, which matches this container's own architecture, so
-    # that's fine too. glib-compile-schemas copied preemptively alongside
-    # (same tool family, same gap, likely needed next).
-    _glib_tools_stamp = "kde-discover-glib-build-tools"
-    if not _phase_done(_profile, _glib_tools_stamp):
-        _dst_bindir = os.path.join(target, "usr", "bin")
-        ensure(_dst_bindir)
-        for _tool in ("glib-mkenums", "glib-compile-resources", "glib-compile-schemas"):
-            _src_tool = f"/usr/bin/{_tool}"
-            _dst_tool = os.path.join(_dst_bindir, _tool)
-            if os.path.isfile(_src_tool) and not os.path.isfile(_dst_tool):
-                shutil.copy2(_src_tool, _dst_tool)
-                os.chmod(_dst_tool, 0o755)
-        _mark_done(_profile, _glib_tools_stamp)
-        log("Copied glib-mkenums/glib-compile-resources/glib-compile-schemas into target rootfs", color=GREEN)
+    # same for glib-compile-resources once that one was fixed).
+    # No longer copied from the build machine: phase_glib installs the
+    # target's own tools at those paths, and meson runs the cross-built
+    # build-time ones from phase_glib_tools (pinned in the cross file).
+    _missing_gt = [t for t in ("glib-mkenums", "glib-compile-resources", "glib-compile-schemas")
+                   if not os.path.isfile(os.path.join(target, "usr", "bin", t))]
+    if _missing_gt or not _glib_tools_ready():
+        err(f"Discover/AppStream: glib tools missing (target: {', '.join(_missing_gt) or 'ok'}; "
+            f"build tools ready: {_glib_tools_ready()}) -- run phases glib and glib-tools first")
 
     # AppStream
     url     = f"https://www.freedesktop.org/software/appstream/releases/AppStream-{APPSTREAM_VER}.tar.xz"
@@ -8799,9 +9184,14 @@ def phase_plasma_discover(target):
     if not _phase_done(_profile, _native_appstream_pc_stamp):
         _dst_pc = os.path.join(target, "usr", "lib", "pkgconfig", "appstream.pc")
         if not os.path.isfile(_dst_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/appstream.pc", _dst_pc)
+            # Build-time only: the cross AppStream install below overwrites it.
+            _native_pc = host_native_pc("appstream")
+            if not _native_pc:
+                err("discover: no native appstream.pc on the build machine "
+                    "(install the host's appstream development package)")
+            shutil.copy2(_native_pc, _dst_pc)
         _mark_done(_profile, _native_appstream_pc_stamp)
-        log("Copied native appstream.pc into target rootfs", color=GREEN)
+        log("Staged the build machine's appstream.pc for the native lookup", color=GREEN)
     # -Dgir=false: AppStream's meson.build unconditionally does
     # dependency('gobject-introspection-1.0', ...) when gir is enabled
     # (the default). Building a working cross g-ir-scanner (which has to
@@ -9585,15 +9975,18 @@ def phase_bundle_spkg_packages(target):
 # ── Plasma Live phases ────────────────────────────────────────────────────────
 
 def _host_glibc_version():
-    """Real glibc version string of the build container, e.g. "2.39" --
-    parsed from `ldd --version`'s first line (glibc's own ldd always prints
-    "ldd (...) X.Y" there), not guessed or hardcoded."""
+    """glibc version the IMAGE ships: the cross-toolchain sysroot's, read
+    from its libc.so.6 file name / gnu/libc-version.h -- not the build
+    machine's (that used to be `ldd --version` on the container)."""
+    hdr = f"{CROSS_TOOLCHAIN_PREFIX}/{CROSS_TRIPLET}/sysroot/usr/include/gnu/libc-version.h"
+    feat = f"{CROSS_TOOLCHAIN_PREFIX}/{CROSS_TRIPLET}/sysroot/usr/include/features.h"
     try:
-        out = subprocess.run(["ldd", "--version"], capture_output=True,
-                              text=True, check=True).stdout.splitlines()[0]
-        return out.strip().split()[-1]
-    except Exception:
-        return "0.0.0"
+        txt = open(feat).read()
+        major = re.search(r"#define\s+__GLIBC__\s+(\d+)", txt).group(1)
+        minor = re.search(r"#define\s+__GLIBC_MINOR__\s+(\d+)", txt).group(1)
+        return f"{major}.{minor}"
+    except (OSError, AttributeError):
+        return "0.0.0" if not os.path.exists(hdr) else "unknown"
 
 # ── Upstream data packages (replace Ubuntu's xkb-data / fonts-dejavu-core) ──
 
@@ -9970,117 +10363,29 @@ def _bootstrap_glibc_runtime(target):
         color=GREEN)
     copied += devlink_copied
 
-    # Everything else (zlib, libdbus, and anything not yet built by this
-    # toolchain) still comes from the build container -- see this
-    # function's own docstring. The skip-if-present check above means this
-    # loop never overwrites the glibc/libgcc_s/libstdc++ files just copied.
-    host_multiarch = f"/usr/lib/{MULTIARCH_TRIPLET}"
-    # Families nothing in the image links against (multiarch-reach.py found
-    # no DT_NEEDED path to them, and the live ISO was boot-tested in QEMU
-    # without them: batch 1 and batch 2, 2026-10-29). Not copied in, so a
-    # from-scratch rebuild doesn't bring ~500 MB of container-only
-    # sanitizer/LLVM/science/HPC libraries back.
-    unneeded_container_libs = re.compile(
-        r"^lib(asan|tsan|lsan|ubsan|hwasan|LLVM|clang|amd|opencv|vtk|gdal|"
-        r"boost|hdf|proj|geos|xerces|gdcm|spatialite|mysqlclient|flite|"
-        r"gfortran|OpenEXR|poppler|"
-        r"mpi|mlx|rdmacm|ucm|ucp|ucs|uct|tbb|tcl8|tk8|vala|sphinxad|fftw|"
-        r"superlu|qhull|gphoto|sz\.|raw1394|sass|yajl|zvbi-chains|tiffxx|"
-        r"vpf|XNVCtrl)")
-    skipped_unneeded = 0
-    for name in os.listdir(host_multiarch):
-        src_path = os.path.join(host_multiarch, name)
-        dst_path = os.path.join(dst_multiarch, name)
-        if os.path.exists(dst_path) or os.path.islink(dst_path):
-            continue
-        if unneeded_container_libs.match(name):
-            skipped_unneeded += 1
-            continue
-        if os.path.islink(src_path):
-            symlink(os.readlink(src_path), dst_path)
-            copied += 1
-        elif os.path.isfile(src_path):
-            shutil.copy2(src_path, dst_path)
-            copied += 1
+    # Host-agnostic Stage 2: the build container's multiarch libdir is NO
+    # LONGER copied in. That bulk copy put 1,701 Ubuntu 24.04 files into the
+    # image, 105 of them second copies of SONAMEs our own phases build
+    # (glib, gnutls, libdrm, X11, ...). Every runtime library now comes from
+    # the cross-toolchain sysroot (above) or from a phase that builds it
+    # (cross-deps, base-libs, ...). A library nothing builds yet fails at
+    # configure/link time instead of being silently filled in from Ubuntu.
+    log(f"glibc runtime bootstrapped: {copied} files/links from the "
+        f"cross-toolchain's own glibc 2.41 sysroot into {dst_multiarch}; "
+        f"nothing copied from the build machine.", color=GREEN)
 
-    # Some of the symlinks just copied point OUTSIDE this directory into
-    # other host lib trees this loop never visits -- e.g. Mesa's
-    # libLLVM.so.18.1 -> ../llvm-18/lib/libLLVM.so.1. Copying only the
-    # symlink without its real target leaves it dangling. Confirmed
-    # directly as the root cause of kwin_wayland silently exiting clean
-    # (no crash, no journal entry, no core dump) on every single boot:
-    # Mesa's DRI/GBM loader could never dlopen libLLVM.so.18.1 since the
-    # 123MB real file it pointed to didn't exist anywhere in the target,
-    # so KWin could never create a GBM device and just gave up quietly.
-    # ldconfig -r (see phase_iso_live_smechos) even actively made this
-    # worse on a rebuild: it prunes symlinks it finds dangling, so a
-    # rebuild without this fix would delete the broken symlink outright
-    # rather than leave a clue behind.
-    for name in os.listdir(dst_multiarch):
-        dst_path = os.path.join(dst_multiarch, name)
-        if not os.path.islink(dst_path):
-            continue
-        real_target = os.path.realpath(dst_path)
-        if os.path.exists(real_target):
-            continue
-        host_real_target = os.path.realpath(os.path.join(host_multiarch, name))
-        if not os.path.isfile(host_real_target):
-            continue
-        rel = os.path.relpath(host_real_target, "/")
-        target_real_path = os.path.join(target, rel)
-        ensure(os.path.dirname(target_real_path))
-        shutil.copy2(host_real_target, target_real_path)
-        shutil.copystat(host_real_target, target_real_path)
-        copied += 1
-        log(f"  resolved dangling symlink target: {name} -> /{rel}",
-            color=YELLOW)
+    # Host-agnostic Stage 2: this function used to drop "bootstrap stand-ins"
+    # from the build container here -- kmod, dbus-daemon/-send/-uuidgen,
+    # dbus-run-session, libdbus, the dbus units and policy files,
+    # nsswitch.conf and /etc/fonts. Every one of those is now produced by a
+    # phase instead: kmod (+ its modprobe/insmod/... links) and dbus by
+    # cross-deps, dbus again with systemd units/user session by
+    # dbus-systemd, /etc/fonts by cross-deps' fontconfig (sysconfdir=/etc).
+    # Nothing between this phase and those needs the stand-ins: nothing is
+    # booted or chrooted into before dbus-systemd.
 
-    log(f"glibc runtime bootstrapped ({cross_copied} from the cross-toolchain's "
-        f"own glibc 2.41, {copied - cross_copied} more from the host container "
-        f"for everything that toolchain doesn't build -- {copied} total "
-        f"files/links added to {dst_multiarch}, existing target-built libs "
-        f"preserved); {skipped_unneeded} unneeded container libs skipped.",
-        color=GREEN)
-
-    # modprobe/insmod/rmmod/depmod/lsmod are all the same kmod multi-call
-    # binary on the container -- copy that one file and recreate the same
-    # symlinks, rather than build kmod from source. Same "host runtime,
-    # documented" category as glibc itself above: this is a low-level
-    # system tool, not something SmechOS differentiates on, and its
-    # complete absence (not just missing symlinks -- the binary itself was
-    # never installed anywhere in the target) is what left every
-    # modprobe-invoking chroot call and every modprobe@*.service unit
-    # failing with "No such file or directory" even after the FHS symlinks
-    # were fixed.
-    kmod_dst = os.path.join(target, "usr", "bin", "kmod")
-    if not os.path.exists(kmod_dst):
-        # On a genuinely fresh target (never built before -- previously
-        # latent, since this rootfs was always reused/pre-populated from
-        # an earlier run until this session's first truly clean build),
-        # usr/bin/usr/sbin don't exist yet at all: the FHS symlinks above
-        # only point bin/sbin AT usr/bin/usr/sbin, they don't create the
-        # real directories those symlinks resolve to.
-        ensure(os.path.dirname(kmod_dst))
-        ensure(os.path.join(target, "usr", "sbin"))
-        shutil.copy2("/usr/bin/kmod", kmod_dst)
-        shutil.copystat("/usr/bin/kmod", kmod_dst)
-        for applet in ("modprobe", "insmod", "rmmod", "depmod", "lsmod"):
-            link_path = os.path.join(target, "usr", "sbin", applet)
-            if not os.path.islink(link_path) and not os.path.exists(link_path):
-                symlink("../bin/kmod", link_path)
-        log("kmod (modprobe/insmod/rmmod/depmod/lsmod) copied from host.",
-            color=GREEN)
-
-    # ldconfig: Ubuntu ships /usr/sbin/ldconfig as a dpkg-trigger wrapper
-    # script around the real binary at /sbin/ldconfig.real -- the wrapper's
-    # entire purpose is deferring to dpkg's trigger queue, which doesn't
-    # exist in this target at all, so take the real binary directly under
-    # the plain name instead of reproducing dpkg-specific wrapper logic.
-    # Taken from the RC4 toolchain's own sysroot: crosstool-NG built that
-    # glibc 2.41 (static-pie, matches the image's libc and ld.so.cache
-    # format). It used to be the build container's Ubuntu glibc 2.39 copy,
-    # which no later phase ever replaced -- an existing non-cross copy is
-    # now replaced too.
+    # ldconfig from the RC4 toolchain's own glibc 2.41 sysroot (static-pie,
+    # matches the image's libc and ld.so.cache format).
     ldconfig_dst = os.path.join(target, "usr", "sbin", "ldconfig")
     ldconfig_src = f"{CROSS_TOOLCHAIN_PREFIX}/{CROSS_TRIPLET}/sysroot/sbin/ldconfig"
     if not os.path.isfile(ldconfig_src):
@@ -10092,313 +10397,35 @@ def _bootstrap_glibc_runtime(target):
         log("ldconfig installed from the cross toolchain's glibc 2.41 sysroot.",
             color=GREEN)
 
-    # dbus-daemon: never built from source or apt-get-installed anywhere in
-    # this pipeline -- the system message bus config/policy files (system.d,
-    # system-services, etc.) and the "messagebus" service account both
-    # existed, but the actual daemon binary that reads them was never
-    # copied into the target at all. Root-caused via a real boot: systemd
-    # reported "Unit dbus-daemon.service could not be found" / "dbus-broker
-    # .service could not be found", and nothing in the rootfs owned
-    # /usr/bin/dbus-daemon. Without a running system bus, essentially
-    # nothing past early boot works (systemd-logind, udev's dbus hooks,
-    # and the entire Plasma session all depend on it) -- same "host
-    # runtime, documented" category as kmod/ldconfig above. dbus-send and
-    # dbus-uuidgen are pulled in too (both genuinely used: dbus-uuidgen by
-    # dbus-daemon's own machine-id-less-boot fallback, dbus-send by a
-    # handful of session-startup scripts), plus the setuid launch helper
-    # at-console policies rely on. All four are dynamically linked purely
-    # against libs already covered by the host_multiarch copy above.
-    dbus_daemon_dst = os.path.join(target, "usr", "bin", "dbus-daemon")
-    if not os.path.exists(dbus_daemon_dst):
-        ensure(os.path.dirname(dbus_daemon_dst))
-        for bin_name in ("dbus-daemon", "dbus-send", "dbus-uuidgen"):
-            src_path = f"/usr/bin/{bin_name}"
-            dst_path = os.path.join(target, "usr", "bin", bin_name)
-            shutil.copy2(src_path, dst_path)
-            shutil.copystat(src_path, dst_path)
-        # No launch helper: the dbus-systemd phase cross-builds it at
-        # /usr/libexec/dbus-daemon-launch-helper, the <servicehelper> path
-        # the shipped system.conf names. (The container's copy used to go to
-        # the Debian path /usr/lib/dbus-1.0/, which nothing referenced.)
-        log("dbus-daemon (+ dbus-send, dbus-uuidgen) copied from host as "
-            "bootstrap stand-ins; the dbus-systemd phase replaces them with "
-            "cross builds.", color=GREEN)
-
-        # The binary alone doesn't get the bus running -- systemd needs the
-        # unit files too. Confirmed via a real boot: "Unit dbus-daemon
-        # .service could not be found" / "dbus-broker.service could not be
-        # found" persisted even after the binary copy above, because no
-        # unit referencing it existed anywhere in the target. Debian/Ubuntu
-        # activate the system bus via dbus.socket (ListenStream=/run/dbus/
-        # system_bus_socket), which pulls in dbus.service on first
-        # connection -- copy both real host units and recreate the same
-        # static enablement symlink the container itself has
-        # (sockets.target.wants/dbus.socket -> ../dbus.socket).
-        sysd_dir = os.path.join(target, "usr", "lib", "systemd", "system")
-        ensure(sysd_dir)
-        for unit in ("dbus.service", "dbus.socket"):
-            src_path = f"/usr/lib/systemd/system/{unit}"
-            dst_path = os.path.join(sysd_dir, unit)
-            if os.path.exists(src_path) and not os.path.exists(dst_path):
-                shutil.copy2(src_path, dst_path)
-                shutil.copystat(src_path, dst_path)
-        sockets_wants = os.path.join(sysd_dir, "sockets.target.wants")
-        ensure(sockets_wants)
-        dbus_socket_link = os.path.join(sockets_wants, "dbus.socket")
-        if not os.path.islink(dbus_socket_link) and not os.path.exists(dbus_socket_link):
-            symlink("../dbus.socket", dbus_socket_link)
-        log("dbus.service/dbus.socket units copied and socket-activation "
-            "enabled.", color=GREEN)
-
-    # The SYSTEM bus units above are a separate package (dbus-daemon) from
-    # dbus-user-session, which ships the USER-manager equivalents at
-    # usr/lib/systemd/**user**/dbus.{service,socket} -- neither was ever
-    # copied. Root-caused via a real boot with a custom diagnostic: every
-    # plasma-workspace systemd --user target (plasma-login-wayland.target,
-    # plasma-workspace-wayland.target, plasma-core.target, and so on down
-    # to plasma-plasmashell.service itself) stayed "inactive (dead)"
-    # forever despite kwin_wayland/ksplashqml/kcminit_startup all launching
-    # fine as plain child processes -- without a user dbus.socket, systemd
-    # --user has no session bus to activate the Type=dbus-gated units
-    # (plasmashell's own unit is BusName=org.kde.plasmashell) against, so
-    # the whole target chain silently never starts and the desktop never
-    # renders, with no crash, no journal entry, and no error anywhere to
-    # find -- the same silent-failure shape as the missing libLLVM payload
-    # earlier in this same build, just one layer up the stack.
-    user_sysd_dir = os.path.join(target, "usr", "lib", "systemd", "user")
-    user_dbus_dst = os.path.join(user_sysd_dir, "dbus.socket")
-    if not os.path.exists(user_dbus_dst):
-        ensure(user_sysd_dir)
-        for unit in ("dbus.service", "dbus.socket"):
-            src_path = f"/usr/lib/systemd/user/{unit}"
-            dst_path = os.path.join(user_sysd_dir, unit)
-            if os.path.exists(src_path) and not os.path.exists(dst_path):
-                shutil.copy2(src_path, dst_path)
-                shutil.copystat(src_path, dst_path)
-        user_sockets_wants = os.path.join(user_sysd_dir, "sockets.target.wants")
-        ensure(user_sockets_wants)
-        user_dbus_socket_link = os.path.join(user_sockets_wants, "dbus.socket")
-        if not os.path.islink(user_dbus_socket_link) and not os.path.exists(user_dbus_socket_link):
-            symlink("../dbus.socket", user_dbus_socket_link)
-        log("user dbus.service/dbus.socket units copied and socket-activation "
-            "enabled -- required for any systemd --user Type=dbus unit "
-            "(plasmashell included) to ever be reachable.", color=GREEN)
-
-    # dbus-daemon's own top-level bus policy files: never copied even
-    # though the binary, units, and the interface/service XML fragments
-    # OTHER packages drop into usr/share/dbus-1/{interfaces,services,
-    # system-services,system.d} were all already present -- system.conf
-    # and session.conf themselves only ship in the dbus package itself, and
-    # nothing in this pipeline ever installs that package. Root-caused via
-    # a real boot, after the PAM fixes above got far enough to reach it:
-    # "Failed to open /usr/share/dbus-1/system.conf: No such file or
-    # directory", crash-looping dbus.service into start-limit-hit and
-    # leaving plasmalogin's "Not connected to D-Bus server" /
-    # pam_systemd's CreateSession failure right behind it. Deliberately
-    # guarded independently of the dbus_daemon_dst check above (not nested
-    # inside it): that check is already satisfied on any rootfs that
-    # previously got this far, which would otherwise silently skip this
-    # fix forever on an existing build.
-    dbus_share_dir = os.path.join(target, "usr", "share", "dbus-1")
-    ensure(dbus_share_dir)
-    for conf_name in ("system.conf", "session.conf"):
-        src_path = f"/usr/share/dbus-1/{conf_name}"
-        dst_path = os.path.join(dbus_share_dir, conf_name)
-        if os.path.exists(src_path) and not os.path.exists(dst_path):
-            shutil.copy2(src_path, dst_path)
-            shutil.copystat(src_path, dst_path)
-    # Both config files reference <includedir ignore_missing="yes"> for
-    # /etc/dbus-1/{system.d,session.d} -- optional per their own config,
-    # but creating the real empty dirs avoids relying on that at all.
-    for override_dir in ("system.d", "session.d"):
-        ensure(os.path.join(target, "etc", "dbus-1", override_dir))
-    log("dbus-1 system.conf/session.conf policy files copied from host.",
-        color=GREEN)
-
-    # dbus-run-session: the original dbus-daemon copy above only pulled in
-    # dbus-daemon/dbus-send/dbus-uuidgen -- missed this one, even though
-    # it's what actually starts a per-user SESSION bus (as opposed to the
-    # system bus dbus-daemon itself provides). Root-caused via a real
-    # boot, once every fix above got autologin's PAM session to genuinely
-    # open: the session launch still failed ("Auth: plasmalogin-helper
-    # exited with 127") because /usr/share/plasmalogin/scripts/wayland-
-    # session hands off to /usr/lib/x86_64-linux-gnu/libexec/plasma-dbus-
-    # run-session-if-needed, whose whole job -- when $DBUS_SESSION_BUS_
-    # ADDRESS is unset, which it always is this early in a fresh autologin
-    # session -- is `exec dbus-run-session "$@"`. Independently guarded
-    # (not nested in the dbus_daemon_dst check above) for the same reason
-    # as the system.conf/session.conf fix: that check is already satisfied
-    # on any rootfs that got this far.
-    dbus_run_session_dst = os.path.join(target, "usr", "bin", "dbus-run-session")
-    if not os.path.exists(dbus_run_session_dst):
-        src_path = "/usr/bin/dbus-run-session"
-        if os.path.exists(src_path):
-            ensure(os.path.dirname(dbus_run_session_dst))
-            shutil.copy2(src_path, dbus_run_session_dst)
-            shutil.copystat(src_path, dbus_run_session_dst)
-            log("dbus-run-session copied from host.", color=GREEN)
-
-    # libdbus-1.so.3: force-synced to the host container's current build,
-    # not just copied-if-missing like the rest of host_multiarch above.
-    # Root-caused via a chroot simulation of the exact autologin launch
-    # chain (su itself is broken on this rootfs -- see the "Critical
-    # error" note on the CALAMARES DIRECT LAUNCH TEST diag section -- so
-    # setpriv was used instead to reproduce plasmalogin-helper's own raw
-    # uid-switch): "dbus-run-session: /lib/x86_64-linux-gnu/libdbus-1.so.3:
-    # version 'LIBDBUS_PRIVATE_1.16.2' not found (required by
-    # dbus-run-session)" -- this is what "Auth: plasmalogin-helper exited
-    # with 1" actually was. The target's libdbus-1.so.3 was version 3.32.4,
-    # copied in by the plain host_multiarch loop back when the *container's
-    # own* dbus package was that old; since then the container's dbus
-    # package (and therefore dbus-daemon/dbus-send/dbus-uuidgen/
-    # dbus-run-session copied above) moved on to 3.38.3, but
-    # host_multiarch's "skip if the destination already exists" rule left
-    # the stale 3.32.4 .so in place forever, out of sync with its own
-    # sibling binaries. dbus-daemon itself never showed this because it
-    # only calls libdbus's public API, not the private symbol version
-    # dbus-run-session's small wrapper happens to need. Fixed by comparing
-    # versioned filenames and replacing the whole set (old file removed,
-    # not left alongside) whenever the host's version differs -- the
-    # SONAME symlink (libdbus-1.so.3) stays ABI-stable for every other
-    # consumer already linked against it.
-    # BUG (found via a real boot of the RC4 Plasma 6.8 ISO, 2026-10-20):
-    # this block used to trigger on "no file in target named EXACTLY like
-    # host's current versioned filename", which is also true for a
-    # perfectly good, newer from-source libdbus-1.so.3 that phase_cross_deps
-    # already installed (DBUS_VER=1.16.2) -- its real filename never
-    # matches host's distro package's versioned name, so the stale-removal
-    # loop just below deleted the CORRECT from-source library and replaced
-    # it with the host container's OLDER one (1.14.10 at the time this was
-    # hit), while dbus-daemon/dbus-send/dbus-uuidgen/dbus-run-session
-    # stayed the real 1.16.2 build from a later phase_cross_deps re-run --
-    # leaving every dbus binary requiring LIBDBUS_PRIVATE_1.16.2 linked
-    # against a library that only provides up to 1.14.10. dbus.service
-    # crash-looped into start-limit-hit on every boot as a result, which
-    # cascades into no session bus, no logind, and no Plasma session ever
-    # starting (confirmed directly: "could not be found" on a login prompt
-    # with no desktop). The one-line fix: only treat this as "target has
-    # no libdbus yet" by checking for the actual SONAME symlink every
-    # consumer links against (libdbus-1.so.3), not a host-specific
-    # versioned filename target was never going to have in the first
-    # place once dbus started being built from source.
-    host_libdbus_dir = f"/usr/lib/{MULTIARCH_TRIPLET}"
-    target_libdbus_dir = os.path.join(target, "usr", "lib", MULTIARCH_TRIPLET)
-    target_libdbus_soname = os.path.join(target_libdbus_dir, "libdbus-1.so.3")
-    host_libdbus_versioned = None
-    for name in sorted(os.listdir(host_libdbus_dir)):
-        if (name.startswith("libdbus-1.so.")
-                and name[len("libdbus-1.so."):].split(".")[0].isdigit()
-                and name != "libdbus-1.so.3"):
-            host_libdbus_versioned = name
-            break
-    if host_libdbus_versioned:
-        host_libdbus_path = os.path.join(host_libdbus_dir, host_libdbus_versioned)
-        target_libdbus_path = os.path.join(target_libdbus_dir, host_libdbus_versioned)
-        cross_libdbus = os.path.join(target, "usr", "lib", "libdbus-1.so.3")
-        if (not os.path.exists(target_libdbus_soname)
-                and not (os.path.exists(cross_libdbus) and _is_cross_built(cross_libdbus))):
-            # (Skipped once the dbus-systemd phase's cross-built libdbus is
-            # in usr/lib: a rerun after the container copy was pruned must
-            # not bring it -- or the binaries below -- back.)
-            for stale_name in list(os.listdir(target_libdbus_dir)):
-                if stale_name.startswith("libdbus-1.so.") and stale_name != host_libdbus_versioned:
-                    stale_path = os.path.join(target_libdbus_dir, stale_name)
-                    if os.path.isfile(stale_path) and not os.path.islink(stale_path):
-                        os.remove(stale_path)
-            shutil.copy2(host_libdbus_path, target_libdbus_path)
-            shutil.copystat(host_libdbus_path, target_libdbus_path)
-            for link_name in ("libdbus-1.so", "libdbus-1.so.3"):
-                link_path = os.path.join(target_libdbus_dir, link_name)
-                if os.path.islink(link_path) or os.path.exists(link_path):
-                    os.remove(link_path)
-                symlink(host_libdbus_versioned, link_path)
-            log(f"libdbus-1.so synced to host version ({host_libdbus_versioned}).",
-                color=GREEN)
-
-            # dbus-daemon/dbus-send/dbus-uuidgen/the launch helper are the
-            # SAME kind of stale artifact libdbus-1.so.3 just was -- copied
-            # once by the dbus_daemon_dst-guarded block above, back when
-            # the container's dbus package was the same old build libdbus
-            # just got replaced from. Verified via a real chroot test right
-            # after the libdbus-only fix: dbus-run-session got further, but
-            # the dbus-daemon it spawns for the session bus then failed
-            # the exact same way ("version 'LIBDBUS_PRIVATE_1.14.10' not
-            # found (required by dbus-daemon)") -- confirming dbus-daemon
-            # itself was still the old build, just linked against a
-            # DIFFERENT private symbol than dbus-run-session needed,
-            # because it was never covered by that first guard once
-            # dbus-daemon already existed on a rootfs reused across builds.
-            # Whenever libdbus genuinely changes version (the branch this
-            # comment lives in), force-refresh the whole toolset together
-            # so it's never split across two host dbus package versions.
-            for bin_name in ("dbus-daemon", "dbus-send", "dbus-uuidgen"):
-                src_path = f"/usr/bin/{bin_name}"
-                dst_path = os.path.join(target, "usr", "bin", bin_name)
-                if os.path.isfile(dst_path) and _is_cross_built(dst_path):
-                    continue
-                if os.path.exists(src_path):
-                    shutil.copy2(src_path, dst_path)
-                    shutil.copystat(src_path, dst_path)
-            log("dbus-daemon/dbus-send/dbus-uuidgen "
-                "re-synced to host to match the new libdbus-1.so.",
-                color=GREEN)
-
-    # /bin/sh: nothing in this profile ever builds a POSIX sh or symlinks
-    # bash as one. Pulling in dash (Ubuntu's /bin/sh) as a whole separate
-    # from-source package just for this is disproportionate -- bash's own
-    # POSIX/sh compatibility mode (activated automatically when invoked as
-    # "sh") is sufficient for every #!/bin/sh script and chroot/switch_root
-    # call this system actually makes.
+    # /bin/sh: bash in POSIX mode (bash's own sh compatibility when invoked
+    # as "sh") covers every #!/bin/sh script this system runs.
+    ensure(os.path.join(target, "usr", "bin"))
     sh_link = os.path.join(target, "usr", "bin", "sh")
     if not os.path.islink(sh_link) and not os.path.exists(sh_link):
         symlink("bash", sh_link)
 
-    # /etc/nsswitch.conf: never written anywhere in this pipeline, even
-    # though libnss_files.so.2 (copied by the host_multiarch loop above)
-    # and a real /etc/passwd/shadow with the "smech" user both exist.
-    # Root-caused via a real boot, after the dbus fix above got far enough
-    # to reach it: plasmalogin-autologin's account phase (just "account
-    # required pam_nologin.so") failed with "[PAM] acctMgmt: Permission
-    # denied" -- pam_nologin's own logic needs getpwuid() to tell root
-    # from non-root before it can decide anything, and with no
-    # nsswitch.conf glibc's NSS has no configured passwd source, so the
-    # lookup fails and pam_nologin denies defensively. The host
-    # container's own /etc/nsswitch.conf is a plain "files"-only config
-    # (no "systemd" source) -- deliberately taking it as-is rather than
-    # writing something that also references nss-systemd, since this
-    # target's systemd build was never verified to expose that NSS
-    # module correctly and "files" alone is already sufficient for every
-    # local lookup (passwd/group/shadow) this system does.
+    # /etc/nsswitch.conf, written here instead of copied from the build
+    # machine. "files" only: pam_nologin needs getpwuid() to work (no
+    # nsswitch.conf = no passwd source = PAM denies), and nss-systemd was
+    # never verified in this image. hosts adds dns for name resolution.
     nsswitch_dst = os.path.join(target, "etc", "nsswitch.conf")
     if not os.path.exists(nsswitch_dst):
-        shutil.copy2("/etc/nsswitch.conf", nsswitch_dst)
-        shutil.copystat("/etc/nsswitch.conf", nsswitch_dst)
-        log("/etc/nsswitch.conf copied from host.", color=GREEN)
-
-    # fontconfig + at least one real font: never installed anywhere in this
-    # pipeline -- neither /etc/fonts nor /usr/share/fonts existed at all.
-    # Root-caused via a real boot, once the desktop finally rendered for the
-    # first time this whole session (libLLVM + dbus user units + Qt plugin
-    # paths + libdecor all fixed): every piece of text on screen rendered as
-    # a tofu box (missing-glyph placeholder), and ksplashqml/plasma-setup
-    # both logged "Fontconfig error: Cannot load default config file: No
-    # such file: (null)" -- fontconfig had zero knowledge of any installed
-    # font at all, so nothing could substitute a real glyph for anything.
-    # DejaVu is the traditional baseline Linux default (small, broad Latin
-    # coverage) -- installed here rather than left to a later KDE-specific
-    # phase since this is a generic, distro-wide gap. The fonts themselves
-    # now come from the upstream DejaVu release (_install_dejavu_fonts,
-    # called below, after this function's own manifest so the two don't
-    # both claim the font files); until 2026-11-14 the container's whole
-    # /usr/share/fonts (Ubuntu's fonts-dejavu-core) was copied here.
-    # /etc/fonts is still the container's copy; the cross-built fontconfig
-    # later overwrites fonts.conf and its own conf.d entries.
-    fonts_etc_dst = os.path.join(target, "etc", "fonts")
-    if not os.path.exists(fonts_etc_dst):
-        fonts_etc_src = "/etc/fonts"
-        if os.path.isdir(fonts_etc_src):
-            shutil.copytree(fonts_etc_src, fonts_etc_dst)
-            log("/etc/fonts (fontconfig config) copied from host.", color=GREEN)
+        ensure(os.path.dirname(nsswitch_dst))
+        with open(nsswitch_dst, "w") as f:
+            f.write(textwrap.dedent("""\
+                # /etc/nsswitch.conf -- SmechOS
+                passwd:     files
+                group:      files
+                shadow:     files
+                gshadow:    files
+                hosts:      files dns
+                networks:   files
+                protocols:  files
+                services:   files
+                ethers:     files
+                rpc:        files
+                """))
+        log("/etc/nsswitch.conf written (files, hosts: files dns).", color=GREEN)
 
     _record_component_manifest(target, "glibc-runtime", target, before_snapshot,
                                 pkg_version=_host_glibc_version())
@@ -11587,98 +11614,41 @@ def phase_systemd(target):
     log("pam_systemd.so linked into /usr/lib/security (where this PAM actually looks).",
         color=GREEN)
 
-    # Base libpam-modules: never built from source or apt-get-installed
-    # anywhere in this pipeline -- same gap as pam_systemd above, just for
-    # the standard modules (pam_unix, pam_nologin, etc.) every PAM service
-    # file on this system references. Root-caused via a real boot:
-    # plasmalogin-greeter's PAM auth failed with "authenticate: Module is
-    # unknown" for pam_nologin.so specifically, and a full audit of every
-    # PAM config PLM ships (/usr/lib/pam.d/{plasmalogin,plasmalogin-
-    # autologin,plasmalogin-greeter,systemd-user,systemd-run0}) showed none
-    # of their non-optional (no "-" prefix) modules existed anywhere in the
-    # target -- only pam_cap.so/pam_lastlog2.so (from other packages) and
-    # now pam_systemd.so lived in /usr/lib/security at all. These come from
-    # the host container's own libpam-modules/libpam-modules-bin packages
-    # (confirmed present via `dpkg -L` on the container), same "host
-    # runtime, documented" category as kmod/ldconfig/dbus-daemon: copied
-    # whole rather than built, since this project doesn't differentiate on
-    # base PAM module implementations. pam_selinux_permit.so is deliberately
-    # excluded -- confirmed via a real `dpkg -L libpam-modules` on the
-    # container that Debian doesn't ship it at all (it's a separate
-    # Fedora/authselect-only module name; Debian's nearest equivalent,
-    # pam_sepermit.so, isn't referenced by any of PLM's shipped configs).
-    # pam_selinux.so is deliberately NOT in this list, unlike when this
-    # comment was first written. It genuinely IS part of Debian's
-    # libpam-modules and was required (non-optional) in plasmalogin-
-    # autologin's session stack -- the reasoning at the time was that with
-    # SELinux disabled at the kernel level, its is_selinux_enabled() check
-    # makes it a safe no-op, it just needs to dlopen successfully. That
-    # reasoning assumed this host-copy's whole premise: container glibc ==
-    # target glibc, which RC4's cross-toolchain pivot ended. This copy's
-    # source, /usr/lib/{MULTIARCH_TRIPLET}/security on the container, is
-    # linked against the CONTAINER's own glibc -- a real dlopen() ABI
-    # mismatch risk against this from-scratch target glibc now, the same
-    # category of failure already hit with Mesa's intel_clc this session
-    # (GLIBC_PRIVATE symbol versioning). Since linux-pam itself is now
-    # cross-built from source (bug #22), every *other* module in this list
-    # (pam_unix, pam_nologin, pam_env, pam_permit, pam_deny, pam_keyinit,
-    # pam_loginuid, pam_namespace, pam_umask) already exists at dst_path by
-    # the time this runs, so the `not os.path.lexists(dst_path)` guard
-    # below already skips them -- pam_selinux.so was the one real gap,
-    # since Linux-PAM upstream doesn't ship it at all (it's SELinux
-    # userspace's own module). Correct fix isn't copying a wrong-ABI file;
-    # it's not needing the module at all. See the _pam_make_optional call
-    # in phase_plasma_configure for the other half of this fix -- not yet
-    # verified via a real boot, same open-verification-gap category as the
-    # rest of plasmalogin-autologin's PAM stack per SABI.md section 5.
-    host_pam_multiarch_dir = f"/usr/lib/{MULTIARCH_TRIPLET}/security"
+    # Base PAM modules and /etc/security: both come from Linux-PAM, which
+    # cross-deps cross-builds (modules into /usr/lib/security, config into
+    # /etc/security). They used to be copied from the build container; now
+    # this only verifies they are there. pam_selinux.so is not needed (see
+    # _pam_make_optional in phase_plasma_configure).
     base_pam_mods = ("pam_unix.so", "pam_nologin.so", "pam_env.so",
                       "pam_permit.so", "pam_deny.so", "pam_keyinit.so",
                       "pam_loginuid.so", "pam_namespace.so", "pam_umask.so")
-    base_pam_copied = 0
-    for pam_mod in base_pam_mods:
-        src_path = os.path.join(host_pam_multiarch_dir, pam_mod)
-        dst_path = os.path.join(pam_legacy_dir, pam_mod)
-        if os.path.exists(src_path) and not os.path.lexists(dst_path):
-            shutil.copy2(src_path, dst_path)
-            shutil.copystat(src_path, dst_path)
-            base_pam_copied += 1
-    log(f"{base_pam_copied} base libpam-modules module(s) copied from host into "
-        "/usr/lib/security.", color=GREEN)
-
-    # /etc/security/*: same missing-base-config gap as nsswitch.conf (see
-    # _bootstrap_glibc_runtime), just for the whole directory instead of
-    # one file. Originally only pam_env.conf was copied here (confirmed
-    # via "pam_env(plasmalogin-greeter:setcred): Unable to open env file"),
-    # but a later boot -- once the account-phase fix above let autologin's
-    # session actually try to open -- showed the real blocker was
-    # "pam_namespace(plasmalogin-autologin:session): Error opening config
-    # file /etc/security/namespace.conf" from "session required
-    # pam_namespace.so" (a hard requirement, unlike optional/"-"-prefixed
-    # lines), which aborted pam_open_session() entirely ("Cannot make/
-    # remove an entry for the specified session" / "Session started
-    # false"). Copying the whole directory wholesale rather than
-    # cherry-picking namespace.conf too avoids a third round of "missing
-    # /etc/security/X" discoveries for limits.conf/access.conf/time.conf/
-    # etc, none of which this pipeline has any reason to differ from the
-    # host's own defaults for.
-    host_security_dir = "/etc/security"
+    missing = [m for m in base_pam_mods
+               if not os.path.lexists(os.path.join(pam_legacy_dir, m))]
+    if missing:
+        err(f"systemd: base PAM modules missing from {pam_legacy_dir}: "
+            f"{', '.join(missing)} -- Linux-PAM (cross-deps) should install them")
     target_security_dir = os.path.join(target, "etc", "security")
-    ensure(target_security_dir)
-    security_copied = 0
-    for root, dirs, files in os.walk(host_security_dir):
-        rel = os.path.relpath(root, host_security_dir)
-        dst_root = target_security_dir if rel == "." else os.path.join(target_security_dir, rel)
-        ensure(dst_root)
-        for name in files:
-            src_path = os.path.join(root, name)
-            dst_path = os.path.join(dst_root, name)
-            if os.path.exists(dst_path) or os.path.islink(dst_path):
-                continue
-            shutil.copy2(src_path, dst_path)
-            shutil.copystat(src_path, dst_path)
-            security_copied += 1
-    log(f"{security_copied} /etc/security file(s) copied from host.", color=GREEN)
+    # Linux-PAM 1.7 installs its default config into its vendor dir
+    # (/usr/share/pam/security), not /etc/security. Seed /etc/security from
+    # those vendor defaults -- our own Linux-PAM build, copied inside the
+    # target -- the way distros ship them; never overwrite an existing file.
+    vendor_security_dir = os.path.join(target, "usr", "share", "pam", "security")
+    if os.path.isdir(vendor_security_dir):
+        for root, _dirs, files in os.walk(vendor_security_dir):
+            rel = os.path.relpath(root, vendor_security_dir)
+            dst_root = os.path.normpath(os.path.join(target_security_dir, rel))
+            ensure(dst_root)
+            for name in files:
+                dst = os.path.join(dst_root, name)
+                if not os.path.lexists(dst):
+                    shutil.copy2(os.path.join(root, name), dst)
+    missing_conf = [c for c in ("namespace.conf", "pam_env.conf", "limits.conf")
+                    if not os.path.exists(os.path.join(target_security_dir, c))]
+    if missing_conf:
+        err(f"systemd: /etc/security is missing {', '.join(missing_conf)} -- "
+            f"Linux-PAM (cross-deps) should install them")
+    log("base PAM modules and /etc/security present (from cross-built Linux-PAM).",
+        color=GREEN)
 
     # Vendored host runtime libs systemd links against (liblz4/libkmod/
     # libacl/libseccomp/libarchive) -- their own small package, since they're
@@ -11980,14 +11950,11 @@ def phase_calamares(target):
     # phase; only the header dir + .pc never did (same restrictive-
     # PKG_CONFIG_LIBDIR-style gap as every other libcurl/libyaml/sqlite3 fix
     # this profile has needed).
-    _parted_hdr = os.path.join(target, "usr", "include", "parted")
-    if not os.path.isdir(_parted_hdr):
-        shutil.copytree("/usr/include/parted", _parted_hdr)
-    for _pc_name in ("libparted.pc", "libparted-fs-resize.pc"):
-        _dst_pc = os.path.join(prefix, "lib", "pkgconfig", _pc_name)
-        if not os.path.isfile(_dst_pc):
-            shutil.copy2(f"/usr/lib/{MULTIARCH_TRIPLET}/pkgconfig/{_pc_name}", _dst_pc)
-    log("Copied libparted header + .pc into target rootfs", color=GREEN)
+    # libparted (headers + .pc) comes from final-cross-deps; it used to be
+    # copied from the build container.
+    for _need in ("include/parted/parted.h", "lib/pkgconfig/libparted.pc"):
+        if not os.path.isfile(os.path.join(prefix, _need)):
+            err(f"calamares: {_need} missing -- final-cross-deps (parted) builds it")
 
     # yaml-cpp 0.8.0
     yaml_ver = "0.8.0"
@@ -12627,14 +12594,15 @@ def phase_gtk3(target):
         run(["make", "install", f"DESTDIR={target}"], cwd=sdir, env=env)
         log(f"gtk3: {name} {ver} installed", color=GREEN)
 
-    # glib's code generators are architecture-independent scripts that the
-    # meson builds below run on THIS container; their pkg-config variables
-    # point into {target}/usr/bin, so stage the host copies temporarily.
+    # glib's code generators that the meson builds below run; their
+    # pkg-config variables point into {target}/usr/bin, so stage the
+    # cross-built ones from phase_glib_tools temporarily.
+    # (gdk-pixbuf-csource is staged separately, after gdk-pixbuf is built:
+    # see _csource_stage() below.)
     _staged_tools = []
     for _tool in ("glib-genmarshal", "gdbus-codegen", "glib-mkenums",
-                  "glib-compile-resources", "glib-compile-schemas",
-                  "gdk-pixbuf-csource"):
-        _src_tool = f"/usr/bin/{_tool}"
+                  "glib-compile-resources", "glib-compile-schemas"):
+        _src_tool = os.path.join(GLIB_TOOLS_BIN, _tool)
         _dst_tool = os.path.join(prefix, "bin", _tool)
         if os.path.isfile(_src_tool) and not os.path.lexists(_dst_tool):
             ensure(os.path.dirname(_dst_tool))
@@ -12646,9 +12614,10 @@ def phase_gtk3(target):
     # multiarch libdir, where only a container host would have it.
     _schemas_dst = os.path.join(prefix, "lib", "x86_64-linux-gnu", "glib-2.0", "glib-compile-schemas")
     _schemas_dir_new = not os.path.isdir(os.path.dirname(_schemas_dst))
-    if not os.path.lexists(_schemas_dst) and os.path.isfile("/usr/bin/glib-compile-schemas"):
+    _schemas_src = os.path.join(GLIB_TOOLS_BIN, "glib-compile-schemas")
+    if not os.path.lexists(_schemas_dst) and os.path.isfile(_schemas_src):
         ensure(os.path.dirname(_schemas_dst))
-        shutil.copy2("/usr/bin/glib-compile-schemas", _schemas_dst)
+        shutil.copy2(_schemas_src, _schemas_dst)
         os.chmod(_schemas_dst, 0o755)
         _staged_tools.append(_schemas_dst)
 
@@ -12667,7 +12636,7 @@ def phase_gtk3(target):
                     if not _m or os.path.lexists(_m.group(1)):
                         continue
                     _base = os.path.basename(_m.group(1))
-                    for _cand in (f"/usr/bin/{_base}", f"/usr/lib/x86_64-linux-gnu/glib-2.0/{_base}"):
+                    for _cand in (os.path.join(GLIB_TOOLS_BIN, _base),):
                         if os.path.isfile(_cand):
                             ensure(os.path.dirname(_m.group(1)))
                             shutil.copy2(_cand, _m.group(1))
@@ -12707,21 +12676,42 @@ def phase_gtk3(target):
           "-Dexamples=false", "-Dtests=false", "-Dgtk_doc=false", "-Dman=false",
           "-Dxinerama=no"]),
     ]
+    # gdk-pixbuf-csource: gdk-pixbuf installs the target's own ELF at
+    # {prefix}/bin, which is where gdk-pixbuf-2.0.pc points the packages after
+    # it. Swap in the loader wrapper (_gdk_pixbuf_tools_install) for those
+    # builds and put the ELF back at the end; it is part of the image.
+    _csource_swapped = []
+
+    def _csource_stage():
+        for _t, _w in _gdk_pixbuf_tools_install(target).items():
+            _dst = os.path.join(prefix, "bin", _t)
+            shutil.copy2(_w, _dst)
+            os.chmod(_dst, 0o755)
+            _csource_swapped.append((_dst, os.path.join(GDK_PIXBUF_TOOLS_REAL, _t)))
+
     only = {n for n in os.environ.get("GTK3_ONLY", "").split(",") if n}
-    for name, ver, url, margs in pkgs:
-        if only and name not in only:
-            continue
-        tar = os.path.join(src, os.path.basename(url))
-        download(url, tar)
-        sdir = os.path.join(BUILD_TMP, f"{name}-src")
-        bdir = os.path.join(BUILD_TMP, f"{name}-build")
-        shutil.rmtree(sdir, ignore_errors=True)
-        shutil.rmtree(bdir, ignore_errors=True)
-        extract(tar, sdir)
-        meson_install(sdir, prefix, extra_args=margs + ["-Dlibdir=lib"],
-                      env=env, build_dir=bdir, cross_file=_meson_cross_file(),
-                      pkg_name=name, pkg_version=ver)
-        log(f"gtk3: {name} {ver} installed", color=GREEN)
+    try:
+        for name, ver, url, margs in pkgs:
+            if only and name not in only:
+                continue
+            if name in ("at-spi2-core", "gtk3") and not _csource_swapped:
+                _csource_stage()
+            tar = os.path.join(src, os.path.basename(url))
+            download(url, tar)
+            sdir = os.path.join(BUILD_TMP, f"{name}-src")
+            bdir = os.path.join(BUILD_TMP, f"{name}-build")
+            shutil.rmtree(sdir, ignore_errors=True)
+            shutil.rmtree(bdir, ignore_errors=True)
+            extract(tar, sdir)
+            meson_install(sdir, prefix, extra_args=margs + ["-Dlibdir=lib"],
+                          env=env, build_dir=bdir, cross_file=_meson_cross_file(),
+                          pkg_name=name, pkg_version=ver)
+            log(f"gtk3: {name} {ver} installed", color=GREEN)
+    finally:
+        # Put the target's ELF back even when a build above fails (err() exits),
+        # so a stopped run never leaves the build-machine wrapper in the image.
+        for _dst, _real in _csource_swapped:
+            shutil.copy2(_real, _dst)
 
     for _t in _staged_tools:
         os.remove(_t)
@@ -13792,9 +13782,11 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     # cross-deps' own SPIRV-Tools sub-build needs real cmake.
     ("cmake-bootstrap",    phase_cmake_bootstrap,        f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
     ("cross-deps",         phase_cross_deps,             "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd/kmod/pam/xkbcommon from it too"),
+    ("base-libs",          phase_base_libs,              "Cross-build former container-harvest libraries (lz4, brotli, graphite2)"),
     ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("dbus-systemd",    phase_dbus_systemd,              "Rebuild dbus with systemd support"),
     ("glib",           phase_glib,                      f"Cross-build glib {GLIB_VER}"),
+    ("glib-tools",     phase_glib_tools,                f"Cross-build glib {GLIB_VER} build tools (gdbus-codegen, glib-compile-*, ...)"),
     ("netlibs",        phase_netlibs,                   "Cross-build libnl3 and libndp"),
     ("gnutls",         phase_gnutls,                    "Cross-build the gnutls chain"),
     ("iwd",            phase_iwd,                       "Cross-build ncurses, readline, ell, iwd and iw"),
@@ -13832,19 +13824,22 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("media-cross-deps",   phase_media_cross_deps,       "Cross-build libvpx, ffmpeg 6.1, FreeRDP 3 (server)"),
     ("icu",                phase_icu,                    f"Cross-build ICU {ICU_VER}"),
     ("mesa",            phase_mesa,                      "Compile Mesa stack"),
+    # final-cross-deps moved ahead of qt-deps: Qt's PrintSupport needs the
+    # libcups headers it installs (they used to be copied from the build
+    # container instead).
+    ("final-cross-deps",   phase_final_cross_deps,       "Cross-build libXt, libXmu, xrdb, libcups (libcups only), libparted"),
     ("qt-deps",         phase_qt_deps,                   "Compile Qt6 modules"),
     # libeis skipped: gitlab releases require auth; not in kwin's REQUIRED list (EIS feature optional)
     ("kwin-cross-deps",    phase_kwin_cross_deps,        "Cross-build lcms2, libxcvt, libXtst, libxkbfile, libgudev, libwacom"),
     ("extra-cross-deps",   phase_extra_cross_deps,       "Cross-build libxslt, XScrnSaver, qrencode, lmdb, libarchive, ModemManager, pipewire, opencv"),
     ("rest-cross-deps",    phase_rest_cross_deps,        "Cross-build gcrypt, canberra, pulse, pcap, sensors, tesseract, plymouth, dmtx, yaml, stemmer, sqlite, curl"),
     ("flatpak-fwupd-cross-deps", phase_flatpak_fwupd_cross_deps, "Cross-build ostree, flatpak, fwupd (+ xz, fuse3, json-glib, gpgme, libxmlb, AppStream, libusb, libjcat)"),
-    ("final-cross-deps",   phase_final_cross_deps,       "Cross-build libXt, libXmu, xrdb, libcups (libcups only), libparted"),
     ("kde",                phase_kde,                    "Compile KDE Frameworks + Plasma"),
     ("plasma-configure",phase_plasma_configure,          "Configure display manager (PLM, fallback SDDM)"),
     ("plymouth-splash",phase_plymouth_splash,            "Install the SmechOS Plymouth boot splash"),
     ("kwin-deps",       phase_kwin_deps,                 "Check KWin runtime libs are cross-built"),
     ("xwayland-deps",   phase_xwayland_deps,             "Cross-build Xwayland + xkbcomp (+ xkb data)"),
-    ("qt6uitools",      phase_qt6uitools,                "Ensure Qt6UITools present"),
+    ("qt6uitools",      phase_qt6uitools,                "Check Qt6UiTools is cross-built"),
     ("kernel",          phase_kernel,                    "Compile Linux 6.12.16"),
     ("firmware",        phase_firmware,                  "Bundle full linux-firmware tree"),
     ("patch-metadata",  phase_patch_metadata,            "Patch metadata for SmechOS branding"),
@@ -13885,6 +13880,7 @@ SMECHOS_RC4_MINIMAL_PHASES = [
     ("etc",             phase_write_etc,                 "Write /etc skeleton"),
     ("cmake-bootstrap",  phase_cmake_bootstrap,          f"Bootstrap CMake {CMAKE_BOOTSTRAP_VER}"),
     ("cross-deps",       phase_cross_deps,               "Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd from it"),
+    ("base-libs",        phase_base_libs,                "Cross-build former container-harvest libraries (lz4, brotli, graphite2)"),
     ("systemd",         phase_systemd,                   "Cross-build systemd (with libcap and util-linux)"),
     ("systemd-config",  phase_systemd_configure,         "Configure baseline systemd state"),
     ("locale",          phase_locale,                    "Generate en_US.UTF-8 locale"),
@@ -13914,8 +13910,180 @@ def cmd_list(profile):
         print(f"  {GREEN}{i:2}. {name:<22}{R} {desc}")
     print()
 
+# Host tools the build machine must provide, whatever its distro: (command
+# alternatives, minimum version or None, what needs it). Derived from the
+# smechos-builder Dockerfile's package list, restricted to tools that RUN on
+# the build machine. Target libraries are not listed: those are cross-built
+# (every target library is cross-built).
+HOST_TOOLS = (
+    (("make",), None, "autotools/kernel builds"),
+    (("cmake",), "3.29", "KDE Frameworks (cmake_minimum_required 3.29)"),
+    (("ninja", "ninja-build"), None, "cmake/meson backend"),
+    (("meson",), None, "meson-based packages"),
+    (("pkg-config", "pkgconf"), None, "dependency lookup"),
+    (("python3",), None, "build scripts"),
+    ((f"python{'.'.join(PYTHON_VER.split('.')[:2])}",), None,
+     "phase_python --with-build-python (major.minor must match PYTHON_VER)"),
+    (("git",), None, "git sources (Calamares, ...)"),
+    (("curl",), None, "downloads"),
+    (("tar",), None, "source archives"),
+    (("xz",), None, "source archives"),
+    (("gzip",), None, "source archives"),
+    (("bzip2",), None, "source archives"),
+    (("zstd",), None, "firmware/initramfs compression"),
+    (("autoconf",), None, "autotools packages"),
+    (("automake",), None, "autotools packages"),
+    (("libtoolize",), None, "autotools packages"),
+    (("flex",), None, "parsers"),
+    (("bison",), None, "parsers"),
+    (("gperf",), None, "systemd, fontconfig"),
+    (("msgfmt",), None, "translations (gettext)"),
+    (("makeinfo",), None, "texinfo docs in GNU packages"),
+    (("perl",), None, "OpenSSL, kernel, autotools"),
+    (("patch",), None, "source patches"),
+    (("rsync",), None, "image staging"),
+    (("patchelf",), None, "RPATH fixes"),
+    (("gawk",), None, "GRUB genmoddep.awk (asorti)"),
+    (("bc",), None, "kernel build"),
+    (("cpio",), None, "initramfs"),
+    (("xsltproc",), None, "docs/man pages"),
+    (("itstool",), None, "AppStream/translations"),
+    (("sassc",), None, "Breeze GTK theme"),
+    (("glslangValidator",), None, "Mesa Vulkan shaders"),
+    (("wayland-scanner",), None, "wayland protocol codegen"),
+    (("tic",), None, "ncurses terminfo"),
+    (("mksquashfs",), None, "live ISO"),
+    (("xorriso",), None, "ISO image"),
+    (("mcopy",), None, "EFI image (mtools)"),
+    (("appstreamcli",), None, "AppStream cross build (native appstream)"),
+)
+# Perl modules the packages' own build helpers load on the build machine.
+# Distros split Perl differently (Fedora ships open, FindBin, IPC::Cmd,
+# Time::Piece and bigint as separate packages; Ubuntu's perl has them), so
+# check them by name. Found on bare Fedora: libxcrypt's configure died with
+# "bad value 'all' for --enable-hashes" because `use open` failed.
+HOST_PERL_MODULES = (
+    ("open", "libxcrypt build scripts"),
+    ("FindBin", "libxcrypt build scripts"),
+    ("File::Spec::Functions", "libxcrypt build scripts"),
+    ("IPC::Cmd", "OpenSSL Configure"),
+    ("Data::Dumper", "OpenSSL Configure"),
+    ("File::Compare", "OpenSSL Configure"),
+    ("File::Copy", "OpenSSL Configure"),
+    ("Time::Piece", "kernel/autotools helpers"),
+    ("bigint", "kernel build (timeconst)"),
+    ("Getopt::Long", "build scripts"),
+    ("Pod::Usage", "build scripts"),
+)
+HOST_PY_MODULES = (
+    ("mako", "Mesa"),
+    ("jinja2", "systemd"),
+    ("ply", "Mesa Intel GRL kernels"),
+    ("lxml", "systemd/docs"),
+)
+
+def _tool_version(cmd):
+    try:
+        out = subprocess.run([cmd, "--version"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", out.stdout + out.stderr)
+    return tuple(int(x or 0) for x in m.groups()) if m else None
+
+def host_preflight(quiet=False):
+    """Check that this build machine has every host tool the build runs.
+    Returns a list of problems (empty = OK). Never installs anything."""
+    problems = []
+    rows = []
+    for alternatives, min_ver, why in HOST_TOOLS:
+        found = next((a for a in alternatives if shutil.which(a)), None)
+        if not found:
+            problems.append(f"missing {alternatives[0]} -- {why}")
+            rows.append((alternatives[0], "MISSING", why))
+            continue
+        status = "ok"
+        if min_ver:
+            have = _tool_version(found)
+            need = tuple(int(x) for x in min_ver.split("."))
+            if have is None or have[:len(need)] < need:
+                shown = ".".join(map(str, have)) if have else "unknown"
+                problems.append(f"{found} {shown} is older than {min_ver} -- {why}")
+                status = f"TOO OLD ({shown} < {min_ver})"
+        rows.append((found, status, why))
+    try:
+        cc, _ = _detect_gcc_soft()
+        rows.append((cc, "ok", "build-machine gcc >= 14 (CC_FOR_BUILD)"))
+    except LookupError as e:
+        problems.append(str(e))
+        rows.append(("gcc", "MISSING", "build-machine gcc >= 14 (CC_FOR_BUILD)"))
+    if shutil.which("perl"):
+        for mod, why in HOST_PERL_MODULES:
+            ok = subprocess.run(["perl", "-e", f"use {mod} (); 1"],
+                                capture_output=True).returncode == 0
+            if not ok:
+                problems.append(f"perl module {mod} missing -- {why}")
+            rows.append((f"perl:{mod}", "ok" if ok else "MISSING", why))
+    py = shutil.which("python3") or sys.executable
+    for mod, why in HOST_PY_MODULES:
+        ok = subprocess.run([py, "-c", f"import {mod}"], capture_output=True).returncode == 0
+        if not ok:
+            problems.append(f"python3 module {mod} missing -- {why}")
+        rows.append((f"python3:{mod}", "ok" if ok else "MISSING", why))
+    if not quiet:
+        print(f"Build machine: {HOST_OS.get('PRETTY_NAME', 'unknown')}"
+              f"{' (smechos-builder image)' if HOST_IN_BUILD_IMAGE else ''}")
+        print(f"  host libdir:      {HOST_LIBDIR}")
+        print(f"  host pkg-config:  {HOST_PKG_CONFIG_PATH}")
+        print(f"  cross-toolchain:  {CROSS_TOOLCHAIN_BIN}"
+              f"{'' if os.path.isfile(os.path.join(CROSS_TOOLCHAIN_BIN, CROSS_TRIPLET + '-gcc')) else '  (NOT FOUND)'}")
+        for name, status, why in rows:
+            print(f"  {name:28} {status:24} {why}")
+    if not os.path.isfile(os.path.join(CROSS_TOOLCHAIN_BIN, f"{CROSS_TRIPLET}-gcc")):
+        problems.append(f"SmechOS cross-toolchain not found at {CROSS_TOOLCHAIN_BIN} "
+                        f"(set SMECHOS_TOOLCHAIN_PREFIX)")
+    # Install steps (and image file ownership) need root: run as root, as the
+    # builder container always did, or with passwordless sudo.
+    if os.geteuid() != 0:
+        try:
+            nopw = subprocess.run(["sudo", "-n", "true"], capture_output=True,
+                                  timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            nopw = False
+        if not nopw:
+            problems.append("not root and sudo needs a password -- run the build as "
+                            "root (e.g. `sudo -E python3 spk-compile.py ...`)")
+    return problems
+
+def _detect_gcc_soft():
+    """_detect_gcc() without exiting: raises LookupError instead."""
+    for cc in ("gcc-14", "gcc-15", "gcc-16", "gcc-17", "gcc-18", "gcc"):
+        if not shutil.which(cc):
+            continue
+        ver = _tool_version(cc)
+        cxx = cc.replace("gcc", "g++")
+        if ver and ver[0] >= 14 and shutil.which(cxx):
+            return cc, cxx
+    raise LookupError("no build-machine gcc/g++ >= 14 found")
+
+def cmd_preflight():
+    problems = host_preflight()
+    if problems:
+        print(f"\n{len(problems)} problem(s):")
+        for p in problems:
+            print(f"  - {p}")
+        return 1
+    print("\nHost preflight OK.")
+    return 0
+
 def cmd_build(profile, target, only_phase=None):
-    global PLASMA_VER, KF6_VER, PLASMA_URL, KF6_URL
+    global PLASMA_VER, KF6_VER, PLASMA_URL, KF6_URL, CURRENT_TARGET
+    CURRENT_TARGET = os.path.abspath(target)
+    _activate_glib_tools()
+    problems = host_preflight(quiet=True)
+    if problems and os.environ.get("SMECHOS_SKIP_PREFLIGHT") != "1":
+        err("Host preflight failed (run `spk-compile.py --preflight` for the full "
+            "table, or set SMECHOS_SKIP_PREFLIGHT=1 to override):\n  - "
+            + "\n  - ".join(problems))
     # Always resolve KDE versions from the mirror so the build never uses EoL releases
     _plasma_ver, _kf6_minor, _kf6_ver = _resolve_kde_versions()
     PLASMA_VER = _plasma_ver
@@ -13954,8 +14122,61 @@ def cmd_iso(profile, iso_type, target):
     if key not in ISO_BUILDERS:
         err(f"No ISO builder for '{profile} --iso {iso_type}'. "
             f"Valid: {[f'{p}/{t}' for p,t in ISO_BUILDERS]}")
+    global CURRENT_TARGET
+    CURRENT_TARGET = os.path.abspath(target)
     ensure(BUILD_TMP)
     ISO_BUILDERS[key](target)
+
+KDE_ONE_TRACKS = ("plasma", "gear", "kf6")
+
+def _kde_one_base_url(track, version):
+    """download.kde.org directory holding <name>-<version>.tar.xz."""
+    if track == "gear":
+        return f"https://download.kde.org/stable/release-service/{version}/src"
+    if track == "kf6":
+        # Frameworks nest under major.minor: 6.27.0 lives in 6.27/.
+        return f"https://download.kde.org/stable/frameworks/{version.rsplit('.', 1)[0]}"
+    return f"https://download.kde.org/stable/plasma/{version}"
+
+def cmd_one(target, name, version, track):
+    """Rebuild a single KDE package into an existing build root, on any
+    distro: the same cross toolchain, environment, patches and per-package
+    cmake flags phase_kde uses (_kde_pkg), and no container.
+
+    The target must be a build root left by a full spk-compile run (it has
+    the cross-built headers and .pc files), and SMECHOS_BUILD_TMP must be
+    that run's temp tree (QT_HOST_PATH comes from its qt6-host-install).
+    Uses its own stamp namespace, so the full build's stamps are untouched.
+    """
+    global CURRENT_TARGET
+    if track not in KDE_ONE_TRACKS:
+        err(f"Unknown track '{track}'. Valid: {list(KDE_ONE_TRACKS)}")
+    target = os.path.abspath(target)
+    CURRENT_TARGET = target
+    _activate_glib_tools()
+    problems = host_preflight(quiet=True)
+    if problems and os.environ.get("SMECHOS_SKIP_PREFLIGHT") != "1":
+        err("Host preflight failed (run `spk-compile.py --preflight` for the full "
+            "table, or set SMECHOS_SKIP_PREFLIGHT=1 to override):\n  - "
+            + "\n  - ".join(problems))
+    for need in (f"usr/lib/{MULTIARCH_TRIPLET}", "usr/include", "usr/lib/pkgconfig"):
+        if not os.path.isdir(os.path.join(target, need)):
+            err(f"{target} is not a SmechOS build root (no {need}). --one builds "
+                "into the root of a previous full build, not an extracted image.")
+    qt_host = os.path.join(BUILD_TMP, "qt6-host-install")
+    if not os.path.isdir(qt_host):
+        err(f"{qt_host} is missing: point SMECHOS_BUILD_TMP at the temp tree of "
+            "the full build that made this root (it holds the host Qt tools).")
+    ensure(BUILD_TMP)
+    _symlink_arch_libs(target)
+    _kde_qmldir_link(target)
+    one_profile = "build-one"
+    stamp = _stamp_path(one_profile, f"kde-pkg-{name}")
+    if os.path.exists(stamp):
+        os.remove(stamp)
+    base_url = _kde_one_base_url(track, version)
+    log(f"--one: {name} {version} ({track}) from {base_url} into {target}", color=MAGENTA)
+    _kde_pkg(name, version, base_url, target, _qt6_cross_env(target), profile=one_profile)
 
 def main():
     parser = argparse.ArgumentParser(
@@ -13970,6 +14191,7 @@ def main():
               python3 spk-compile.py smechvisor --iso shim
               python3 spk-compile.py smechos-plasma-live --iso live
               python3 spk-compile.py --list smechos-plasma-live
+              python3 spk-compile.py --one konsole 25.08.3 --track gear
         """))
 
     parser.add_argument("profile", nargs="?", choices=list(PROFILES))
@@ -13980,14 +14202,25 @@ def main():
     parser.add_argument("--list",  metavar="PROFILE", choices=list(PROFILES),
                         dest="list_profile")
     parser.add_argument("--version", action="store_true")
+    parser.add_argument("--preflight", action="store_true",
+                        help="check this build machine's host tools and exit")
+    parser.add_argument("--one", nargs=2, metavar=("PACKAGE", "VERSION"),
+                        help="rebuild one KDE package into --target (see build-one.sh)")
+    parser.add_argument("--track", default="plasma", choices=KDE_ONE_TRACKS,
+                        help="--one: download.kde.org series (default: plasma)")
 
     args = parser.parse_args()
 
     if args.version:
         print(f"spk-compile {VERSION}")
         sys.exit(0)
+    if args.preflight:
+        sys.exit(cmd_preflight())
     if args.list_profile:
         cmd_list(args.list_profile)
+        sys.exit(0)
+    if args.one:
+        cmd_one(args.target, args.one[0], args.one[1], args.track)
         sys.exit(0)
     if not args.profile:
         parser.print_help()
