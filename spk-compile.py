@@ -13022,8 +13022,14 @@ def phase_rust(target):
     _record_component_manifest(target, "rust", target, before_snapshot, pkg_version=rv)
     log(f"rust {rv} installed for {triple}", color=GREEN)
 
-def _ensure_smechos_rust_std():
+def _ensure_smechos_rust_std(panic_abort=False):
     """Make the build container's rustc able to target the SmechOS triple.
+
+    panic_abort=True builds std with panic=abort (needed by Firefox, whose
+    release profile compiles with -Cpanic=abort; with the default unwind
+    profile rustc reports "the crate `panic_abort` does not have the panic
+    strategy `abort`"). It replaces the unwind std in the sysroot, so only
+    request it from a consumer that is itself panic=abort.
 
     Copies the target spec, creates the rustc wrapper (adds -Zunstable-options
     for the custom target) and builds std for the triple with the container's
@@ -13079,6 +13085,8 @@ def _ensure_smechos_rust_std():
     # makes rustc record the triple with a hash suffix, and then the crates no
     # longer match the plain name that Firefox's configure and cargo ask for.
     std_env["RUST_TARGET_PATH"] = spec_dir
+    if panic_abort:
+        std_env["CARGO_PROFILE_RELEASE_PANIC"] = "abort"
     run(["cargo", "build", "--release", "-Zbuild-std=std,panic_abort", "-Zjson-target-spec",
          "--target", CROSS_TRIPLET], cwd=stub, env=std_env)
     deps = os.path.join(BUILD_TMP, "std-target", CROSS_TRIPLET, "release", "deps")
@@ -13163,7 +13171,7 @@ def _firefox_build_from_source(target):
         f"        rustc_target = \"{CROSS_TRIPLET}\"\n"), 1)
     open(rc, "w").write(txt)
 
-    wrapper, spec_dir = _ensure_smechos_rust_std()
+    wrapper, spec_dir = _ensure_smechos_rust_std(panic_abort=True)
 
     tc   = CROSS_TOOLCHAIN_BIN
     jobs = os.environ.get("FIREFOX_JOBS", "6")
