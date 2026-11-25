@@ -1118,7 +1118,7 @@ def _meson_cross_file():
         """))
     return path
 
-_CMAKE_TOOLCHAIN_REV = "# smechos-cmake-toolchain rev 3 (host python pinned, find root = target)"
+_CMAKE_TOOLCHAIN_REV = "# smechos-cmake-toolchain rev 4 (host python pinned, find root = target, multiarch lib fallback)"
 
 
 def _cmake_cross_toolchain_file():
@@ -1203,6 +1203,13 @@ def _cmake_cross_toolchain_file():
                 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
                 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
                 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+                # find_library fallback: the glibc libm.so / libc.so linker scripts
+                # exist only in usr/lib/{MULTIARCH_TRIPLET}, and this cross gcc reports
+                # no multiarch dir, so CMake never searches it and FindCMath fails
+                # (tiff: "Could NOT find CMath (missing: CMath_pow)"). The system
+                # library path is searched last, so a library in usr/lib still wins
+                # and nothing changes where packages install.
+                list(APPEND CMAKE_SYSTEM_LIBRARY_PATH "{CURRENT_TARGET}/usr/lib/{MULTIARCH_TRIPLET}")
                 if(NOT DEFINED ENV{{PKG_CONFIG_LIBDIR}})
                   set(ENV{{PKG_CONFIG_LIBDIR}} "{_pcl}")
                 endif()
