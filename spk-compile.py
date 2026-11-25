@@ -13190,7 +13190,19 @@ def _firefox_build_from_source(target):
     # objdir's cargo target dir were compiled against a different std and fail
     # with E0460 ("found possibly newer version of crate `std`"). Drop them;
     # the C++ objects in the rest of the objdir stay.
-    shutil.rmtree(os.path.join(objdir, CROSS_TRIPLET), ignore_errors=True)
+    # Only when std actually changed: fingerprint the installed std crates
+    # (their hashed file names change whenever the build flags or sources do),
+    # so a plain restart keeps the multi-minute Rust build.
+    _std_lib = os.path.join(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip(),
+                            "lib", "rustlib", CROSS_TRIPLET, "lib")
+    _std_fp = "\n".join(sorted(os.listdir(_std_lib)))
+    _fp_file = os.path.join(objdir, ".smechos-std-fingerprint")
+    _old_fp = open(_fp_file).read() if os.path.isfile(_fp_file) else None
+    if _old_fp != _std_fp:
+        shutil.rmtree(os.path.join(objdir, CROSS_TRIPLET), ignore_errors=True)
+        ensure(objdir)
+        with open(_fp_file, "w") as f:
+            f.write(_std_fp)
 
     tc   = CROSS_TOOLCHAIN_BIN
     jobs = os.environ.get("FIREFOX_JOBS", "6")
@@ -13205,6 +13217,12 @@ def _firefox_build_from_source(target):
             # Headers from the build root come in through -isystem instead.
             export CFLAGS="-isystem {prefix}/include -isystem {prefix}/include/x86_64-linux-gnu"
             export CXXFLAGS="-isystem {prefix}/include -isystem {prefix}/include/x86_64-linux-gnu"
+            # Shared libs in the build root (libgdk-3, libcairo, ...) pull in
+            # their own dependencies (pixman, wayland, epoxy, libpng, ...). With
+            # no --sysroot, ld cannot find those indirect libs, so linking the
+            # GTK-using binaries (gfxtest, libxul, ...) fails with hundreds of
+            # "undefined reference" errors from inside those shared libs.
+            export LDFLAGS="-Wl,-rpath-link,{prefix}/lib -Wl,-rpath-link,{prefix}/lib/x86_64-linux-gnu"
             export CC="{tc}/{CROSS_TRIPLET}-gcc"
             export CXX="{tc}/{CROSS_TRIPLET}-g++"
             export AR="{tc}/{CROSS_TRIPLET}-ar"
