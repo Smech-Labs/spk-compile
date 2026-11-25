@@ -4445,7 +4445,16 @@ def phase_mesa(target):
     # but this one's libraries don't either, because they were built by
     # THIS cross toolchain, not inherited from the container" reasoning,
     # just one step further than the CFLAGS fix above.
-    mesa_env["LDFLAGS"]  = f"-L{target}/usr/lib"
+    # Link Mesa with the toolchain's gold linker. Linking libxatracker.so (and the
+    # other targets that pull in the static cross-built LLVM) with the toolchain's
+    # ld.bfd 2.43.1 fails in the --start-group rescan with
+    #   libLLVMMCDisassembler.a(Disassembler.cpp.o): invalid string offset
+    #   1918975009 >= 2004 for section `.strtab'
+    # (1918975009 is "!<ar", the archive magic). The archive itself is intact:
+    # readelf, nm, ranlib and `ld -r` (whole-archive or symbol by symbol) accept it,
+    # and the identical link command succeeds with -fuse-ld=gold. Root cause in
+    # ld.bfd not found; this is a workaround, not a diagnosis.
+    mesa_env["LDFLAGS"]  = f"-L{target}/usr/lib -fuse-ld=gold"
     mesa_env["PATH"] = f"{CROSS_TOOLCHAIN_BIN}:{os.path.dirname(CROSS_LLVM_CONFIG)}:{mesa_env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
     # SPIRV-LLVM-Translator's .pc file lives at its build dir root (not a
     # lib/pkgconfig subdir -- CMake's default export location for this
