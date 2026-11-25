@@ -12901,10 +12901,17 @@ def phase_rust(target):
     env["RUSTC_BOOTSTRAP"] = "1"
     env["PATH"] = f"{tc}:{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
     env["DESTDIR"] = target
-    # cargo's openssl-sys must link the SmechOS sysroot's OpenSSL, not the host's
+    # cargo's openssl-sys must link the SmechOS sysroot's OpenSSL, not the host's.
+    # phase_desktop_cross_deps builds that OpenSSL, but it runs after this phase, so
+    # on a clean build root the headers do not exist yet: build it first. It installs
+    # with --libdir=lib (see _cross_openssl), so the libraries are in usr/lib, not in
+    # the multiarch directory, which only holds the glibc files.
+    if not os.path.exists(f"{target}/usr/include/openssl/opensslv.h"):
+        log("rust: target OpenSSL not built yet; building it first (cargo's openssl-sys needs it)")
+        _cross_openssl(target, _cross_deps_env(target))
     tv = triple.upper().replace("-", "_")
     env[f"{tv}_OPENSSL_DIR"] = f"{target}/usr"
-    env[f"{tv}_OPENSSL_LIB_DIR"] = f"{target}/usr/lib/x86_64-linux-gnu"
+    env[f"{tv}_OPENSSL_LIB_DIR"] = f"{target}/usr/lib"
     env[f"{tv}_OPENSSL_INCLUDE_DIR"] = f"{target}/usr/include"
     log(f"rust: building {rv} for {triple} with {jobs} jobs (LLVM first)")
     run(["python3", "x.py", "install", "--stage", "2", "-j", jobs], cwd=rs_src, env=env)
