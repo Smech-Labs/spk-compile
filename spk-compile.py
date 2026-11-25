@@ -7001,7 +7001,17 @@ def phase_rest_cross_deps(target):
             continue
         if name in STALE_HEADER_PATHS:
             _move_stale_headers(target, name, STALE_HEADER_PATHS[name])
-        _cross_generic(target, env, name, ver, url, kind, args)
+        _gen_env = env
+        if name == "tesseract":
+            # Leptonica installs allheaders.h in include/leptonica, and the include
+            # path tesseract gets for it is the host's /usr/include/leptonica, so
+            # tesseract.cpp fails with "allheaders.h: No such file or directory" on a
+            # build machine without libleptonica-dev. Name the target's directory.
+            _gen_env = dict(env)
+            _lept_inc = f"-I{target}/usr/include/leptonica"
+            _gen_env["CFLAGS"] = f"{_gen_env.get('CFLAGS', '')} {_lept_inc}".strip()
+            _gen_env["CXXFLAGS"] = f"{_gen_env.get('CXXFLAGS', '')} {_lept_inc}".strip()
+        _cross_generic(target, _gen_env, name, ver, url, kind, args)
         if name == "leptonica":
             # leptonica 1.84's CMake install names the file lept_<BUILD_TYPE>.pc
             # (lept_Release.pc); consumers and Ubuntu use lept.pc.
