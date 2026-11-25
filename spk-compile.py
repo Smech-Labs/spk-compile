@@ -4470,6 +4470,34 @@ def phase_mesa(target):
                 f.write(_spirv_pc_txt)
             log(f"Rewrote stale prefix= in {_spirv_pc} to match this host",
                 color=GREEN)
+    # libclc: Mesa's dependency('libclc') (meson.build:815) used to be satisfied
+    # by the build container's libclc-20-dev package, which the host-agnostic
+    # build no longer has. The cross LLVM build (phase_cross_llvm) builds libclc
+    # but only inside its build tree, and the libclc.pc it writes names the
+    # planned install location, /usr/local. Install the libclc subproject into a
+    # staging directory (headers, spirv-mesa3d-.spv, spirv64-mesa3d-.spv, .pc)
+    # and point the .pc at it, like the SPIR-V translator .pc above.
+    _libclc_stage = os.path.join(CROSS_LLVM_WORKDIR, "libclc-install")
+    _libclc_root = os.path.join(_libclc_stage, "usr", "local")
+    _libclc_pc = os.path.join(_libclc_root, "share", "pkgconfig", "libclc.pc")
+    if not os.path.isfile(_libclc_pc):
+        _libclc_cmake_install = os.path.join(CROSS_LLVM_BUILD, "tools", "libclc", "cmake_install.cmake")
+        if not os.path.isfile(_libclc_cmake_install):
+            err(f"mesa: {_libclc_cmake_install} not found; phase cross-llvm did not "
+                "build libclc (tools/libclc/all)")
+        run(["cmake", "-P", _libclc_cmake_install],
+            env={**os.environ, "DESTDIR": _libclc_stage})
+    with open(_libclc_pc) as f:
+        _libclc_pc_txt = f.read()
+    _libclc_pc_new = re.sub(r"^includedir=.*$", f"includedir={_libclc_root}/include",
+                            _libclc_pc_txt, flags=re.MULTILINE)
+    _libclc_pc_new = re.sub(r"^libexecdir=.*$", f"libexecdir={_libclc_root}/share/clc",
+                            _libclc_pc_new, flags=re.MULTILINE)
+    if _libclc_pc_new != _libclc_pc_txt:
+        with open(_libclc_pc, "w") as f:
+            f.write(_libclc_pc_new)
+        log(f"libclc: pointed {_libclc_pc} at {_libclc_root}", color=GREEN)
+    mesa_env["PKG_CONFIG_PATH"] = f"{os.path.dirname(_libclc_pc)}:{mesa_env.get('PKG_CONFIG_PATH', '')}"
     meson_install(bd, f"{target}/usr",
         cross_file=_meson_cross_file(),
         extra_args=[
