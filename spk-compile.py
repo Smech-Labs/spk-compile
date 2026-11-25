@@ -4393,8 +4393,13 @@ def phase_mesa(target):
     # A header carries no ABI; only linked .so/.a files do. Keeping -I here
     # while leaving LDFLAGS/library paths stripped fixes the real gap
     # without reopening the real risk this stripping exists to prevent.
-    mesa_env["CFLAGS"]   = f"-std=gnu17 -fpermissive -I{target}/usr/include"
-    mesa_env["CXXFLAGS"] = (f"-I{target}/usr/include "
+    # libdrm: its target .pc says Cflags -I${includedir}/libdrm with prefix=/usr,
+    # which pkg-config reports as the host's /usr/include/libdrm; xf86drm.h then
+    # fails with "drm.h: No such file or directory" on a build machine without
+    # libdrm-dev (the old build container had it). Name the target's directory.
+    _drm_inc = f"-I{target}/usr/include/libdrm"
+    mesa_env["CFLAGS"]   = f"-std=gnu17 -fpermissive -I{target}/usr/include {_drm_inc}"
+    mesa_env["CXXFLAGS"] = (f"-I{target}/usr/include {_drm_inc} "
                              f"-isystem{CROSS_CLANG_SRC_INCLUDE} "
                              f"-isystem{CROSS_LLVM_BUILD}/tools/clang/include")
     # Bug #33: src/gallium/frontends/va/*.c failed with "va/va.h: No such
