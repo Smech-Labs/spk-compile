@@ -7817,7 +7817,15 @@ def phase_kde(target):
         _ldi_bd  = os.path.join(BUILD_TMP, "libdisplay-info")
         shutil.rmtree(_ldi_bd, ignore_errors=True)
         extract(_ldi_tb, _ldi_bd)
-        meson_install(_ldi_bd, f"{target}/usr", env=env,
+        # libdisplay-info looks up hwdata as a NATIVE pkg-config dependency
+        # (dependency('hwdata', native: true)) and reads pnp.ids from its
+        # pkgdatadir. With PKG_CONFIG_SYSROOT_DIR set to the target, pkg-config
+        # reports that as {target}/usr/share/hwdata/pnp.ids, which does not exist
+        # (meson.build:22: "File ... pnp.ids does not exist"); the build machine's
+        # hwdata package has it at /usr/share/hwdata. libdisplay-info has no other
+        # dependencies, so build it without the sysroot variable.
+        _ldi_env = {k: v for k, v in env.items() if k != "PKG_CONFIG_SYSROOT_DIR"}
+        meson_install(_ldi_bd, f"{target}/usr", env=_ldi_env,
             pkg_name="libdisplay-info", pkg_version=_ldi_ver,
             cross_file=_meson_cross_file())
         _mark_done(_profile, _ldi_stamp)
