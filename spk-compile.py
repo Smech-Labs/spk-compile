@@ -13207,7 +13207,11 @@ def _firefox_build_from_source(target):
     env["RUSTC"] = wrapper
     env["RUST_TARGET_PATH"] = spec_dir
     env["RUSTC_BOOTSTRAP"] = "1"
-    env["PATH"] = f"{tc}:{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
+    # mach's `llvm_objdump` check looks for plain `llvm-objdump` on PATH, but
+    # Debian/Ubuntu only ship it versioned under /usr/lib/llvm-N/bin. Append
+    # (never prepend: it must not shadow the cross toolchain) the LLVM dir that
+    # matches the --with-clang-path above.
+    env["PATH"] = f"{tc}:{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}:/usr/lib/llvm-18/bin"
     env["PKG_CONFIG_SYSROOT_DIR"] = target
     env["PKG_CONFIG_LIBDIR"] = ":".join(f"{prefix}/{d}" for d in (
         "lib/pkgconfig", "share/pkgconfig", "lib/x86_64-linux-gnu/pkgconfig"))
