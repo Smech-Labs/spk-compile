@@ -13022,14 +13022,15 @@ def phase_rust(target):
     _record_component_manifest(target, "rust", target, before_snapshot, pkg_version=rv)
     log(f"rust {rv} installed for {triple}", color=GREEN)
 
-def _ensure_smechos_rust_std(panic_abort=False):
+def _ensure_smechos_rust_std():
     """Make the build container's rustc able to target the SmechOS triple.
 
-    panic_abort=True builds std with panic=abort (needed by Firefox, whose
-    release profile compiles with -Cpanic=abort; with the default unwind
-    profile rustc reports "the crate `panic_abort` does not have the panic
-    strategy `abort`"). It replaces the unwind std in the sysroot, so only
-    request it from a consumer that is itself panic=abort.
+    std is built with the default unwind strategy, but the panic_abort crate
+    must itself be compiled with -Cpanic=abort (as rustc's own bootstrap does),
+    otherwise Firefox's -Cpanic=abort build fails with "the crate `panic_abort`
+    does not have the panic strategy `abort`". The rustc wrapper below adds
+    that flag for that one crate, so a single std serves both unwind and abort
+    consumers.
 
     Copies the target spec, creates the rustc wrapper (adds -Zunstable-options
     for the custom target) and builds std for the triple with the container's
@@ -13048,9 +13049,15 @@ def _ensure_smechos_rust_std(panic_abort=False):
     wrapper = os.path.join(BUILD_TMP, "rustc-smechos")
     with open(wrapper, "w") as f:
         f.write("#!/bin/sh\n"
-                f"for a in \"$@\"; do\n"
-                f"  case \"$a\" in *{CROSS_TRIPLET}*) exec {real_rustc} -Zunstable-options \"$@\" ;; esac\n"
+                "U=''; P=''\n"
+                "for a in \"$@\"; do\n"
+                "  case \"$a\" in\n"
+                "    panic_abort) P='-Cpanic=abort' ;;\n"
+                f"    *{CROSS_TRIPLET}*) U='-Zunstable-options' ;;\n"
+                "  esac\n"
                 "done\n"
+                "# $U and $P are empty or one word each, so leaving them unquoted is safe.\n"
+                f"if [ -n \"$U\" ]; then exec {real_rustc} $U $P \"$@\"; fi\n"
                 f"exec {real_rustc} \"$@\"\n")
     os.chmod(wrapper, 0o755)
 
@@ -13089,8 +13096,6 @@ def _ensure_smechos_rust_std(panic_abort=False):
     # makes rustc record the triple with a hash suffix, and then the crates no
     # longer match the plain name that Firefox's configure and cargo ask for.
     std_env["RUST_TARGET_PATH"] = spec_dir
-    if panic_abort:
-        std_env["CARGO_PROFILE_RELEASE_PANIC"] = "abort"
     run(["cargo", "build", "--release", "-Zbuild-std=std,panic_abort", "-Zjson-target-spec",
          "--target", CROSS_TRIPLET], cwd=stub, env=std_env)
     deps = os.path.join(BUILD_TMP, "std-target", CROSS_TRIPLET, "release", "deps")
@@ -13175,7 +13180,7 @@ def _firefox_build_from_source(target):
         f"        rustc_target = \"{CROSS_TRIPLET}\"\n"), 1)
     open(rc, "w").write(txt)
 
-    wrapper, spec_dir = _ensure_smechos_rust_std(panic_abort=True)
+    wrapper, spec_dir = _ensure_smechos_rust_std()
 
     tc   = CROSS_TOOLCHAIN_BIN
     jobs = os.environ.get("FIREFOX_JOBS", "6")
