@@ -8768,6 +8768,21 @@ def phase_plasma_configure(target):
                     "LIBINPUT_QUIRKS_DIR=/usr/share/libinput\n")
         log("usr/lib/environment.d/60-smechos-session.conf created.", color=GREEN)
 
+    # KWin 6.8 probes Vulkan devices at startup (KWin::openVulkanDevice ->
+    # vkEnumeratePhysicalDevices). In the RC4 live ISO that call segfaults
+    # inside libvulkan_radeon.so (found via a coredump + gdb backtrace on the
+    # booted image), so kwin_wayland died in a restart loop and the desktop
+    # never rendered (plasmashell/powerdevil/kded6 then aborted on the lost
+    # Wayland connection). KWIN_DISABLE_VULKAN=1 makes KWin skip that probe;
+    # OpenGL (llvmpipe/Mesa) is unaffected. Verified in the guest: kwin_wayland
+    # stays up with it set. Always (re)written, not guarded on existence.
+    kwin_env_conf = os.path.join(environment_d_dir, "70-smechos-kwin.conf")
+    ensure(environment_d_dir)
+    with open(kwin_env_conf, "w") as f:
+        f.write("KWIN_DISABLE_VULKAN=1\n")
+    log("usr/lib/environment.d/70-smechos-kwin.conf written "
+        "(KWIN_DISABLE_VULKAN=1).", color=GREEN)
+
     # xrdb: never installed anywhere in this pipeline (confirmed: not even
     # in this build container before x11-xserver-utils was added to its own
     # apt list -- only a bash-completion script referencing it existed).
@@ -8981,6 +8996,45 @@ def phase_plasma_configure(target):
             with open(password_auth, "w") as f:
                 f.write("# Intentionally minimal -- see phase_plasma_configure "
                          "in spk-compile.py for why this needs to exist at all.\n")
+
+        # --- base PAM services: other, login, su, sudo, passwd ------------
+        # The image shipped only the three comment-only stubs above plus
+        # polkit-1, so /etc/pam.d had no "other" fallback and no "login" or
+        # "su". Observed on the booted ISO: root login on the console failed
+        # with "PAM failure, aborting: Critical error - immediate abort",
+        # Calamares' "su" launch failed the same way, and the journal logged
+        # "PAM _pam_init_handlers: no default config other". pam_unix.so is
+        # shipped (checked in the image), so these use only it plus
+        # pam_permit/pam_deny/pam_rootok. Only written when absent, so a
+        # package-provided file is never overwritten.
+        _base_pam = {
+            "other": "auth     required pam_deny.so\n"
+                     "account  required pam_deny.so\n"
+                     "password required pam_deny.so\n"
+                     "session  required pam_deny.so\n",
+            "login": "auth     required pam_unix.so nullok\n"
+                     "account  required pam_unix.so\n"
+                     "password required pam_unix.so nullok\n"
+                     "session  required pam_loginuid.so\n"
+                     "session  required pam_unix.so\n"
+                     "session  optional pam_systemd.so\n",
+            "su":    "auth     sufficient pam_rootok.so\n"
+                     "auth     required pam_unix.so\n"
+                     "account  required pam_unix.so\n"
+                     "session  required pam_unix.so\n"
+                     "session  optional pam_systemd.so\n",
+            "sudo":  "auth     required pam_unix.so\n"
+                     "account  required pam_unix.so\n"
+                     "session  required pam_unix.so\n",
+            "passwd": "password required pam_unix.so nullok\n",
+        }
+        _base_pam["su-l"] = _base_pam["su"]
+        for _svc, _body in _base_pam.items():
+            _p = os.path.join(pam_dir, _svc)
+            if not os.path.exists(_p):
+                with open(_p, "w") as f:
+                    f.write("#%PAM-1.0\n" + _body)
+                log(f"etc/pam.d/{_svc} written.", color=GREEN)
 
         # --- plasmalogin-autologin: add pam_systemd.so -------------------
         # Even with auth fixed, the shipped session stack (ending in
