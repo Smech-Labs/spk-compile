@@ -5029,6 +5029,13 @@ def _patch_mesa_kms_dumb_primary(bd):
     The dumb-buffer and PRIME calls now use the device's primary node when
     the given fd is a render node (falling back to the fd itself if the
     primary node can't be opened); get_fd still returns the fd Mesa was given.
+
+    The primary-node fd is opened first by Mesa and would therefore become
+    DRM master, so DRM master is dropped on it immediately. Without that,
+    kwin_wayland's logind TakeDevice(/dev/dri/card0) fails with EBUSY, KWin
+    never gets an output and the screen stays on the stale firmware frame.
+    Verified in QEMU virtio-vga (no 3D): with the drop, kwin_wayland creates
+    its DRM output and Plasma draws the desktop.
     """
     path = os.path.join(bd, "src", "gallium", "winsys", "sw", "kms-dri",
                         "kms_dri_sw_winsys.c")
@@ -5066,8 +5073,15 @@ def _patch_mesa_kms_dumb_primary(bd):
         "      if (drmGetDevice2(fd, 0, &dev) == 0) {\n"
         "         if (dev->available_nodes & (1 << DRM_NODE_PRIMARY)) {\n"
         "            int pfd = open(dev->nodes[DRM_NODE_PRIMARY], O_RDWR | O_CLOEXEC);\n"
-        "            if (pfd >= 0)\n"
+        "            if (pfd >= 0) {\n"
+        "               /* the first opener of a primary node becomes DRM master,\n"
+        "                * which makes logind's TakeDevice(card0) fail with EBUSY\n"
+        "                * for the compositor (KWin opens render devices through\n"
+        "                * gbm before its DRM backend). Dumb buffers don't need\n"
+        "                * master, so give it up right away. */\n"
+        "               drmDropMaster(pfd);\n"
         "               ws->dumb_fd = pfd;\n"
+        "            }\n"
         "         }\n"
         "         drmFreeDevice(&dev);\n"
         "      }\n"
