@@ -1372,6 +1372,65 @@ def _record_provenance(target, component, root, rels, cross, version="", sources
     return n
 
 
+def _fold_leaked_staging_prefix(root):
+    """Move any <root><root>/... tree back to <root>/... and remove it.
+
+    PKG_CONFIG_SYSROOT_DIR=<target> (set by _cross_deps_env) makes pkg-config
+    prepend the target to every absolute path variable it returns, e.g. the
+    systemdsystemunitdir that dbus, polkit and fwupd read from systemd.pc.
+    Those packages then install with DESTDIR=<target> as well, so the path
+    gets the build root twice and the files land in
+    <target>/mnt/smechos_build_root/usr/lib/systemd/system/... instead of
+    <target>/usr/lib/systemd/system/.... Found 2026-11-26 in the RC4 live ISO:
+    150 files (dbus.service, dbus.socket, udev rules, sysusers/tmpfiles for
+    polkit and fwupd, plymouth themes) sat under /mnt/smechos_build_root, so
+    the image had no system bus and Plasma never started (plasmalogin exited
+    127, "Unit dbus.service could not be found").
+
+    Folding here fixes every phase at once, because each calls
+    _record_component_manifest right after its install step, and it runs
+    before the new-file diff so the manifest lists the corrected paths.
+    A leaked file replaces an older file at the real path: it is the output
+    of the install that just ran.
+    """
+    leak = os.path.join(root, root.lstrip("/"))
+    if not os.path.isdir(leak):
+        return 0
+    moved = 0
+    for dirpath, dirnames, filenames in os.walk(leak, topdown=False):
+        rel = os.path.relpath(dirpath, leak)
+        dest_dir = root if rel == "." else os.path.join(root, rel)
+        os.makedirs(dest_dir, exist_ok=True)
+        # Symlinks to directories show up in dirnames, not filenames.
+        names = list(filenames) + [d for d in dirnames
+                                   if os.path.islink(os.path.join(dirpath, d))]
+        for name in names:
+            src = os.path.join(dirpath, name)
+            dst = os.path.join(dest_dir, name)
+            if os.path.lexists(dst):
+                os.remove(dst)
+            shutil.move(src, dst)
+            moved += 1
+        if dirpath != leak:
+            try:
+                os.rmdir(dirpath)
+            except OSError:
+                pass
+    # Remove the now-empty leaked chain (<root>/mnt/smechos_build_root ...),
+    # stopping at the first directory that still holds anything else.
+    p = leak
+    while p != root and p.startswith(root + os.sep):
+        try:
+            os.rmdir(p)
+        except OSError:
+            break
+        p = os.path.dirname(p)
+    if moved:
+        log(f"  folded {moved} file(s) that were installed under the doubled "
+            f"staging path {leak} back into {root}", color=YELLOW)
+    return moved
+
+
 def _record_component_manifest(target, pkg_name, root, before_snapshot, pkg_version="0.0.0",
                               cross=False):
     """Record every file under `root` that exists now but didn't exist in
@@ -1394,6 +1453,7 @@ def _record_component_manifest(target, pkg_name, root, before_snapshot, pkg_vers
     based diffing has no such blind spot: a path that's newly present
     belongs to whatever just ran, whatever timestamp it happens to carry.
     """
+    _fold_leaked_staging_prefix(root)
     manifest_dir = os.path.join(sources(target), SPKG_MANIFEST_DIRNAME)
     ensure(manifest_dir)
     after = _snapshot_tree(root)
