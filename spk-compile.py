@@ -7867,12 +7867,17 @@ WantedBy=sysinit.target
 # Plymouth owns the DRM device while the splash runs. kwin cannot become DRM
 # master until plymouthd has let go, so the display manager is ordered after
 # plymouth-quit (see PLYMOUTH_DM_DROPIN) or kwin fails with EBUSY on card0.
+# The ConditionKernelCommandLine=splash guard was deliberately removed (fix4):
+# keeping it caused Plymouth to hold DRM master forever on the debug entry
+# (which has no 'splash' on the cmdline), so the real user session's
+# kwin_wayland could not TakeDevice(card0) and started with a black screen.
+# ExecStart uses '-' (ignore failure), so this unit is harmless when
+# plymouthd was never started (no splash).
 PLYMOUTH_QUIT_UNIT = """[Unit]
 Description=Terminate Plymouth Boot Screen
 After=rc-local.service plymouth-start.service systemd-user-sessions.service
 Before=plasmalogin.service getty@tty1.service
 DefaultDependencies=no
-ConditionKernelCommandLine=splash
 ConditionKernelCommandLine=!plymouth.enable=0
 
 [Service]
@@ -13745,7 +13750,7 @@ def phase_iso_live_smechos(target):
         set default=0
 
         menuentry "SmechOS KDE Plasma (Live)" {
-            linux  /boot/vmlinuz boot=live quiet splash loglevel=3
+            linux  /boot/vmlinuz boot=live quiet splash loglevel=3 i915.enable_psr=0 i915.enable_fbc=0
             initrd /boot/live-initrd.img
         }
         menuentry "SmechOS KDE Plasma (Live, nomodeset)" {
@@ -13753,11 +13758,11 @@ def phase_iso_live_smechos(target):
             initrd /boot/live-initrd.img
         }
         menuentry "Install SmechOS (Calamares)" {
-            linux  /boot/vmlinuz boot=live calamares=1 quiet loglevel=3
+            linux  /boot/vmlinuz boot=live calamares=1 quiet loglevel=3 i915.enable_psr=0 i915.enable_fbc=0
             initrd /boot/live-initrd.img
         }
         menuentry "SmechOS KDE Plasma (Live, debug console)" {
-            linux  /boot/vmlinuz boot=live console=ttyS0,115200n8 console=tty0 loglevel=7 systemd.log_level=debug
+            linux  /boot/vmlinuz boot=live console=ttyS0,115200n8 console=tty0 loglevel=7 systemd.log_level=debug i915.enable_psr=0 i915.enable_fbc=0
             initrd /boot/live-initrd.img
         }
     """)
