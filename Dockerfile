@@ -79,7 +79,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libcap-dev libmount-dev libkmod-dev kmod sudo podman \
     python3-jinja2 python3-lxml \
     # Calamares
-    libparted-dev libpwquality-dev \
+    libparted-dev libpwquality-dev dosfstools \
     libboost-python-dev \
     libyaml-cpp-dev \
     # Discover / PackageKit

@@ -8,7 +8,7 @@ title-text: ""
 desktop-image: "background.png"
 desktop-color: "#0a0a1c"
 
-terminal-font: "Terminal Regular 16"
+terminal-font: "Unifont Regular 16"
 
 + boot_menu {
     left = 24%
@@ -16,9 +16,9 @@ terminal-font: "Terminal Regular 16"
     width = 52%
     height = 50%
 
-    item_font = "Terminal Regular 20"
+    item_font = "Unifont Regular 16"
     item_color = "#f0f2fa"
-    selected_item_font = "Terminal Bold 20"
+    selected_item_font = "Unifont Regular 16"
     selected_item_color = "#fffaE6"
 
     item_height = 42
@@ -39,7 +39,7 @@ terminal-font: "Terminal Regular 16"
     text = "Lesobinaska -- Founder Name Day Edition  ·  2026-11-30"
     align = "center"
     color = "#d8d2ff"
-    font = "Terminal Regular 16"
+    font = "Unifont Regular 16"
 }
 
 + progress_bar {
@@ -52,5 +52,5 @@ terminal-font: "Terminal Regular 16"
     bg_color = "#0f0d1e"
     border_color = "#d8d2ff"
     text = "@TIMEOUT_NOTIFICATION_MIDDLE@"
-    font = "Terminal Regular 14"
+    font = "Unifont Regular 16"
 }

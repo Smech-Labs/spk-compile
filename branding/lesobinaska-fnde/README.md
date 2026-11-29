@@ -26,3 +26,25 @@ reference:
 Note on the family name: "Lesobinaska" started as wordplay. Any
 questions about the name's background should go to the maintainer
 directly rather than being inferred from this file.
+
+## Applying it (manual, one time)
+
+`apply-to-rootfs.sh ROOTFS_DIR` installs the wallpaper, the `lesobinaska`
+script and the GRUB theme into an extracted rootfs. Fastfetch is left on the
+stock SmechOS logo (`fastfetch-lesobinaska-logo.txt` is kept here but not
+installed).
+
+**Wallpaper shapes.** `wallpaper.png` is 16:9 with its text, logo and mascot near
+the left edge, so Plasma's default crop cut them off on 16:10 and other screens.
+`make-wallpaper-variants.sh` (needs ffmpeg) generates an exact-ratio image per
+common screen shape (16:9, 16:10, 4:3, 5:4, 3:2, 21:9, 32:9); Plasma picks the
+closest. The extra space is smoothed sky/ground, not stretching or cropping.
+The apply script installs them as a `Lesobinaska` wallpaper package, points the
+Breeze look-and-feel defaults at it (desktop, lock screen and login all follow
+the look-and-feel default), and replaces the stock `Next` images as a fallback.
+
+**GRUB theme.** `grub/theme.txt` names the font "Unifont Regular 16", which is
+the font in `/usr/share/grub/unicode.pf2` (the old "Terminal ..." names do not
+exist in GRUB, so text would not render). The installed system's `grub.cfg`
+(written by `/usr/libexec/smechos-install-bootloader`) loads any theme it finds
+under `/boot/grub/themes/*/theme.txt`.

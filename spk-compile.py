@@ -11982,6 +11982,223 @@ def phase_python(target):
     _record_component_manifest(target, "python", target, before_snapshot,
                                pkg_version=PYTHON_VER)
 
+def _install_dosfstools_from_container(target):
+    """Copy mkfs.fat/fsck.fat/fatlabel (and the vfat/dos aliases) from the build
+    container (the Dockerfile installs dosfstools). They link only against libc,
+    and the target's glibc (2.41) is newer than the container's."""
+    sbin = os.path.join(target, "usr", "sbin")
+    ensure(sbin)
+    got = 0
+    for name in ("mkfs.fat", "fsck.fat", "fatlabel"):
+        for d in ("/usr/sbin", "/sbin", "/usr/bin"):
+            src = os.path.join(d, name)
+            if os.path.isfile(src):
+                shutil.copy2(src, os.path.join(sbin, name))
+                got += 1
+                break
+        else:
+            log(f"dosfstools: {name} not found in the container -- skipping", color=YELLOW)
+    for alias, real in (("mkfs.vfat", "mkfs.fat"), ("mkdosfs", "mkfs.fat"),
+                        ("fsck.vfat", "fsck.fat"), ("dosfsck", "fsck.fat"),
+                        ("dosfslabel", "fatlabel")):
+        link = os.path.join(sbin, alias)
+        if os.path.lexists(link):
+            os.remove(link)
+        os.symlink(real, link)
+    if not got:
+        log("dosfstools: nothing installed -- Calamares cannot format the ESP", color=RED)
+    else:
+        log(f"dosfstools: {got} tool(s) installed from the container", color=GREEN)
+
+
+def _install_kirigami_polyfill_stub(target):
+    """Install a minimal org.kde.kirigami.private.polyfill QML module (see
+    phase_calamares). It exports one trivial type: a qmldir with no types at
+    all is not accepted as an installed module by Qt's import resolver."""
+    d = os.path.join(target, "usr", "qml", "org", "kde", "kirigami", "private", "polyfill")
+    ensure(d)
+    with open(os.path.join(d, "qmldir"), "w") as f:
+        f.write("module org.kde.kirigami.private.polyfill\n"
+                "PolyfillStub 1.0 PolyfillStub.qml\n")
+    with open(os.path.join(d, "PolyfillStub.qml"), "w") as f:
+        f.write("import QtQuick\nQtObject {}\n")
+    os.chmod(os.path.join(d, "qmldir"), 0o644)
+    os.chmod(os.path.join(d, "PolyfillStub.qml"), 0o644)
+    log("kirigami: polyfill stub module installed", color=GREEN)
+
+
+TZDATA_VER = "2026f"
+
+
+def _install_polkit_live_shim(target):
+    """Build the live-session polkit shim and the KPMcore helper wrapper.
+
+    Why: KPMcore's helper authorizes every D-Bus call with
+    PolkitQt1::Authority::checkAuthorization() and then waits in a QEventLoop
+    for the answer. polkit-qt delivers that answer through GLib's main loop,
+    which needs a Qt built with GLib support; this image's Qt has none (no
+    QEventDispatcherGlib in libQt6Core). The answer never arrives, the helper
+    never replies, and Calamares' partition module waits forever ("Waiting
+    for 1 module"). Found 2026-11-30 by decoding the D-Bus traffic: RunCommand
+    goes out, the helper starts, no reply ever comes.
+
+    The shim (config/polkit-live/polkit-live-shim.c) answers
+    polkit_authority_check_authorization() itself, from a helper thread. The
+    wrapper below preloads it ONLY when the kernel command line has boot=live
+    -- the live installer session, where the live user already has
+    passwordless root -- so installed systems keep real polkit.
+
+    Proper fix: build Qt with -glib; then delete the shim and wrapper.
+    Compiled with the container's gcc (glibc older than the target's 2.41)."""
+    shim_src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "config", "polkit-live", "polkit-live-shim.c")
+    if not os.path.isfile(shim_src):
+        log(f"polkit shim source missing: {shim_src}", color=RED)
+        return
+    libdir = os.path.join(target, "usr", "lib")
+    ensure(libdir)
+    shim_out = os.path.join(libdir, "libsmechos-polkit-live.so")
+    run(["gcc", "-shared", "-fPIC", "-O2", "-Wall", "-o", shim_out, shim_src, "-ldl", "-lpthread"])
+    run(["strip", shim_out])
+    os.chmod(shim_out, 0o755)
+
+    libexec = os.path.join(target, "usr", "libexec")
+    ensure(libexec)
+    wrapper = os.path.join(libexec, "kpmcore-helper-wrapper")
+    with open(wrapper, "w") as f:
+        f.write(r'''#!/bin/sh
+# Live installer session only: preload the polkit shim (see
+# config/polkit-live/polkit-live-shim.c for why). Installed systems (no
+# boot=live) keep real polkit.
+if grep -q 'boot=live' /proc/cmdline 2>/dev/null; then
+    export LD_PRELOAD=/usr/lib/libsmechos-polkit-live.so
+fi
+exec /usr/lib/libexec/kpmcore_externalcommand "$@"
+''')
+    os.chmod(wrapper, 0o755)
+
+    svc = os.path.join(target, "usr", "share", "dbus-1", "system-services",
+                       "org.kde.kpmcore.helperinterface.service")
+    if os.path.isfile(svc):
+        with open(svc) as f:
+            text = f.read()
+        text = re.sub(r"(?m)^Exec=.*kpmcore_externalcommand.*$",
+                      "Exec=/usr/libexec/kpmcore-helper-wrapper", text)
+        with open(svc, "w") as f:
+            f.write(text)
+        log("kpmcore: helper D-Bus service now starts through the live polkit wrapper", color=GREEN)
+    else:
+        log(f"kpmcore helper service file not found: {svc}", color=YELLOW)
+
+
+def _install_calamares_live_fixes(target):
+    """Live-session installer fixes (2026-11-30, found by booting the ISO in QEMU).
+
+    1. The shipped menu entry ran `sh -c "pkexec calamares"`. pkexec strips the
+       environment, so Calamares exited without ever showing a window. Point the
+       entry at the launcher script, which copies the live session's environment
+       first (the same script the calamares=1 boot entry uses).
+    2. polkit: let the live user run pkexec for the installer without a password.
+    3. The KPMcore helper polkit shim (see _install_polkit_live_shim)."""
+    desk = os.path.join(target, "usr", "share", "applications", "calamares.desktop")
+    if os.path.isfile(desk):
+        with open(desk) as f:
+            text = f.read()
+        text = re.sub(r'(?m)^Exec=.*$', "Exec=pkexec /usr/libexec/smechos-calamares-launch", text)
+        with open(desk, "w") as f:
+            f.write(text)
+        log("calamares: menu entry now starts the installer through the launcher script", color=GREEN)
+    else:
+        log(f"calamares.desktop not found: {desk}", color=YELLOW)
+
+    rules = os.path.join(target, "usr", "share", "polkit-1", "rules.d")
+    ensure(rules)
+    rf = os.path.join(rules, "49-smechos-live-installer.rules")
+    with open(rf, "w") as f:
+        f.write('// Live session: the live user may start the installer through pkexec\n'
+                '// without a password.\n'
+                'polkit.addRule(function(action, subject) {\n'
+                '    if (subject.user == "smech" &&\n'
+                '        (action.id.indexOf("com.github.calamares.") === 0 ||\n'
+                '         action.id == "org.freedesktop.policykit.exec")) {\n'
+                '        return polkit.Result.YES;\n'
+                '    }\n'
+                '});\n')
+    os.chmod(rf, 0o644)
+    _install_polkit_live_shim(target)
+
+
+def _install_unsquashfs_from_container(target):
+    """Copy unsquashfs (and any shared library the target lacks) from the build
+    container. Calamares' unpackfs module needs it to copy the live system onto
+    the new disk; without it the install fails right after partitioning with
+    "Failed to find unsquashfs". The Dockerfile installs squashfs-tools."""
+    exe = shutil.which("unsquashfs")
+    if not exe:
+        log("unsquashfs not found in the container (Dockerfile: squashfs-tools)", color=RED)
+        return
+    dst = os.path.join(target, "usr", "bin", "unsquashfs")
+    ensure(os.path.dirname(dst))
+    shutil.copy2(exe, dst)
+    os.chmod(dst, 0o755)
+    skip = ("libc.so", "libm.so", "ld-linux", "libdl.so", "libpthread.so", "linux-vdso", "libgcc_s", "librt.so")
+    out = subprocess.run(["ldd", exe], capture_output=True, text=True).stdout
+    libdir = os.path.join(target, "usr", "lib", "x86_64-linux-gnu")
+    ensure(libdir)
+    copied = []
+    for line in out.splitlines():
+        if "=>" not in line:
+            continue
+        name, _, rest = line.strip().partition("=>")
+        name = name.strip()
+        parts = rest.split()
+        path = parts[0] if parts else ""
+        if not path.startswith("/") or name.startswith(skip):
+            continue
+        have = any(os.path.exists(os.path.join(target, d, name))
+                   for d in ("usr/lib", "usr/lib/x86_64-linux-gnu"))
+        if not have:
+            shutil.copy2(os.path.realpath(path), os.path.join(libdir, name))
+            copied.append(name)
+    log(f"unsquashfs installed from the container (extra libs: {', '.join(copied) or 'none'})", color=GREEN)
+
+
+def _install_tzdata(target):
+    """Install the IANA time zone database, compiled from source with zic.
+
+    The image had no /usr/share/zoneinfo at all (and no /etc/localtime):
+    Calamares' Location page reads zone.tab when it opens, got an empty list
+    and dereferenced it -- the installer segfaulted on the step after
+    Welcome. It also left KDE's date and time settings and timedatectl with no
+    zones. Default zone is UTC; the installer sets the real one."""
+    src = sources(target)
+    tarball = os.path.join(src, f"tzdata{TZDATA_VER}.tar.gz")
+    download(f"https://data.iana.org/time-zones/releases/tzdata{TZDATA_VER}.tar.gz", tarball)
+    bd = os.path.join(BUILD_TMP, "tzdata")
+    shutil.rmtree(bd, ignore_errors=True)
+    ensure(bd)
+    run(["tar", "-xzf", tarball, "-C", bd])
+    zi = os.path.join(target, "usr", "share", "zoneinfo")
+    shutil.rmtree(zi, ignore_errors=True)
+    ensure(zi)
+    names = ("africa", "antarctica", "asia", "australasia", "europe", "northamerica",
+             "southamerica", "etcetera", "factory", "backward")
+    files = [n for n in names if os.path.isfile(os.path.join(bd, n))]
+    run(["zic", "-b", "fat", "-d", zi, "-L", "/dev/null"] + files, cwd=bd)
+    for n in ("zone.tab", "zone1970.tab", "iso3166.tab", "leapseconds"):
+        if os.path.isfile(os.path.join(bd, n)):
+            shutil.copy2(os.path.join(bd, n), os.path.join(zi, n))
+    etc = os.path.join(target, "etc")
+    ensure(etc)
+    lt = os.path.join(etc, "localtime")
+    if os.path.lexists(lt):
+        os.remove(lt)
+    os.symlink("../usr/share/zoneinfo/Etc/UTC", lt)
+    with open(os.path.join(etc, "timezone"), "w") as f:
+        f.write("Etc/UTC\n")
+    log(f"tzdata {TZDATA_VER} installed (default zone Etc/UTC)", color=GREEN)
+
+
 def phase_calamares(target):
     """Build Calamares graphical installer and its deps (yaml-cpp, kpmcore)."""
     log_phase("calamares", f"Build Calamares {CALAMARES_VER} graphical installer (cross: {CROSS_TRIPLET})")
@@ -12094,6 +12311,13 @@ def phase_calamares(target):
     with open(os.path.join(cal_etc, "settings.conf"), "w") as f:
         f.write(textwrap.dedent("""\
             modules-search: [ local, /usr/lib/calamares/modules ]
+            instances:
+              - id: kernel
+                module: shellprocess
+                config: shellprocess_kernel.conf
+              - id: bootloader
+                module: shellprocess
+                config: shellprocess_bootloader.conf
             sequence:
               - show:
                 - welcome
@@ -12113,8 +12337,8 @@ def phase_calamares(target):
                 - localecfg
                 - users
                 - networkcfg
-                - grubcfg
-                - bootloader
+                - shellprocess@kernel
+                - shellprocess@bootloader
                 - umount
               - show:
                 - finished
@@ -12175,6 +12399,135 @@ def phase_calamares(target):
                     destination: ""
         """))
 
+    # ---- RC4 installer fixes (2026-11-29; found by booting the ISO in QEMU) ----
+    #
+    # (a) welcome.conf: the stock file copied above enables Calamares' sample
+    #     debug checks ("false", "slow-true", "snark") and the internet/power
+    #     checks. None belong in a release; keep only what the installer needs.
+    with open(os.path.join(modules_etc, "welcome.conf"), "w") as f:
+        f.write(textwrap.dedent("""\
+            ---
+            showSupportUrl:         true
+            showKnownIssuesUrl:     true
+            showReleaseNotesUrl:    false
+            showDonateUrl:          https://kde.org/community/donations/
+            requirements:
+                requiredStorage:    5.5
+                requiredRam:        1.0
+                internetCheckUrl:   http://example.com
+                check:
+                    - storage
+                    - ram
+                    - root
+                    - screen
+                required:
+                    - ram
+            geoip:
+                style:    "none"
+                url:      "https://geoip.kde.org/v1/ubiquity"
+                selector: "CountryCode"
+        """))
+    # (b) locale.conf: no geoip lookup (the live image has no CA bundle; the
+    #     request fails with an SSL handshake error and only adds delay).
+    _loc_conf = os.path.join(modules_etc, "locale.conf")
+    if os.path.isfile(_loc_conf):
+        with open(_loc_conf) as f:
+            _t = f.read()
+        _t = re.sub(r'(?m)^(\s*style:\s*)"json"', r'\1"none"', _t)
+        with open(_loc_conf, "w") as f:
+            f.write(_t)
+    # (c) The image ships neither grub-mkconfig's 10_linux/00_header scripts
+    #     nor /etc/default/grub, no initramfs tooling, and no /boot at all (the
+    #     kernel only exists on the ISO), so Calamares' grubcfg + bootloader
+    #     modules cannot produce a bootable system. Replace them with two
+    #     explicit steps: copy the kernel from the live medium (not chrooted),
+    #     then grub-install + write grub.cfg inside the target. No initramfs is
+    #     needed: the kernel has ext4/nvme/ahci built in and resolves
+    #     root=PARTUUID= itself.
+    with open(os.path.join(modules_etc, "shellprocess_kernel.conf"), "w") as f:
+        f.write('---\ndontChroot: true\ntimeout: 300\nscript:\n'
+                '  - "/usr/libexec/smechos-install-kernel ${ROOT}"\n')
+    with open(os.path.join(modules_etc, "shellprocess_bootloader.conf"), "w") as f:
+        f.write('---\ndontChroot: false\ntimeout: 600\nscript:\n'
+                '  - "/usr/libexec/smechos-install-bootloader"\n')
+    _libexec = os.path.join(target, "usr", "libexec")
+    ensure(_libexec)
+    with open(os.path.join(_libexec, "smechos-install-kernel"), "w") as f:
+        f.write(r'''#!/bin/sh
+# Runs on the live system (not chrooted): put the kernel into the target's /boot.
+ROOT="$1"
+KV=$(ls "$ROOT/usr/lib/modules" | head -1)
+mkdir -p "$ROOT/boot"
+for src in /mnt/cdrom/boot/vmlinuz /run/live/medium/boot/vmlinuz /cdrom/boot/vmlinuz; do
+    if [ -f "$src" ]; then cp "$src" "$ROOT/boot/vmlinuz-$KV"; break; fi
+done
+[ -s "$ROOT/boot/vmlinuz-$KV" ] || { echo "smechos-install-kernel: no kernel found on live medium" >&2; exit 1; }
+echo "smechos-install-kernel: installed /boot/vmlinuz-$KV"
+''')
+    os.chmod(os.path.join(_libexec, "smechos-install-kernel"), 0o755)
+    with open(os.path.join(_libexec, "smechos-install-bootloader"), "w") as f:
+        f.write(r'''#!/bin/sh
+# Runs inside the target chroot: install GRUB and write grub.cfg (see the
+# note in spk-compile.py phase_calamares for why there is no grub-mkconfig).
+exec >>/var/log/smechos-install-bootloader.log 2>&1
+set -x
+KV=$(ls /usr/lib/modules | head -1)
+ROOTDEV=$(findmnt -no SOURCE / 2>/dev/null)
+[ -b "$ROOTDEV" ] || ROOTDEV=$(awk '$2=="/" && $1 ~ /^\/dev\// {d=$1} END{print d}' /proc/mounts)
+PARTUUID=$(blkid -s PARTUUID -o value "$ROOTDEV")
+FSUUID=$(blkid -s UUID -o value "$ROOTDEV")
+echo "root device: $ROOTDEV partuuid=$PARTUUID uuid=$FSUUID kernel=$KV"
+[ -n "$PARTUUID" ] || exit 1
+mkdir -p /boot/grub
+if [ -d /sys/firmware/efi ]; then
+    grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=SmechOS --removable --no-nvram || exit 1
+else
+    DISK=$(lsblk -no PKNAME "$ROOTDEV" | head -1)
+    grub-install --target=i386-pc "/dev/$DISK" || exit 1
+fi
+# Optional GRUB theme: used if the image ships one under /boot/grub/themes.
+THEME_BLOCK=""
+THEME=$(ls /boot/grub/themes/*/theme.txt 2>/dev/null | head -1)
+if [ -n "$THEME" ] && [ -f /boot/grub/fonts/unicode.pf2 ]; then
+    THEME_BLOCK="if loadfont /boot/grub/fonts/unicode.pf2 ; then
+    insmod all_video
+    insmod gfxterm
+    insmod png
+    set gfxmode=auto
+    set gfxpayload=keep
+    terminal_output gfxterm
+    set theme=$THEME
+fi"
+fi
+cat > /boot/grub/grub.cfg <<EOF2
+set default=0
+set timeout=5
+insmod part_gpt
+insmod ext2
+search --no-floppy --fs-uuid --set=root $FSUUID
+$THEME_BLOCK
+menuentry "SmechOS" {
+    linux /boot/vmlinuz-$KV root=PARTUUID=$PARTUUID rw rootwait quiet loglevel=3 modprobe.blacklist=virtio_gpu i915.enable_psr=0 i915.enable_fbc=0 systemd.mask=NetworkManager-wait-online.service
+}
+EOF2
+echo "smechos-install-bootloader: done"
+''')
+    os.chmod(os.path.join(_libexec, "smechos-install-bootloader"), 0o755)
+    # (d) mkfs.fat: the installer formats the EFI System Partition as FAT32,
+    #     but the image had no dosfstools at all.
+    _install_dosfstools_from_container(target)
+    # (e) Kirigami Addons 1.12's BottomDrawer/AbstractMaximizeComponent import
+    #     org.kde.kirigami.private.polyfill ("until we depend on Qt 6.9");
+    #     that module is not in the Kirigami we ship, and Qt 6.11 already has
+    #     what it polyfills, so a trivial module is enough. Without it Plasma
+    #     Welcome shows "Error loading page" (module ... is not installed).
+    _install_kirigami_polyfill_stub(target)
+    # (f) live-session installer launch + KPMcore helper polkit shim
+    _install_calamares_live_fixes(target)
+    # (g) unsquashfs for the unpackfs step; the time zone database for the Location page
+    _install_unsquashfs_from_container(target)
+    _install_tzdata(target)
+
     # SmechOS branding for Calamares
     brand_dir = os.path.join(target, "usr", "share", "calamares", "branding", "smechos")
     ensure(brand_dir)
@@ -12197,10 +12550,12 @@ def phase_calamares(target):
               productIcon: smechos.png
               productWelcome: show.png
             slideshow: show.qml
+            slideshowAPI: 2
             style:
-              sidebarBackground: "#1e1e2e"
-              sidebarText: "#cdd6f4"
-              sidebarTextHighlight: "#89b4fa"
+              SidebarBackground:        "#1e1e2e"
+              SidebarText:              "#cdd6f4"
+              SidebarTextCurrent:       "#1e1e2e"
+              SidebarBackgroundCurrent: "#89b4fa"
         """))
 
     # branding.desc references smechos.png/show.png/show.qml, but nothing
@@ -13750,19 +14105,19 @@ def phase_iso_live_smechos(target):
         set default=0
 
         menuentry "SmechOS KDE Plasma (Live)" {
-            linux  /boot/vmlinuz boot=live quiet splash loglevel=3 i915.enable_psr=0 i915.enable_fbc=0
+            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu quiet splash loglevel=3 i915.enable_psr=0 i915.enable_fbc=0
             initrd /boot/live-initrd.img
         }
         menuentry "SmechOS KDE Plasma (Live, nomodeset)" {
-            linux  /boot/vmlinuz boot=live nomodeset quiet loglevel=3
+            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu nomodeset quiet loglevel=3
             initrd /boot/live-initrd.img
         }
         menuentry "Install SmechOS (Calamares)" {
-            linux  /boot/vmlinuz boot=live calamares=1 quiet loglevel=3 i915.enable_psr=0 i915.enable_fbc=0
+            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu calamares=1 quiet loglevel=3 i915.enable_psr=0 i915.enable_fbc=0
             initrd /boot/live-initrd.img
         }
         menuentry "SmechOS KDE Plasma (Live, debug console)" {
-            linux  /boot/vmlinuz boot=live console=ttyS0,115200n8 console=tty0 loglevel=7 systemd.log_level=debug i915.enable_psr=0 i915.enable_fbc=0
+            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu console=ttyS0,115200n8 console=tty0 loglevel=7 systemd.log_level=debug i915.enable_psr=0 i915.enable_fbc=0
             initrd /boot/live-initrd.img
         }
     """)
