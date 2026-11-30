@@ -12612,7 +12612,7 @@ insmod ext2
 search --no-floppy --fs-uuid --set=root $FSUUID
 $THEME_BLOCK
 menuentry "SmechOS" {
-    linux /boot/vmlinuz-$KV root=PARTUUID=$PARTUUID rw rootwait quiet loglevel=3 modprobe.blacklist=virtio_gpu i915.enable_psr=0 i915.enable_fbc=0 systemd.mask=NetworkManager-wait-online.service
+    linux /boot/vmlinuz-$KV root=PARTUUID=$PARTUUID rw rootwait loglevel=3 systemd.show_status=1 modprobe.blacklist=virtio_gpu i915.enable_psr=0 i915.enable_fbc=0 systemd.mask=NetworkManager-wait-online.service
 }
 EOF2
 echo "smechos-install-bootloader: done"
@@ -14212,15 +14212,15 @@ def phase_iso_live_smechos(target):
         set default=0
 
         menuentry "SmechOS KDE Plasma (Live)" {
-            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu quiet splash loglevel=3 i915.enable_psr=0 i915.enable_fbc=0
+            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu systemd.show_status=1 loglevel=3 i915.enable_psr=0 i915.enable_fbc=0
             initrd /boot/live-initrd.img
         }
         menuentry "SmechOS KDE Plasma (Live, nomodeset)" {
-            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu nomodeset quiet loglevel=3
+            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu nomodeset systemd.show_status=1 loglevel=3
             initrd /boot/live-initrd.img
         }
         menuentry "Install SmechOS (Calamares)" {
-            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu calamares=1 quiet loglevel=3 i915.enable_psr=0 i915.enable_fbc=0
+            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu calamares=1 systemd.show_status=1 loglevel=3 i915.enable_psr=0 i915.enable_fbc=0
             initrd /boot/live-initrd.img
         }
         menuentry "SmechOS KDE Plasma (Live, debug console)" {

@@ -60,7 +60,7 @@ install -m 755 "$HERE/lesobinaska" "$R/usr/local/bin/lesobinaska"
 # 3. GRUB theme (+ the unicode font the theme's text uses)
 T="$R/boot/grub/themes/lesobinaska"
 mkdir -p "$T" "$R/boot/grub/fonts"
-cp "$HERE/grub/background.png" "$HERE/grub/theme.txt" "$T/"
+cp "$HERE/grub/background.png" "$HERE/grub/theme.txt" "$HERE/grub/"select_*.png "$T/"
 [ -f "$R/usr/share/grub/unicode.pf2" ] && cp "$R/usr/share/grub/unicode.pf2" "$R/boot/grub/fonts/unicode.pf2"
 chmod -R a+rX "$R/boot"
 

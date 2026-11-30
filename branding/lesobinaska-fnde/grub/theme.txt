@@ -26,8 +26,10 @@ terminal-font: "Unifont Regular 16"
     item_spacing = 6
     item_icon_space = 10
 
-    # Flat-color selection highlight, same reasoning as the Peritos theme --
-    # no pixmap assets exist for this theme.
+    # Selection highlight: select_c.png is a flat purple bar (the countdown
+    # bar's color). Without a selected_item_pixmap_style GRUB draws nothing
+    # behind the selected entry, so up/down arrows moved an invisible cursor.
+    selected_item_pixmap_style = "select_*.png"
     scrollbar = false
 }
 
