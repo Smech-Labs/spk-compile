@@ -12361,6 +12361,109 @@ def _install_installer_userland(target):
         color=GREEN)
 
 
+SUDO_VER = "1.9.16p2"
+GUDEV_VER = "238"
+UPOWER_VER = "1.90.6"
+
+
+def phase_sudo(target):
+    """Cross-build classic sudo (PAM) with the SmechOS toolchain.
+
+    The image shipped no sudo at all. Classic sudo (not sudo-rs) is the
+    project's choice. It links the target's own PAM and OpenSSL; the cross
+    configure needs sudo_cv_uid_t_len because it cannot run a test program.
+    `make install` is told not to chown (we are not root in the build tree);
+    the setuid bit and ownership are applied explicitly below."""
+    log_phase("sudo", f"Cross-build sudo {SUDO_VER} (cross: {CROSS_TRIPLET})")
+    before = _snapshot_tree(target)
+    env = _cross_deps_env(target)
+    env["CPPFLAGS"] = f"-I{target}/usr/include"
+    env["LDFLAGS"] = f"-L{target}/usr/lib -Wl,-rpath-link={target}/usr/lib"
+    env["sudo_cv_uid_t_len"] = "10"
+    tar = os.path.join(sources(target), f"sudo-{SUDO_VER}.tar.gz")
+    download(f"https://www.sudo.ws/dist/sudo-{SUDO_VER}.tar.gz", tar)
+    sdir = os.path.join(BUILD_TMP, "sudo-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+    run(["./configure", f"--host={CROSS_TRIPLET}", "--prefix=/usr", "--sysconfdir=/etc",
+         "--libexecdir=/usr/libexec", "--with-pam", "--with-secure-path", "--with-env-editor",
+         "--disable-nls", "--without-sendmail", "--with-rundir=/run/sudo",
+         "--with-vardir=/var/lib/sudo", "--with-logging=syslog"], cwd=sdir, env=env)
+    run(["make", f"-j{nproc()}"], cwd=sdir, env=env)
+    run(["make", "install", f"DESTDIR={target}", "INSTALL_OWNER="], cwd=sdir, env=env)
+    for la in glob.glob(os.path.join(target, "usr", "libexec", "sudo", "*.la")):
+        os.remove(la)
+    os.chmod(os.path.join(target, "usr", "bin", "sudo"), 0o4755)
+    etc = os.path.join(target, "etc")
+    ensure(os.path.join(etc, "sudoers.d"))
+    os.chmod(os.path.join(etc, "sudoers.d"), 0o750)
+    with open(os.path.join(etc, "sudoers"), "w") as f:
+        f.write('# SmechOS sudoers. Edit with visudo.\n'
+                'Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"\n'
+                'root ALL=(ALL:ALL) ALL\n%wheel ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n')
+    os.chmod(os.path.join(etc, "sudoers"), 0o440)
+    ensure(os.path.join(etc, "pam.d"))
+    with open(os.path.join(etc, "pam.d", "sudo"), "w") as f:
+        f.write("#%PAM-1.0\nauth     required pam_unix.so\naccount  required pam_unix.so\n"
+                "password required pam_unix.so sha512 shadow\nsession  required pam_limits.so\n"
+                "session  required pam_unix.so\n")
+    _record_component_manifest(target, "sudo", target, before, pkg_version=SUDO_VER)
+    log(f"sudo {SUDO_VER} installed (setuid, wheel group allowed)", color=GREEN)
+
+
+def _meson_cross_pkg(target, name, ver, url, args, tarname=None):
+    """Cross-build one small meson package into {target}/usr with the SmechOS
+    meson cross file, resolving dependencies only against the target tree."""
+    before = _snapshot_tree(target)
+    env = _cross_deps_env(target)
+    env["PKG_CONFIG_SYSROOT_DIR"] = target
+    tar = os.path.join(sources(target), tarname or os.path.basename(url))
+    download(url, tar)
+    sdir = os.path.join(BUILD_TMP, f"{name}-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+    run(["meson", "setup", "build", "--cross-file", _meson_cross_file(), "--prefix=/usr",
+         "--libdir=lib", "--buildtype=release", *args], cwd=sdir, env=env)
+    run(["ninja", "-C", "build"], cwd=sdir, env=env)
+    denv = dict(env)
+    denv["DESTDIR"] = target
+    run(["ninja", "-C", "build", "install"], cwd=sdir, env=denv)
+    # meson prefixes some data paths with the pkg-config sysroot; fold them back
+    stray = os.path.join(target, target.lstrip("/"))
+    if os.path.isdir(stray):
+        for dp, _dn, fns in os.walk(stray):
+            for fn in fns:
+                src_f = os.path.join(dp, fn)
+                dst_f = os.path.join(target, os.path.relpath(src_f, stray))
+                ensure(os.path.dirname(dst_f))
+                shutil.move(src_f, dst_f)
+        shutil.rmtree(os.path.join(target, target.lstrip("/").split("/")[0]), ignore_errors=True)
+    for la in glob.glob(os.path.join(target, "usr", "lib", "*.la")):
+        os.remove(la)
+    _record_component_manifest(target, name, target, before, pkg_version=ver)
+    log(f"{name} {ver} installed", color=GREEN)
+
+
+def phase_upower(target):
+    """libgudev + UPower. PowerDevil (KDE power management) asks UPower for
+    battery and power state; without it the log shows 'The name
+    org.freedesktop.UPower was not provided by any .service files' and
+    Plasma's power menu is incomplete. UPower needs libgudev, which was
+    missing from the target too."""
+    log_phase("upower", f"Cross-build libgudev {GUDEV_VER} and UPower {UPOWER_VER} (cross: {CROSS_TRIPLET})")
+    _meson_cross_pkg(target, "libgudev", GUDEV_VER,
+                     f"https://download.gnome.org/sources/libgudev/{GUDEV_VER}/libgudev-{GUDEV_VER}.tar.xz",
+                     ["-Dintrospection=disabled", "-Dgtk_doc=false", "-Dtests=disabled", "-Dvapi=disabled"])
+    _meson_cross_pkg(target, "upower", UPOWER_VER,
+                     f"https://gitlab.freedesktop.org/upower/upower/-/archive/v{UPOWER_VER}/upower-v{UPOWER_VER}.tar.gz",
+                     ["--sysconfdir=/etc", "--localstatedir=/var", "-Dintrospection=disabled",
+                      "-Dgtk-doc=false", "-Dman=false", "-Dpolkit=disabled", "-Dos_backend=linux",
+                      "-Dsystemdsystemunitdir=/usr/lib/systemd/system",
+                      "-Dudevrulesdir=/usr/lib/udev/rules.d"],
+                     tarname=f"upower-{UPOWER_VER}.tar.gz")
+    ensure(os.path.join(target, "var", "lib", "upower"))
+
+
 def phase_calamares(target):
     """Build Calamares graphical installer and its deps (yaml-cpp, kpmcore)."""
     log_phase("calamares", f"Build Calamares {CALAMARES_VER} graphical installer (cross: {CROSS_TRIPLET})")
@@ -14294,6 +14397,8 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("patch-metadata",  phase_patch_metadata,            "Patch metadata for SmechOS branding"),
     ("discover",        phase_plasma_discover,           "Compile Plasma Discover + PackageKit"),
     ("python",          phase_python,                    f"Cross-build CPython {PYTHON_VER} (Calamares job modules)"),
+    ("sudo",            phase_sudo,                      "Cross-build sudo (PAM)"),
+    ("upower",          phase_upower,                    "Cross-build libgudev + UPower"),
     ("calamares",       phase_calamares,                 "Build Calamares graphical installer"),
     ("firefox",         phase_firefox,                   "Build Firefox from source (cross-compiled)"),
     ("live-initramfs",  phase_live_initramfs,            "Build busybox live initramfs"),
