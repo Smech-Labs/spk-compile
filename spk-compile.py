@@ -2129,6 +2129,48 @@ def phase_kernel(target):
         CONFIG_WILC1000_SDIO=m
         CONFIG_WLAN_VENDOR_ADMTEK=y
         CONFIG_ADM8211=m
+        # Text console on the screen from the first kernel message. The image
+        # had CONFIG_DRM as a module and no framebuffer console or EFI
+        # framebuffer, so nothing was drawn between GRUB and the desktop (30-40 s
+        # of a frozen GRUB frame) and neither kernel nor systemd text was
+        # visible. SYSFB_SIMPLEFB must be off so the EFI GOP framebuffer is
+        # registered as efi-framebuffer, which FB_EFI drives.
+        CONFIG_VT=y
+        CONFIG_VT_CONSOLE=y
+        CONFIG_FB=y
+        CONFIG_FB_EFI=y
+        # CONFIG_SYSFB_SIMPLEFB is not set
+        CONFIG_FRAMEBUFFER_CONSOLE=y
+        CONFIG_FRAMEBUFFER_CONSOLE_DETECT_PRIMARY=y
+        CONFIG_FONTS=y
+        CONFIG_FONT_8x16=y
+        CONFIG_FONT_TER16x32=y
+        CONFIG_DRM_FBDEV_EMULATION=y
+        # Sound: Intel HDA (laptops, NUCs, desktops) with the common codecs and
+        # USB audio, built in so no module autoload is needed. Options whose
+        # dependencies are missing are dropped by olddefconfig.
+        CONFIG_SOUND=y
+        CONFIG_SND=y
+        CONFIG_SND_PCM=y
+        CONFIG_SND_TIMER=y
+        CONFIG_SND_PCI=y
+        CONFIG_SND_HDA=y
+        CONFIG_SND_HDA_INTEL=y
+        CONFIG_SND_HDA_GENERIC=y
+        CONFIG_SND_HDA_CODEC_REALTEK=y
+        CONFIG_SND_HDA_CODEC_HDMI=y
+        CONFIG_SND_HDA_CODEC_ANALOG=y
+        CONFIG_SND_HDA_CODEC_SIGMATEL=y
+        CONFIG_SND_HDA_CODEC_VIA=y
+        CONFIG_SND_HDA_CODEC_CONEXANT=y
+        CONFIG_SND_HDA_CODEC_CIRRUS=y
+        CONFIG_SND_HDA_CODEC_CS8409=y
+        CONFIG_SND_HDA_CODEC_CMEDIA=y
+        CONFIG_SND_HDA_CODEC_SI3054=y
+        CONFIG_SND_HDA_CODEC_CA0110=y
+        CONFIG_SND_HDA_CODEC_CA0132=y
+        CONFIG_SND_USB=y
+        CONFIG_SND_USB_AUDIO=y
     """)
     with open(os.path.join(bd, ".config"), "a") as f:
         f.write(extras)
@@ -12612,7 +12654,7 @@ insmod ext2
 search --no-floppy --fs-uuid --set=root $FSUUID
 $THEME_BLOCK
 menuentry "SmechOS" {
-    linux /boot/vmlinuz-$KV root=PARTUUID=$PARTUUID rw rootwait loglevel=3 systemd.show_status=1 modprobe.blacklist=virtio_gpu i915.enable_psr=0 i915.enable_fbc=0 systemd.mask=NetworkManager-wait-online.service
+    linux /boot/vmlinuz-$KV root=PARTUUID=$PARTUUID rw rootwait loglevel=3 plymouth.enable=0 systemd.show_status=1 modprobe.blacklist=virtio_gpu i915.enable_psr=0 i915.enable_fbc=0 systemd.mask=NetworkManager-wait-online.service
 }
 EOF2
 echo "smechos-install-bootloader: done"
@@ -14212,15 +14254,15 @@ def phase_iso_live_smechos(target):
         set default=0
 
         menuentry "SmechOS KDE Plasma (Live)" {
-            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu systemd.show_status=1 loglevel=3 i915.enable_psr=0 i915.enable_fbc=0
+            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu plymouth.enable=0 systemd.show_status=1 loglevel=3 i915.enable_psr=0 i915.enable_fbc=0
             initrd /boot/live-initrd.img
         }
         menuentry "SmechOS KDE Plasma (Live, nomodeset)" {
-            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu nomodeset systemd.show_status=1 loglevel=3
+            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu nomodeset plymouth.enable=0 systemd.show_status=1 loglevel=3
             initrd /boot/live-initrd.img
         }
         menuentry "Install SmechOS (Calamares)" {
-            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu calamares=1 systemd.show_status=1 loglevel=3 i915.enable_psr=0 i915.enable_fbc=0
+            linux  /boot/vmlinuz boot=live modprobe.blacklist=virtio_gpu calamares=1 plymouth.enable=0 systemd.show_status=1 loglevel=3 i915.enable_psr=0 i915.enable_fbc=0
             initrd /boot/live-initrd.img
         }
         menuentry "SmechOS KDE Plasma (Live, debug console)" {
