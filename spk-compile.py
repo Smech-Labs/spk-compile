@@ -12331,7 +12331,7 @@ def _install_installer_userland(target):
             have = {l.split(":")[0] for l in f if l.strip()}
         gsh = os.path.join(etc, "gshadow")
         for n, g in (("lp", 7), ("users", 100), ("network", 101), ("storage", 102),
-                     ("plugdev", 103), ("autologin", 104)):
+                     ("plugdev", 103), ("autologin", 104), ("netdev", 105)):
             if n not in have:
                 with open(grp, "a") as f:
                     f.write(f"{n}:x:{g}:\n")
@@ -12345,6 +12345,17 @@ def _install_installer_userland(target):
             text = f.read()
         with open(uc, "w") as f:
             f.write(re.sub(r'(?m)^(\s*template:\s*)"[^"]*"', r'\1"smechos"', text))
+    # /var/run must be a symlink to /run. It was an empty directory, which
+    # systemd reports as "tainted: var-run-bad" and which broke iwd: its D-Bus
+    # library connects to /var/run/dbus/system_bus_socket, so iwd exited with
+    # "Failed to initialize D-Bus" and restarted until its start limit.
+    for sub, dest in (("var/run", "../run"), ("var/lock", "../run/lock")):
+        p = os.path.join(target, sub)
+        if os.path.isdir(p) and not os.path.islink(p):
+            shutil.rmtree(p)
+        if not os.path.lexists(p):
+            ensure(os.path.dirname(p))
+            os.symlink(dest, p)
     run(["ldconfig", "-r", target])
     log(f"installer userland installed (rsync, shadow utilities; extra libs: {', '.join(sorted(set(copied))) or 'none'})",
         color=GREEN)
@@ -12469,6 +12480,15 @@ def phase_calamares(target):
               - id: bootloader
                 module: shellprocess
                 config: shellprocess_bootloader.conf
+              - id: livecleanup
+                module: shellprocess
+                config: shellprocess_livecleanup.conf
+              - id: autologin
+                module: shellprocess
+                config: shellprocess_autologin.conf
+              - id: finalize
+                module: shellprocess
+                config: shellprocess_finalize.conf
             sequence:
               - show:
                 - welcome
@@ -12486,10 +12506,13 @@ def phase_calamares(target):
                 - locale
                 - keyboard
                 - localecfg
+                - shellprocess@livecleanup
                 - users
+                - shellprocess@autologin
                 - networkcfg
                 - shellprocess@kernel
                 - shellprocess@bootloader
+                - shellprocess@finalize
                 - umount
               - show:
                 - finished
@@ -12601,8 +12624,65 @@ def phase_calamares(target):
     with open(os.path.join(modules_etc, "shellprocess_bootloader.conf"), "w") as f:
         f.write('---\ndontChroot: false\ntimeout: 600\nscript:\n'
                 '  - "/usr/libexec/smechos-install-bootloader"\n')
+    with open(os.path.join(modules_etc, "shellprocess_livecleanup.conf"), "w") as f:
+        f.write('---\ndontChroot: false\ntimeout: 120\nscript:\n'
+                '  - "/usr/libexec/smechos-live-cleanup"\n')
+    with open(os.path.join(modules_etc, "shellprocess_autologin.conf"), "w") as f:
+        f.write('---\ndontChroot: false\ntimeout: 60\nscript:\n'
+                '  - "/usr/libexec/smechos-set-autologin"\n')
+    with open(os.path.join(modules_etc, "shellprocess_finalize.conf"), "w") as f:
+        f.write('---\ndontChroot: false\ntimeout: 120\nscript:\n'
+                '  - "/usr/libexec/smechos-remove-installer"\n')
     _libexec = os.path.join(target, "usr", "libexec")
     ensure(_libexec)
+    with open(os.path.join(_libexec, "smechos-remove-installer"), "w") as f:
+        f.write(r'''#!/bin/sh
+# Last Calamares step (runs chrooted in the target, after the bootloader step).
+# The installed system is a copy of the live image, which contains the
+# installer and its glue. A finished install should not carry them.
+rm -rf /usr/share/calamares /usr/lib/calamares /etc/calamares
+rm -f /usr/bin/calamares /usr/share/applications/calamares.desktop \
+      /usr/share/polkit-1/actions/*calamares*.policy
+rm -f /usr/libexec/smechos-calamares-launch \
+      /etc/systemd/system/smechos-calamares.service \
+      /etc/systemd/system/graphical.target.wants/smechos-calamares.service
+rm -f /usr/libexec/smechos-install-kernel /usr/libexec/smechos-install-bootloader \
+      /usr/libexec/smechos-live-cleanup /usr/libexec/smechos-set-autologin
+rm -f "$0"
+exit 0
+''')
+    os.chmod(os.path.join(_libexec, "smechos-remove-installer"), 0o755)
+    with open(os.path.join(_libexec, "smechos-live-cleanup"), "w") as f:
+        f.write(r'''#!/bin/sh
+# Calamares step (runs chrooted in the target, before the users module).
+# The squashfs the system is copied from contains the live session's user
+# ("smech", uid 1000), its home, and live-only privileges. None of that should
+# end up on an installed system, and removing it first lets the installer
+# create any account name, including "smech".
+if grep -q '^smech:' /etc/passwd; then
+    /usr/sbin/userdel -r smech >/dev/null 2>&1 || /usr/sbin/userdel smech >/dev/null 2>&1
+fi
+rm -rf /home/smech /var/mail/smech /var/spool/mail/smech
+# live-only polkit rule: lets the live user run pkexec without a password
+rm -f /etc/polkit-1/rules.d/49-smechos-live-installer.rules \
+      /usr/share/polkit-1/rules.d/49-smechos-live-installer.rules
+rm -f /etc/sudoers.d/*smech* 2>/dev/null
+# the live autologin points at the user that was just removed; the autologin
+# step recreates it for the new user
+rm -f /etc/plasmalogin.conf
+exit 0
+''')
+    os.chmod(os.path.join(_libexec, "smechos-live-cleanup"), 0o755)
+    with open(os.path.join(_libexec, "smechos-set-autologin"), "w") as f:
+        f.write(r'''#!/bin/sh
+# Calamares step (runs chrooted in the target, after the users module).
+# Point the display manager's autologin at the first regular account.
+U=$(awk -F: '$3 >= 1000 && $3 < 60000 && $1 != "nobody" { print $1; exit }' /etc/passwd)
+[ -n "$U" ] || exit 0
+printf '[Autologin]\nUser=%s\nSession=plasma\nRelogin=false\n' "$U" > /etc/plasmalogin.conf
+exit 0
+''')
+    os.chmod(os.path.join(_libexec, "smechos-set-autologin"), 0o755)
     with open(os.path.join(_libexec, "smechos-install-kernel"), "w") as f:
         f.write(r'''#!/bin/sh
 # Runs on the live system (not chrooted): put the kernel into the target's /boot.
