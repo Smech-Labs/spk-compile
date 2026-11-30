@@ -11812,17 +11812,21 @@ def phase_systemd_configure(target):
     plasmalogin_dropin_dir = os.path.join(target, "etc", "systemd", "system",
                                            "plasmalogin.service.d")
     ensure(plasmalogin_dropin_dir)
+    # Load only the DRM driver that matches the display hardware present
+    # (udev autoload is unreliable in this image, so this is explicit). The
+    # old code modprobed amdgpu, i915, nouveau, radeon, virtio_pci and
+    # virtio_gpu on every boot; on a live USB that read tens of MB of unused
+    # modules off the stick. Used by the live initrd and by plasmalogin.
+    libexec_dir = os.path.join(target, "usr", "libexec")
+    ensure(libexec_dir)
+    with open(os.path.join(libexec_dir, "smechos-load-gpu"), "w") as f:
+        f.write('#!/bin/sh\n# Load only the DRM driver that matches the display hardware present.\n# (udev autoload has proven unreliable in this image, so this is explicit, but\n# loading all six drivers on every boot read tens of MB of unused modules\n# off the boot medium.)\nfor d in /sys/bus/pci/devices/*; do\n    [ -r "$d/class" ] || continue\n    read -r class < "$d/class"\n    case "$class" in 0x03*) ;; *) continue ;; esac\n    read -r vendor < "$d/vendor"\n    case "$vendor" in\n        0x8086) modprobe i915 ;;\n        0x1002) modprobe amdgpu; modprobe radeon ;;\n        0x10de) modprobe nouveau ;;\n        0x1af4) modprobe virtio_pci; modprobe virtio_gpu ;;\n    esac\ndone\nexit 0\n')
+    os.chmod(os.path.join(libexec_dir, "smechos-load-gpu"), 0o755)
     with open(os.path.join(plasmalogin_dropin_dir, "10-smechos-gpu-modules.conf"), "w") as f:
-        f.write(textwrap.dedent("""\
-            [Service]
-            ExecStartPre=/bin/sh -c '\
-                /usr/sbin/modprobe -v virtio_pci; \
-                /usr/sbin/modprobe -v virtio_gpu; \
-                /usr/sbin/modprobe -v amdgpu; \
-                /usr/sbin/modprobe -v i915; \
-                /usr/sbin/modprobe -v nouveau; \
-                /usr/sbin/modprobe -v radeon; \
-                true'
+        f.write(textwrap.dedent("""            [Service]
+            ExecStartPre=-/usr/libexec/smechos-load-gpu
+            [Unit]
+            After=plymouth-quit.service
         """))
 
     # machine-id placeholder
@@ -13687,7 +13691,7 @@ def phase_live_initramfs(target):
 
     shutil.copy2(os.path.join(bd, "busybox"), os.path.join(init_tree, "bin", "busybox"))
     os.chmod(os.path.join(init_tree, "bin", "busybox"), 0o755)
-    for applet in ["sh", "mount", "mkdir", "ln", "switch_root", "mdev", "chroot", "sleep", "chmod"]:
+    for applet in ["sh", "mount", "umount", "mkdir", "ln", "switch_root", "mdev", "chroot", "sleep", "chmod"]:
         link = os.path.join(init_tree, "bin", applet)
         if not os.path.lexists(link):
             symlink("busybox", link)
@@ -13701,9 +13705,19 @@ def phase_live_initramfs(target):
             mount -t sysfs sysfs /sys
             mount -t devtmpfs devtmpfs /dev 2>/dev/null || mdev -s
 
-            # Find and mount ISO (CD-ROM or USB)
-            for dev in /dev/sr0 /dev/sda /dev/sdb /dev/sdc; do
-                mount -t iso9660 -o ro "$dev" /mnt/cdrom 2>/dev/null && break
+            # Find and mount the boot medium (CD-ROM or USB). USB sticks can take a moment
+            # to appear, so retry for up to ~20 seconds instead of failing on the first pass.
+            found=0
+            for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+                for dev in /dev/sr0 /dev/sda /dev/sdb /dev/sdc /dev/sdd /dev/sde /dev/sdf; do
+                    [ -b "$dev" ] || continue
+                    if mount -t iso9660 -o ro "$dev" /mnt/cdrom 2>/dev/null; then
+                        [ -f /mnt/cdrom/live/filesystem.squashfs ] && { found=1; break; }
+                        umount /mnt/cdrom 2>/dev/null
+                    fi
+                done
+                [ "$found" = 1 ] && break
+                sleep 1
             done
 
             # Mount squashfs read-only base
@@ -13722,189 +13736,18 @@ def phase_live_initramfs(target):
             mount --move /proc /mnt/rootfs/proc
             mount --move /sys  /mnt/rootfs/sys
 
-            # Load GPU modules here, in the initramfs, before switch_root --
-            # not via a systemd unit. Every systemd-based attempt (a
-            # standalone unit under several different orderings, then a
-            # plasmalogin.service.d ExecStartPre drop-in piggybacked on a
-            # unit proven to run every boot) reported success via
-            # `systemctl is-enabled`/real "Started" boot-status lines yet
-            # produced zero evidence the modprobe calls inside ever actually
-            # ran (no console output via any redirect method, no resulting
-            # [drm] kernel printk). Root cause never isolated. This runs as
-            # real root with no systemd/sandboxing involved at all, and a
-            # loaded kernel module's state isn't tied to which userspace
-            # root is active, so it persists across switch_root regardless.
-            chroot /mnt/rootfs /usr/sbin/modprobe -v virtio_pci
-            chroot /mnt/rootfs /usr/sbin/modprobe -v virtio_gpu
-            chroot /mnt/rootfs /usr/sbin/modprobe -v amdgpu
-            chroot /mnt/rootfs /usr/sbin/modprobe -v i915
-            chroot /mnt/rootfs /usr/sbin/modprobe -v nouveau
-            chroot /mnt/rootfs /usr/sbin/modprobe -v radeon
+            # Load the DRM driver for the GPU that is actually present, here in the
+            # initramfs (see usr/libexec/smechos-load-gpu in the rootfs).
+            chroot /mnt/rootfs /usr/libexec/smechos-load-gpu
 
-            # 60-drm.rules ships GROUP="render" MODE="0666" for renderD*,
-            # but a real boot confirmed via a delayed diagnostic that this
-            # never actually applies -- the device stays root:root 600
-            # regardless (adding a "render" group to /etc/group made no
-            # difference either, since the rule's own MODE=0666 would have
-            # made group membership irrelevant anyway had the rule run at
-            # all). udev's own rule application isn't functioning for this
-            # device in this build for reasons not otherwise isolated, so
-            # fix permissions directly here instead of relying on it --
-            # this is what caused kwin_wayland_wr to immediately dump core
-            # on every boot despite virtio_gpu itself loading correctly.
-            chroot /mnt/rootfs /bin/chmod 666 /dev/dri/renderD128
-            chroot /mnt/rootfs /bin/chmod 666 /dev/dri/card0
+            # udev does not apply 60-drm.rules in this build, so open up the DRM nodes
+            # directly (kwin_wayland needs them).
+            chroot /mnt/rootfs /bin/sh -c 'for n in /dev/dri/card* /dev/dri/renderD*; do [ -e "$n" ] && chmod 666 "$n"; done'
 
-            # Also persist the boot medium itself at the same path post-switch:
-            # switch_root discards every mount left in the old root except
-            # ones explicitly moved first, and Calamares' unpackfs module
-            # (running later, inside the live desktop session) needs to read
-            # /mnt/cdrom/live/filesystem.squashfs to actually install --
-            # without this move it would find nothing there at all.
+            # Keep the boot medium reachable after switch_root: Calamares' unpackfs reads
+            # /mnt/cdrom/live/filesystem.squashfs from inside the live desktop.
             mkdir -p /mnt/rootfs/mnt/cdrom
             mount --move /mnt/cdrom /mnt/rootfs/mnt/cdrom
-
-            # Delayed background diagnostic, forked BEFORE switch_root so it
-            # survives as an orphan process outside PID 1's own image
-            # (switch_root replaces PID 1 via exec + deletes the old root's
-            # files, but doesn't SIGKILL unrelated sibling processes). Every
-            # systemd-side attempt to get real diagnostic output post-boot
-            # (a standalone unit under 3 different orderings, a
-            # plasmalogin.service.d ExecStartPre drop-in, then an
-            # ExecStartPost drop-in writing straight to /dev/ttyS0) produced
-            # zero visible trace despite plasmalogin.service reliably
-            # reporting "Started" -- this sidesteps the whole unit-execution
-            # mystery by never going through systemd's job/unit machinery
-            # for the diagnostic at all.
-            #
-            # chroot immediately (while the initramfs's own busybox, holding
-            # the chroot applet, still exists) rather than after sleeping:
-            # a first attempt slept 40s *then* chrooted and hit "chroot: not
-            # found" -- switch_root's cleanup of the old initramfs root had
-            # already deleted the busybox binary out from under this
-            # already-running background process by then. Sleeping *inside*
-            # the chroot instead uses the target rootfs's own persistent
-            # /bin/sh + sleep, unaffected by the old root's deletion.
-            #
-            # Second, independent background scanner dedicated to catching
-            # kwin_wayland's environment while it's actually alive: the
-            # main diagnostic below waits 40s before doing anything, but
-            # kwin_wayland's crash-loop (confirmed via dmesg timestamps
-            # across many boots) happens around 16-20s kernel-uptime and
-            # exhausts its restart attempts well before 40s -- the main
-            # diagnostic's own environ-scan consistently found nothing
-            # (kfound=0) because by the time it looked, every instance was
-            # long gone. This one starts almost immediately and polls
-            # continuously so it can catch a live instance regardless of
-            # exactly when the crash-loop happens.
-            chroot /mnt/rootfs /bin/sh -c '\
-                sleep 2; \
-                kfound=0; \
-                round=0; \
-                while [ "$round" -lt 300 ]; do \
-                    round=$((round + 1)); \
-                    for p in /proc/[0-9]*; do \
-                        if [ -r "$p/comm" ]; then \
-                            c=$(cat "$p/comm" 2>/dev/null); \
-                            if [ "$c" = "kwin_wayland" ] && [ "$kfound" = "0" ]; then \
-                                { \
-                                    echo "=== EARLY KWIN_WAYLAND ENVIRON (round $round) ==="; \
-                                    cat "$p/environ" 2>/dev/null | tr "\\0" "\\n"; \
-                                } >>/dev/ttyS0; \
-                                kfound=1; \
-                            fi; \
-                        fi; \
-                    done; \
-                    if [ "$kfound" = "1" ]; then break; fi; \
-                    sleep 0.1; \
-                done; \
-                echo "=== EARLY SCAN DONE: kfound=$kfound ===" >>/dev/ttyS0' &
-
-            # One-off diagnostic scanner: polls for /tmp/kwin-gdb-out.log
-            # (written by a temporary gdb-wrapped kwin_wayland, installed
-            # as a live-rootfs-only surgical patch -- not a permanent
-            # fix) and dumps it to ttyS0 the moment it's complete.
-            chroot /mnt/rootfs /bin/sh -c '\
-                found=0; \
-                round=0; \
-                while [ "$round" -lt 300 ]; do \
-                    round=$((round + 1)); \
-                    if [ -f /tmp/kwin-gdb-out.log ] && grep -q "===WRAPPER EXIT" /tmp/kwin-gdb-out.log 2>/dev/null; then \
-                        { \
-                            echo "=== KWIN GDB BACKTRACE ==="; \
-                            cat /tmp/kwin-gdb-out.log; \
-                        } >>/dev/ttyS0; \
-                        found=1; \
-                        break; \
-                    fi; \
-                    sleep 0.2; \
-                done; \
-                echo "=== GDB SCAN DONE: found=$found ===" >>/dev/ttyS0' &
-
-            chroot /mnt/rootfs /bin/sh -c '\
-                sleep 40; \
-                echo "=== SMECHOS DELAYED DIAG ===" >/dev/ttyS0; \
-                systemctl status plasmalogin.service --no-pager -l >>/dev/ttyS0 2>&1; \
-                echo "=== JOURNAL ===" >>/dev/ttyS0; \
-                journalctl -u plasmalogin --no-pager -n 100 >>/dev/ttyS0 2>&1; \
-                echo "=== KWIN JOURNAL ===" >>/dev/ttyS0; \
-                journalctl _COMM=kwin_wayland_wr --no-pager -n 100 >>/dev/ttyS0 2>&1; \
-                echo "=== KWIN_WAYLAND ENVIRON ===" >>/dev/ttyS0; \
-                kfound=0; \
-                for round in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do \
-                    for p in /proc/[0-9]*; do \
-                        if [ -r "$p/comm" ]; then \
-                            c=$(cat "$p/comm" 2>/dev/null); \
-                            if [ "$c" = "kwin_wayland" ]; then \
-                                cat "$p/environ" 2>/dev/null | tr "\\0" "\\n" >>/dev/ttyS0; \
-                                kfound=1; \
-                            fi; \
-                        fi; \
-                    done; \
-                    if [ "$kfound" = "1" ]; then break; fi; \
-                    sleep 0.1; \
-                done; \
-                echo "kfound=$kfound" >>/dev/ttyS0; \
-                echo "=== COREDUMP ===" >>/dev/ttyS0; \
-                coredumpctl info --no-pager -1 >>/dev/ttyS0 2>&1; \
-                echo "=== CMDLINE ===" >>/dev/ttyS0; \
-                cat /proc/cmdline >>/dev/ttyS0 2>&1; \
-                echo "" >>/dev/ttyS0; \
-                echo "=== CALAMARES PROC ===" >>/dev/ttyS0; \
-                ps aux | grep calamares.bin >>/dev/ttyS0 2>&1; \
-                echo "=== AUTOSTART EXEC TEST ===" >>/dev/ttyS0; \
-                grep -qw calamares=1 /proc/cmdline; echo "grep exit: $?" >>/dev/ttyS0; \
-                echo "=== CALAMARES DIRECT LAUNCH TEST (5s) ===" >>/dev/ttyS0; \
-                su smech -c "DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 timeout 5 calamares" >>/dev/ttyS0 2>&1; \
-                echo "calamares direct exit: $?" >>/dev/ttyS0; \
-                echo "=== DBUS STATUS ===" >>/dev/ttyS0; \
-                systemctl status dbus.service dbus.socket --no-pager -l >>/dev/ttyS0 2>&1; \
-                echo "=== DBUS JOURNAL ===" >>/dev/ttyS0; \
-                journalctl -u dbus --no-pager -n 60 >>/dev/ttyS0 2>&1; \
-                echo "=== DRI ===" >>/dev/ttyS0; \
-                ls -la /dev/dri >>/dev/ttyS0 2>&1; \
-                echo "=== DMESG (drm/gpu/console/fb) ===" >>/dev/ttyS0; \
-                dmesg | grep -iE "drm|virtio.gpu|fbcon|simpledrm|[[:space:]]fb[0-9]|vt[0-9]|switching to|console" >>/dev/ttyS0 2>&1; \
-                echo "=== DMESG (last 200 lines, full) ===" >>/dev/ttyS0; \
-                dmesg | tail -200 >>/dev/ttyS0 2>&1; \
-                echo "=== SYSTEMCTL LIST-JOBS ===" >>/dev/ttyS0; \
-                systemctl list-jobs --no-pager >>/dev/ttyS0 2>&1; \
-                echo "=== UDEV TRIGGER STATUS ===" >>/dev/ttyS0; \
-                systemctl status systemd-udev-trigger.service --no-pager -l >>/dev/ttyS0 2>&1; \
-                echo "=== UDEV SETTLE STATUS ===" >>/dev/ttyS0; \
-                systemctl status systemd-udev-settle.service --no-pager -l >>/dev/ttyS0 2>&1; \
-                echo "=== UDEVADM QUEUE ===" >>/dev/ttyS0; \
-                timeout 3 udevadm control --ping >>/dev/ttyS0 2>&1; echo "ping exit: $?" >>/dev/ttyS0; \
-                echo "=== PS AUX (glob-based -- ps itself is not present) ===" >>/dev/ttyS0; \
-                for p in /proc/[0-9]*; do \
-                    if [ -r "$p/comm" ]; then \
-                        pid=${p#/proc/}; \
-                        comm=$(cat "$p/comm" 2>/dev/null); \
-                        cmdline=$(tr "\\0" " " < "$p/cmdline" 2>/dev/null); \
-                        echo "$pid  $comm  $cmdline" >>/dev/ttyS0; \
-                    fi; \
-                done; \
-                echo "=== DIAG END ===" >>/dev/ttyS0' &
 
             exec switch_root /mnt/rootfs /sbin/init
         """))
