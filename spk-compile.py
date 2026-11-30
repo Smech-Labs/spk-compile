@@ -12462,6 +12462,13 @@ def phase_upower(target):
                       "-Dudevrulesdir=/usr/lib/udev/rules.d"],
                      tarname=f"upower-{UPOWER_VER}.tar.gz")
     ensure(os.path.join(target, "var", "lib", "upower"))
+    # The shipped unit asks for PrivateUsers=yes (a user-namespace sandbox). On
+    # this kernel that fails: "Failed to set up user namespacing: Invalid
+    # argument", status 217/USER, restart loop until the start limit.
+    dd = os.path.join(target, "etc", "systemd", "system", "upower.service.d")
+    ensure(dd)
+    with open(os.path.join(dd, "10-smechos.conf"), "w") as f:
+        f.write("[Service]\nPrivateUsers=no\nRestrictNamespaces=no\n")
 
 
 def phase_calamares(target):
