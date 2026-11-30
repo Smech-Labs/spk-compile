@@ -12199,6 +12199,111 @@ def _install_tzdata(target):
     log(f"tzdata {TZDATA_VER} installed (default zone Etc/UTC)", color=GREEN)
 
 
+def _copy_tools_with_libs(target, tools, why):
+    """Copy host tools (and any shared library the target lacks) from the build
+    container into the target, then say so in the log. Interim: these are copies,
+    not cross-builds; every name here is on the cross-compile inventory."""
+    skip = ("libc.so", "libm.so", "ld-linux", "libdl.so", "libpthread.so", "linux-vdso", "libgcc_s", "librt.so")
+    libdir = os.path.join(target, "usr", "lib", "x86_64-linux-gnu")
+    ensure(libdir)
+    copied = []
+    for name in tools:
+        exe = shutil.which(name) or shutil.which(name, path="/usr/sbin:/sbin")
+        if not exe:
+            log(f"{name} not found in the container ({why})", color=RED)
+            continue
+        # fixed destinations (the build host may keep a tool in either directory)
+        sub = "sbin" if name in ("useradd", "groupadd", "groupmod", "groupdel", "usermod",
+                                 "userdel", "chpasswd") else "bin"
+        dst = os.path.join(target, "usr", sub, name)
+        ensure(os.path.dirname(dst))
+        shutil.copy2(exe, dst)
+        os.chmod(dst, 0o755)
+        out = subprocess.run(["ldd", exe], capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            if "=>" not in line:
+                continue
+            lname, _, rest = line.strip().partition("=>")
+            lname = lname.strip()
+            parts = rest.split()
+            path = parts[0] if parts else ""
+            if not path.startswith("/") or lname.startswith(skip):
+                continue
+            if not any(os.path.exists(os.path.join(target, d, lname))
+                       for d in ("usr/lib", "usr/lib/x86_64-linux-gnu")):
+                shutil.copy2(os.path.realpath(path), os.path.join(libdir, lname))
+                copied.append(lname)
+    return copied
+
+
+def _install_installer_userland(target):
+    """What Calamares needs inside the image, found 2026-11-30 by installing in QEMU.
+
+    - rsync: unpackfs copies the unsquashed tree with it (exit 127 without).
+    - shadow utilities: the users module runs `chroot <target> useradd/groupadd/
+      usermod/chpasswd`; /etc/login.defs, /etc/default/useradd, PAM stacks for
+      chpasswd/passwd, /etc/skel and /etc/sudoers.d must exist too.
+    - groups: users.conf has `users` as must_exist; lp/network/storage/plugdev/
+      autologin are the other groups it adds the new user to.
+    - /etc/default and /etc/X11/xorg.conf.d: the keyboard module writes there.
+    - ldconfig -r: the copied libraries are invisible to the loader until the
+      cache is rebuilt (useradd: 'libaudit.so.1: cannot open shared object')."""
+    copied = _copy_tools_with_libs(
+        target,
+        ["rsync", "useradd", "groupadd", "groupmod", "groupdel", "usermod", "userdel",
+         "chpasswd", "passwd", "gpasswd", "chage", "chsh", "chfn"],
+        "Dockerfile: rsync passwd")
+    for b in ("passwd", "chfn", "chsh", "gpasswd", "chage"):
+        p = os.path.join(target, "usr", "bin", b)
+        if os.path.isfile(p):
+            os.chmod(p, 0o4755)
+    etc = os.path.join(target, "etc")
+    for d in ("default", "X11/xorg.conf.d", "skel"):
+        ensure(os.path.join(etc, d))
+    sd = os.path.join(etc, "sudoers.d")
+    ensure(sd)
+    os.chmod(sd, 0o750)
+    with open(os.path.join(etc, "login.defs"), "w") as f:
+        f.write("# SmechOS: minimal login.defs for the shadow utilities\n"
+                "MAIL_DIR /var/mail\nPASS_MAX_DAYS 99999\nPASS_MIN_DAYS 0\nPASS_WARN_AGE 7\n"
+                "UID_MIN 1000\nUID_MAX 60000\nSYS_UID_MIN 100\nSYS_UID_MAX 999\n"
+                "GID_MIN 1000\nGID_MAX 60000\nSYS_GID_MIN 100\nSYS_GID_MAX 999\n"
+                "CREATE_HOME no\nUSERGROUPS_ENAB yes\nHOME_MODE 0700\nUMASK 022\nENCRYPT_METHOD SHA512\n")
+    pam = ("auth     sufficient pam_rootok.so\nauth     required   pam_unix.so\n"
+           "account  required   pam_permit.so\npassword required   pam_unix.so sha512 shadow\n"
+           "session  required   pam_permit.so\n")
+    for s in ("chpasswd", "passwd", "chgpasswd", "newusers", "chsh", "chfn"):
+        with open(os.path.join(etc, "pam.d", s), "w") as f:
+            f.write(pam)
+    with open(os.path.join(etc, "skel", ".bashrc"), "w") as f:
+        f.write("# ~/.bashrc: SmechOS default\n[ -z \"$PS1\" ] && return\nalias ls='ls --color=auto'\nPS1='\\u@\\h:\\w\\$ '\n")
+    with open(os.path.join(etc, "skel", ".profile"), "w") as f:
+        f.write("# ~/.profile: SmechOS default\n[ -n \"$BASH_VERSION\" ] && [ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"\n")
+    grp = os.path.join(etc, "group")
+    if os.path.isfile(grp):
+        with open(grp) as f:
+            have = {l.split(":")[0] for l in f if l.strip()}
+        gsh = os.path.join(etc, "gshadow")
+        for n, g in (("lp", 7), ("users", 100), ("network", 101), ("storage", 102),
+                     ("plugdev", 103), ("autologin", 104)):
+            if n not in have:
+                with open(grp, "a") as f:
+                    f.write(f"{n}:x:{g}:\n")
+                if os.path.isfile(gsh):
+                    with open(gsh, "a") as f:
+                        f.write(f"{n}:!::\n")
+    # the stock users.conf names new installs "derp-<cpu>"; use the distro name
+    uc = os.path.join(etc, "calamares", "modules", "users.conf")
+    if os.path.isfile(uc):
+        with open(uc) as f:
+            text = f.read()
+        with open(uc, "w") as f:
+            f.write(re.sub(r'(?m)^(\s*template:\s*)"[^"]*"', r'\1"smechos"', text))
+    run(["ldconfig", "-r", target])
+    log(f"installer userland installed (rsync, shadow utilities; extra libs: {', '.join(sorted(set(copied))) or 'none'})",
+        color=GREEN)
+
+
 def phase_calamares(target):
     """Build Calamares graphical installer and its deps (yaml-cpp, kpmcore)."""
     log_phase("calamares", f"Build Calamares {CALAMARES_VER} graphical installer (cross: {CROSS_TRIPLET})")
@@ -12527,6 +12632,8 @@ echo "smechos-install-bootloader: done"
     # (g) unsquashfs for the unpackfs step; the time zone database for the Location page
     _install_unsquashfs_from_container(target)
     _install_tzdata(target)
+    # (h) rsync + shadow utilities + groups for the unpack and users steps
+    _install_installer_userland(target)
 
     # SmechOS branding for Calamares
     brand_dir = os.path.join(target, "usr", "share", "calamares", "branding", "smechos")
@@ -12828,7 +12935,7 @@ SLIDE_PLACEHOLDER
     ensure(_libexec)
     _launcher = os.path.join(_libexec, "smechos-calamares-launch")
     with open(_launcher, "w") as f:
-        f.write('#!/usr/bin/python3\n"""Start Calamares as root inside the live user\'s Plasma session.\n\nCalamares crashes (SIGSEGV during module init) when started with a bare\nsystemd environment, so the live session\'s environment is copied from its\nplasmashell process. Runs from smechos-calamares.service (calamares=1 only).\n"""\nimport os\nimport sys\nimport time\n\nUID = 1000          # the live user\nDEADLINE = 300      # seconds to wait for the session\n\n\ndef session_env():\n    for pid in os.listdir("/proc"):\n        if not pid.isdigit():\n            continue\n        try:\n            if os.stat(f"/proc/{pid}").st_uid != UID:\n                continue\n            with open(f"/proc/{pid}/comm") as f:\n                if f.read().strip() != "plasmashell":\n                    continue\n            with open(f"/proc/{pid}/environ", "rb") as f:\n                raw = f.read()\n        except OSError:\n            continue\n        env = {}\n        for kv in raw.split(b"\\0"):\n            if b"=" in kv:\n                k, v = kv.split(b"=", 1)\n                env[k.decode(errors="replace")] = v.decode(errors="replace")\n        rd = env.get("XDG_RUNTIME_DIR", f"/run/user/{UID}")\n        sock = env.get("WAYLAND_DISPLAY", "")\n        if sock and os.path.exists(os.path.join(rd, sock)):\n            return env\n    return None\n\n\nend = time.time() + DEADLINE\nenv = None\nwhile time.time() < end:\n    env = session_env()\n    if env:\n        break\n    time.sleep(1)\nif not env:\n    print("smechos-calamares-launch: no live Plasma session after "\n          f"{DEADLINE}s", file=sys.stderr)\n    sys.exit(1)\ntime.sleep(5)       # let plasmashell finish drawing before a window maps\nos.environ.update(env)\nos.execv("/usr/bin/calamares", ["calamares"])\n')
+        f.write('#!/usr/bin/python3\n"""Start Calamares as root inside the live user\'s Plasma session.\n\nCalamares crashes (SIGSEGV during module init) when started with a bare\nsystemd environment, so the live session\'s environment is copied from its\nplasmashell process. Runs from smechos-calamares.service (calamares=1 only).\n"""\nimport os\nimport sys\nimport time\n\nUID = 1000          # the live user\nDEADLINE = 300      # seconds to wait for the session\n\n\ndef session_env():\n    for pid in os.listdir("/proc"):\n        if not pid.isdigit():\n            continue\n        try:\n            if os.stat(f"/proc/{pid}").st_uid != UID:\n                continue\n            with open(f"/proc/{pid}/comm") as f:\n                if f.read().strip() != "plasmashell":\n                    continue\n            with open(f"/proc/{pid}/environ", "rb") as f:\n                raw = f.read()\n        except OSError:\n            continue\n        env = {}\n        for kv in raw.split(b"\\0"):\n            if b"=" in kv:\n                k, v = kv.split(b"=", 1)\n                env[k.decode(errors="replace")] = v.decode(errors="replace")\n        rd = env.get("XDG_RUNTIME_DIR", f"/run/user/{UID}")\n        sock = env.get("WAYLAND_DISPLAY", "")\n        if sock and os.path.exists(os.path.join(rd, sock)):\n            return env\n    return None\n\n\nend = time.time() + DEADLINE\nenv = None\nwhile time.time() < end:\n    env = session_env()\n    if env:\n        break\n    time.sleep(1)\nif not env:\n    print("smechos-calamares-launch: no live Plasma session after "\n          f"{DEADLINE}s", file=sys.stderr)\n    sys.exit(1)\ntime.sleep(5)       # let plasmashell finish drawing before a window maps\nos.environ.update(env)\n# Calamares runs `chroot <target> useradd ...`, resolved through PATH; the\n# session PATH has no sbin directories, so useradd/groupadd were not found.\nos.environ[\"PATH\"] = \"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\nos.execv("/usr/bin/calamares", ["calamares"])\n')
     os.chmod(_launcher, 0o755)
     with open(os.path.join(sysd_dir, "smechos-calamares.service"), "w") as f:
         f.write(textwrap.dedent("""\
