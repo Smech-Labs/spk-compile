@@ -9356,6 +9356,7 @@ def phase_bundle_spkg_packages(target):
     need syscall-level file tracking (strace/fanotify), which is real
     future work, not attempted here.
     """
+    from scripts.spkg_index import write_pinned_index
     log_phase("bundle-spkg", "Emit per-component .spkg packages from recorded manifests")
     manifest_dir = os.path.join(sources(target), SPKG_MANIFEST_DIRNAME)
     if not os.path.isdir(manifest_dir):
@@ -9607,8 +9608,7 @@ def phase_bundle_spkg_packages(target):
                 m = re.search(r"^name: (.+)$", stanza, re.M)
                 if m and m.group(1) not in meta_stanzas:
                     meta_stanzas[m.group(1)] = stanza.strip("\n") + "\n"
-    with open(meta_path, "w") as f:
-        f.write("\n".join(meta_stanzas[n] for n in sorted(meta_stanzas)))
+    write_pinned_index(meta_path, meta_stanzas)
     log(f"Wrote index.meta ({len(meta_stanzas)} stanzas) to {out}.", color=GREEN)
 
     # Same index files for the -dev repo (merged on filtered runs, like above).
@@ -9632,8 +9632,7 @@ def phase_bundle_spkg_packages(target):
                 m = re.search(r"^name: (.+)$", stanza, re.M)
                 if m and m.group(1) not in dev_meta:
                     dev_meta[m.group(1)] = stanza.strip("\n") + "\n"
-    with open(_dm, "w") as f:
-        f.write("\n".join(dev_meta[n] for n in sorted(dev_meta)))
+    write_pinned_index(_dm, dev_meta)
     log(f"Wrote {len(dev_entries)} -dev package(s) + index to {out_dev}.", color=GREEN)
 
     log(f"{count} .spkg packages written to {out} ({skipped} manifest(s) skipped).",
