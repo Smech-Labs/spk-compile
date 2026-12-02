@@ -8775,6 +8775,7 @@ def _phase_fastfetch(target):
 
 def phase_plasma_discover(target):
     log_phase("discover", f"Compile Plasma Discover + PackageKit + SPK backend (cross: {CROSS_TRIPLET})")
+    _require_cross_built_spk(target)
     _require_cross_pkgconfig(target, ("yaml-0.1", "sqlite3", "libcurl"), "run --phase rest-cross-deps")
     src    = sources(target)
     env    = _qt6_cross_env(target)
@@ -8982,38 +8983,8 @@ def phase_plasma_discover(target):
             env=env, pkg_name="packagekit-qt", pkg_version=PACKAGEKITQT_VER, cross=True)
         _mark_done(_pf, pkqt_stamp)
 
-    # The real spk binary itself. Never previously downloaded by this
-    # pipeline at all -- whatever was at usr/bin/spk in the target was
-    # stale/pre-seeded cruft from before this session's work (a genuine
-    # v1-era build: `spk help` showed only system-install/userland-install/
-    # entire-system-upgrade/about/help, no `packagekit-backend` subcommand
-    # at all). That matters because pk-backend-spk.py below execs
-    # `spk packagekit-backend` -- with the stale binary that call fails
-    # outright ("Unknown command"), meaning Discover could never actually
-    # install or update anything on this build. Confirmed the real v2.0.1
-    # release genuinely has `packagekit-backend` (and `install`/
-    # `system-upgrade`/`compile`/deploy commands) before wiring this in.
-    # v2.2.0 added .spkg support (control.tar.xz+data.tar.xz per-component
-    # packages), `install --local-package`, and `local-package-repo`.
-    # v2.3.0 adds the installed-package database, dependency resolution,
-    # and `remove`/`list`/`depends` -- see Smech-Labs/spk's README.md and
-    # phase_bundle_spkg_packages below.
-    # v2.4.0 adds `create-live-image`, which builds a bootable image
-    # straight from a repo's published .spkg packages (via index.txt,
-    # written by phase_bundle_spkg_packages below) -- no compile step.
-    # v2.5.0 splits the old `compile` (which forwarded to THIS script) into
-    # a real pure-Rust single-package builder, and renames the old
-    # whole-image forwarding behavior to `build-image` -- `spk compile`
-    # now means "build one package's source into a .spkg", matching what
-    # a package manager's compile verb should mean.
-    spk_bin_url = "https://github.com/Smech-Labs/spk/releases/download/v2.5.0/spk"
-    spk_bin_dst = os.path.join(target, "usr", "bin", "spk")
-    spk_bin_tmp = os.path.join(src, "spk-v2.5.0")
-    download(spk_bin_url, spk_bin_tmp)
-    ensure(os.path.dirname(spk_bin_dst))
-    shutil.copy2(spk_bin_tmp, spk_bin_dst)
-    os.chmod(spk_bin_dst, 0o755)
-    log("Installed real spk v2.5.0 binary to usr/bin/spk.", color=GREEN)
+    # The spk phase cross-builds SPK before Discover and owns usr/bin/spk.
+    # Never replace it with a prebuilt GitHub release binary here.
 
     # SPK PackageKit script backend
     backend_dir = os.path.join(target, "usr", "lib", "packagekit-backend")
@@ -13208,14 +13179,24 @@ def phase_spk(target):
     The image used to download a prebuilt spk binary from the GitHub release,
     built with an unknown toolchain and glibc. This builds the tagged source
     with the same Rust target and cross gcc as the rest of the system, so it
-    links against SmechOS's own glibc. The release binary is only a fallback.
+    links against SmechOS's own glibc. A prebuilt release binary is never
+    substituted if this cross-build fails.
     """
     log_phase("spk", "Build spk from source for the SmechOS triple")
+    # Fail before downloading anything if the disposable build image lacks the
+    # host-side Rust build tools (the previous Azure run died here after rust).
+    missing = [tool for tool in ("rustc", "cargo") if not shutil.which(tool)]
+    if missing:
+        err(f"spk: host build tools missing: {', '.join(missing)}; rebuild the builder image with Rust 1.99.1")
     before_snapshot = _snapshot_tree(target)
+    before_snapshot.discard(os.path.join("usr", "bin", "spk"))
     src = sources(target)
-    ver = "2.5.0"
-    tar = os.path.join(src, f"spk-{ver}.tar.gz")
-    download(f"https://github.com/Smech-Labs/spk/archive/refs/tags/v{ver}.tar.gz", tar)
+    ver = "2.6.1"
+    # PR #3 is merged, but v2.6.1 has not been tagged or published by Smech.
+    # Pin its immutable merge commit until the human cuts a release tag.
+    source_ref = "f28352020f258fc2acb7ddb0e143353d68de2ece"
+    tar = os.path.join(src, f"spk-{ver}-{source_ref}.tar.gz")
+    download(f"https://github.com/Smech-Labs/spk/archive/{source_ref}.tar.gz", tar)
     sdir = os.path.join(BUILD_TMP, "spk-src")
     shutil.rmtree(sdir, ignore_errors=True)
     extract(tar, sdir)
@@ -13243,8 +13224,27 @@ def phase_spk(target):
     ensure(os.path.dirname(dst))
     shutil.copy2(built, dst)
     os.chmod(dst, 0o755)
-    _record_component_manifest(target, "spk", target, before_snapshot, pkg_version=ver)
+    _record_component_manifest(target, "spk", target, before_snapshot, pkg_version=ver, cross=True)
     log(f"spk {ver} built from source for {CROSS_TRIPLET}", color=GREEN)
+
+
+def _require_cross_built_spk(target):
+    """Reject Discover packaging if SPK is absent or not the measured cross build."""
+    binary = os.path.join(target, "usr", "bin", "spk")
+    manifest = os.path.join(sources(target), SPKG_MANIFEST_DIRNAME, "spk.filelist")
+    ledger = os.path.join(sources(target), PROVENANCE_DIRNAME, "spk.jsonl")
+    if not os.path.isfile(binary) or not os.path.isfile(manifest) or not os.path.isfile(ledger):
+        err("discover: missing cross-built SPK 2.6.1; run --phase spk first")
+    with open(manifest) as f:
+        lines = f.read().splitlines()
+    if "version: 2.6.1" not in lines or "usr/bin/spk" not in lines:
+        err("discover: SPK manifest is missing the 2.6.1 binary")
+    with open(ledger) as f:
+        records = [json.loads(line) for line in f if line.strip()]
+    if not any(r.get("path") == "usr/bin/spk" and r.get("cross") is True
+               and r.get("version") == "2.6.1" and r.get("triplet") == CROSS_TRIPLET
+               and r.get("sha256") == _sha256_file(binary) for r in records):
+        err("discover: SPK provenance does not match the cross-built 2.6.1 binary")
 
 
 def phase_alsa(target):
