@@ -1974,6 +1974,8 @@ def phase_kernel(target):
         CONFIG_SQUASHFS_COMPILE_DECOMP_SINGLE=y
         CONFIG_SQUASHFS_XATTR=y
         CONFIG_OVERLAY_FS=y
+        # systemd PrivateUsers (including UPower) requires user namespaces.
+        CONFIG_USER_NS=y
         # Confirmed missing entirely from x86_64_defconfig's baseline (not
         # even a module) via a real kexec test tonight: a kernel built
         # without this cannot see an NVMe drive at all -- the primary/only
@@ -12462,14 +12464,11 @@ def phase_upower(target):
                       "-Dudevrulesdir=/usr/lib/udev/rules.d"],
                      tarname=f"upower-{UPOWER_VER}.tar.gz")
     ensure(os.path.join(target, "var", "lib", "upower"))
-    # The shipped unit asks for PrivateUsers=yes (a user-namespace sandbox). On
-    # this kernel that fails: "Failed to set up user namespacing: Invalid
-    # argument", status 217/USER, restart loop until the start limit.
-    dd = os.path.join(target, "etc", "systemd", "system", "upower.service.d")
-    ensure(dd)
-    with open(os.path.join(dd, "10-smechos.conf"), "w") as f:
-        f.write("[Service]\nPrivateUsers=no\nRestrictNamespaces=no\n")
-
+    # Remove the old live-image override when rebuilding an existing target.
+    override = os.path.join(target, "etc", "systemd", "system",
+                            "upower.service.d", "10-smechos.conf")
+    if os.path.isfile(override):
+        os.remove(override)
 
 def phase_calamares(target):
     """Build Calamares graphical installer and its deps (yaml-cpp, kpmcore)."""
