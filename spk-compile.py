@@ -208,7 +208,7 @@ CROSS_SPIRV_TRANSLATOR_BUILD = f"{CROSS_SPIRV_TRANSLATOR_WORKDIR}/build"
 CROSS_CLANG_SRC_INCLUDE = f"{CROSS_LLVM_WORKDIR}/llvm-project-llvmorg-20.1.2/clang/include"
 
 # Source versions
-LINUX_VER      = "6.12.16"
+LINUX_VER      = "6.12.120"
 GRUB_VER       = "2.12"
 # Bumped 6.10.3 -> 6.11.2 (RC4): plasma-activities-6.8.0's CMakeLists.txt
 # hard-requires Qt6 >= 6.11.0 (find_package(Qt6 6.11.0 ...)), confirmed via
@@ -1826,7 +1826,7 @@ def phase_write_etc(target):
         "shadow":      "root:!:19900:0:99999:7:::\nsmech:!:19900:0:99999:7:::\n",
         "os-release":  (
             'NAME="SmechOS"\n'
-            'PRETTY_NAME="SmechOS 1.0 (Sovereign)"\n'
+            'PRETTY_NAME="SmechOS 1.0 RC4 (Founder Patch Edition)"\n'
             'ID=smechos\nVERSION_ID="1.0"\n'
             'HOME_URL="https://os.smech.xyz"\n'
             'ANSI_COLOR="1;31"\n'
@@ -1837,6 +1837,9 @@ def phase_write_etc(target):
     for name, content in files.items():
         with open(os.path.join(etc, name), "w") as f:
             f.write(content)
+    ensure(os.path.join(etc, "default"))
+    with open(os.path.join(etc, "default", "locale"), "w") as f:
+        f.write("LANG=en_US.UTF-8\n")
 
     for d in ["init.d", "runlevels/sysinit", "runlevels/boot",
               "runlevels/default", "runlevels/shutdown", "conf.d"]:
@@ -2215,7 +2218,7 @@ def phase_kernel(target):
         cwd=bd, env=env, sudo=(os.geteuid() != 0))
     # modules_install alone does not reliably regenerate modules.dep/modules.alias
     # for a cross-target INSTALL_MOD_PATH -- confirmed missing entirely on a real
-    # build (no modules.dep at all under target/lib/modules/6.12.16). Without it,
+    # build (no modules.dep at all under target/lib/modules/<kernel-version>). Without it,
     # udev/modprobe has no alias index, so no `=m` module (e.g. CONFIG_DRM_VIRTIO_GPU=m)
     # can ever auto-load for any PCI device, built-in drivers only. Root cause of the
     # permanently black QEMU framebuffer this session -- not a display-backend issue.
@@ -8651,7 +8654,7 @@ def phase_patch_metadata(target):
     if os.path.exists(release_file):
         overrides = {
             "NAME":         "SmechOS",
-            "PRETTY_NAME":  "SmechOS 1.0 (Sovereign)",
+            "PRETTY_NAME":  "SmechOS 1.0 RC4 (Founder Patch Edition)",
             "HOME_URL":     "https://os.smech.xyz",
             "LOGO":         "smechos-logo",
         }
@@ -12397,6 +12400,10 @@ def phase_sudo(target):
     etc = os.path.join(target, "etc")
     ensure(os.path.join(etc, "sudoers.d"))
     os.chmod(os.path.join(etc, "sudoers.d"), 0o750)
+    live_sudoers = os.path.join(etc, "sudoers.d", "90-live-smech")
+    with open(live_sudoers, "w") as f:
+        f.write("smech ALL=(ALL) NOPASSWD: ALL\n")
+    os.chmod(live_sudoers, 0o440)
     with open(os.path.join(etc, "sudoers"), "w") as f:
         f.write('# SmechOS sudoers. Edit with visudo.\n'
                 'Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"\n'
@@ -12469,6 +12476,26 @@ def phase_upower(target):
     ensure(dd)
     with open(os.path.join(dd, "10-smechos.conf"), "w") as f:
         f.write("[Service]\nPrivateUsers=no\nRestrictNamespaces=no\n")
+
+
+XDG_DESKTOP_PORTAL_VER = "1.22.1"
+
+
+def phase_xdg_desktop_portal(target):
+    """Build the generic portal frontend used by KDE applications."""
+    log_phase("xdg-desktop-portal",
+              f"Cross-build xdg-desktop-portal {XDG_DESKTOP_PORTAL_VER}")
+    _meson_cross_pkg(
+        target,
+        "xdg-desktop-portal",
+        XDG_DESKTOP_PORTAL_VER,
+        f"https://github.com/flatpak/xdg-desktop-portal/archive/refs/tags/{XDG_DESKTOP_PORTAL_VER}.tar.gz",
+        ["-Dtests=disabled", "-Ddocumentation=disabled",
+         "-Dman-pages=disabled", "-Dflatpak-interfaces=disabled",
+         "-Dgeoclue=disabled", "-Dgudev=disabled", "-Dsystemd=enabled",
+         "-Dsandboxed-image-validation=disabled",
+         "-Dsandboxed-sound-validation=disabled"],
+        tarname=f"xdg-desktop-portal-{XDG_DESKTOP_PORTAL_VER}.tar.gz")
 
 
 def phase_calamares(target):
@@ -12880,9 +12907,9 @@ echo "smechos-install-bootloader: done"
             strings:
               productName: SmechOS
               shortProductName: SmechOS
-              version: "1.0"
-              shortVersion: "1.0"
-              versionedName: SmechOS 1.0
+              version: "1.0 RC4"
+              shortVersion: "RC4"
+              versionedName: SmechOS 1.0 RC4
               bootloaderEntryName: SmechOS
               productUrl: https://os.smech.xyz
               supportUrl: https://github.com/Smech-Labs
@@ -13638,6 +13665,49 @@ def _latest_firefox_version(fallback="159.0"):
     return fallback
 
 
+def _apply_firefox_branding(ff_src):
+    """Create the Smech Browser branding directory from Mozilla's template."""
+    official = os.path.join(ff_src, "browser", "branding", "official")
+    branded = os.path.join(ff_src, "browser", "branding", "smechos")
+    if not os.path.isdir(official):
+        raise SystemExit("Firefox source has no official branding template")
+    shutil.copytree(official, branded)
+
+    for root, _dirs, files in os.walk(branded):
+        for name in files:
+            path = os.path.join(root, name)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+            except (UnicodeDecodeError, OSError):
+                continue
+            text = text.replace("Firefox", "Smech Browser")
+            text = text.replace("firefox", "smech-browser")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+
+    logo = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "config", "branding", "smechos-logo.png")
+    if os.path.isfile(logo):
+        for name in ("about-logo.png", "default16.png", "default32.png",
+                     "default48.png", "default64.png", "default128.png",
+                     "mozicon50.png", "mozicon128.png"):
+            destination = os.path.join(branded, "content", name)
+            if os.path.exists(destination):
+                shutil.copy2(logo, destination)
+            else:
+                destination = os.path.join(branded, name)
+                if os.path.exists(destination):
+                    shutil.copy2(logo, destination)
+
+    distribution = os.path.join(ff_src, "browser", "distribution")
+    ensure(distribution)
+    with open(os.path.join(distribution, "distribution.ini"), "w",
+              encoding="utf-8") as f:
+        f.write('[Global]\n\ndefault="smechos"\n\n[Preferences]\n'
+                'browser.startup.homepage="https://os.smech.xyz"\n')
+
+
 def _firefox_build_from_source(target):
     """Build Firefox from the release source tarball, cross-compiled for
     CROSS_TRIPLET, and return the path of the packaged .tar.xz.
@@ -13674,6 +13744,7 @@ def _firefox_build_from_source(target):
     objdir = os.path.join(BUILD_TMP, "firefox-obj")
     shutil.rmtree(ff_src, ignore_errors=True)
     extract(tarball, ff_src)
+    _apply_firefox_branding(ff_src)
 
     # Firefox picks its Rust target from `rustc --print target-list`, which has
     # no entry for a custom JSON target, so it would fall back to the generic
@@ -13715,6 +13786,7 @@ def _firefox_build_from_source(target):
             export HOST_CC=gcc
             export HOST_CXX=g++
             ac_add_options --enable-application=browser
+            ac_add_options --with-branding=browser/branding/smechos
             ac_add_options --enable-release
             ac_add_options --enable-optimize
             ac_add_options --disable-debug
@@ -13802,12 +13874,19 @@ def phase_firefox(target):
             GenericName=Web Browser
             Comment=Browse the World Wide Web
             Exec=/usr/bin/firefox %u
-            Icon=/opt/firefox/browser/chrome/icons/default/default128.png
+            Icon=/usr/share/icons/hicolor/256x256/apps/smechos-browser.png
             Terminal=false
             MimeType=text/html;text/xml;application/xhtml+xml;application/xml;application/rss+xml;application/rdf+xml;image/gif;image/jpeg;image/png;x-scheme-handler/http;x-scheme-handler/https;
             StartupNotify=true
             Categories=Network;WebBrowser;
             """))
+    icon_src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "config", "branding", "smechos-logo.png")
+    icon_dir = os.path.join(target, "usr", "share", "icons", "hicolor",
+                            "256x256", "apps")
+    ensure(icon_dir)
+    if os.path.isfile(icon_src):
+        shutil.copy2(icon_src, os.path.join(icon_dir, "smechos-browser.png"))
 
     # Firefox ships its real version in application.ini's [App] section --
     # the download URL only ever says "latest", so this is the one place
@@ -14323,7 +14402,7 @@ SMECHVISOR_PHASES = [
     ("etc",         phase_write_etc,            "Write /etc skeleton"),
     ("openrc",      phase_openrc,               "Deploy OpenRC"),
     ("inittab",     phase_inittab,              "Write inittab"),
-    ("kernel",      phase_kernel,               "Compile Linux 6.12.16"),
+    ("kernel",      phase_kernel,               f"Compile Linux {LINUX_VER}"),
     ("grub",        phase_grub,                 "Compile GRUB 2.12 EFI + BIOS"),
     ("smechvisord", phase_install_smechvisord,  "Install smechvisord + OpenRC service"),
 ]
@@ -14392,6 +14471,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("extra-cross-deps",   phase_extra_cross_deps,       "Cross-build libxslt, XScrnSaver, qrencode, lmdb, libarchive, ModemManager, pipewire, opencv"),
     ("rest-cross-deps",    phase_rest_cross_deps,        "Cross-build gcrypt, canberra, pulse, pcap, sensors, tesseract, plymouth, dmtx, yaml, stemmer, sqlite, curl"),
     ("flatpak-fwupd-cross-deps", phase_flatpak_fwupd_cross_deps, "Cross-build ostree, flatpak, fwupd (+ xz, fuse3, json-glib, gpgme, libxmlb, AppStream, libusb, libjcat)"),
+    ("xdg-desktop-portal", phase_xdg_desktop_portal,      f"Cross-build xdg-desktop-portal {XDG_DESKTOP_PORTAL_VER}"),
     ("final-cross-deps",   phase_final_cross_deps,       "Cross-build libXt, libXmu, xrdb, libcups (libcups only), libparted"),
     ("kde",                phase_kde,                    "Compile KDE Frameworks + Plasma"),
     ("plasma-configure",phase_plasma_configure,          "Configure display manager (PLM, fallback SDDM)"),
@@ -14399,7 +14479,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("kwin-deps",       phase_kwin_deps,                 "Check KWin runtime libs are cross-built"),
     ("xwayland-deps",   phase_xwayland_deps,             "Cross-build Xwayland + xkbcomp (+ xkb data)"),
     ("qt6uitools",      phase_qt6uitools,                "Ensure Qt6UITools present"),
-    ("kernel",          phase_kernel,                    "Compile Linux 6.12.16"),
+    ("kernel",          phase_kernel,                    f"Compile Linux {LINUX_VER}"),
     ("firmware",        phase_firmware,                  "Bundle full linux-firmware tree"),
     ("patch-metadata",  phase_patch_metadata,            "Patch metadata for SmechOS branding"),
     ("discover",        phase_plasma_discover,           "Compile Plasma Discover + PackageKit"),
@@ -14445,7 +14525,7 @@ SMECHOS_RC4_MINIMAL_PHASES = [
     ("systemd-config",  phase_systemd_configure,         "Configure baseline systemd state"),
     ("locale",          phase_locale,                    "Generate en_US.UTF-8 locale"),
     ("grub",            phase_grub,                      "Compile GRUB 2.12 EFI + BIOS"),
-    ("kernel",          phase_kernel,                    "Compile Linux 6.12.16"),
+    ("kernel",          phase_kernel,                    f"Compile Linux {LINUX_VER}"),
     ("patch-metadata",  phase_patch_metadata,            "Patch metadata for SmechOS branding"),
 ]
 
