@@ -128,6 +128,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc-14 g++-14 &
 # it depends on the system Python staying untouched.
 RUN pip3 install --no-cache-dir --break-system-packages requests
 
+# Host rustc/cargo are build tools only; spk's target binary is linked by
+# x86_64-smechos-linux-gnu-gcc. Match phase_rust's pinned source version so
+# -Zbuild-std uses the same standard library sources as the host compiler.
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal \
+        --default-toolchain 1.99.1 --component rust-src --no-modify-path && \
+    rustc --version && cargo --version
+
 # Runtime .so's that phase_kde copies verbatim into the target rootfs
 # (spk-compile.py's kde-<libname>-runtime loop) -- ical (calendaring),
 # NetworkManager/ModemManager client libs, ffmpeg (video thumbnails/
@@ -305,6 +313,7 @@ VOLUME ["/mnt/smechos_build_root", "/mnt/spk-compile-sources"]
 WORKDIR /build
 
 COPY spk-compile.py /build/spk-compile.py
+COPY config/rust /build/config/rust
 
 ENTRYPOINT ["python3", "/build/spk-compile.py"]
 CMD ["smechos-plasma-live"]
