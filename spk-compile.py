@@ -6332,6 +6332,135 @@ EXTRA_CROSS_PC = ("libxslt", "libexslt", "xscrnsaver", "libqrencode", "lmdb", "l
                   "ModemManager", "mm-glib", "libpipewire-0.3", "libspa-0.2", "opencv4")
 
 
+WIREPLUMBER_VER = "0.5.8"
+WIREPLUMBER_URL = ("https://gitlab.freedesktop.org/pipewire/wireplumber/-/archive/"
+                   f"{WIREPLUMBER_VER}/wireplumber-{WIREPLUMBER_VER}.tar.gz")
+ALSA_UCM_VER = "1.2.14"
+ALSA_UCM_URL = ("https://www.alsa-project.org/files/pub/lib/"
+                f"alsa-ucm-conf-{ALSA_UCM_VER}.tar.bz2")
+
+# Pinned by upstream WirePlumber's subprojects/lua.wrap. Preload Meson's
+# packagecache and forbid implicit network downloads during cross-build.
+WIREPLUMBER_LUA_INPUTS = (
+    ("lua-5.4.4.tar.gz", "https://www.lua.org/ftp/lua-5.4.4.tar.gz",
+     "164c7849653b80ae67bec4b7473b884bf5cc8d2dca05653475ec2ed27b9ebf61"),
+    ("lua_5.4.4-1_patch.zip", "https://wrapdb.mesonbuild.com/v2/lua_5.4.4-1/get_patch",
+     "e61cd965c629d6543176f41a9f1cb9050edfd1566cf00ce768ff211086e40bdc"),
+)
+
+
+def _stage_wireplumber_lua(src, target=None, inputs=None):
+    """Verify Lua wrap inputs and stage them before Meson runs offline."""
+    items = WIREPLUMBER_LUA_INPUTS if inputs is None else inputs
+    wrap = os.path.join(src, "subprojects", "lua.wrap")
+    if not os.path.isfile(wrap):
+        raise FileNotFoundError(f"WirePlumber Lua wrap missing: {wrap}")
+    with open(wrap) as f:
+        text = f.read()
+    cache = os.path.join(src, "subprojects", "packagecache")
+    ensure(cache)
+    for name, url, expected in items:
+        if name not in text or expected not in text:
+            raise ValueError(f"WirePlumber Lua wrap changed: {name}")
+        persistent = os.path.join(sources(target), "wireplumber-lua", name) if target else os.path.join(cache, name)
+        download(url, persistent)
+        actual = _sha256_file(persistent)
+        if actual != expected:
+            raise ValueError(f"WirePlumber Lua source checksum mismatch: {name}")
+        if target:
+            shutil.copy2(persistent, os.path.join(cache, name))
+
+
+def _install_alsa_ucm_conf(target):
+    """Install upstream configuration (no executables) under the target root."""
+    before = _snapshot_tree(target)
+    src = _fetch_extract(target, "alsa-ucm-conf", ALSA_UCM_VER, ALSA_UCM_URL)
+    dest = os.path.join(target, "usr", "share", "alsa")
+    ensure(dest)
+    for dirname in ("ucm", "ucm2"):
+        source = os.path.join(src, dirname)
+        if os.path.isdir(source):
+            shutil.copytree(source, os.path.join(dest, dirname), dirs_exist_ok=True,
+                            symlinks=True)
+    if not os.path.isdir(os.path.join(dest, "ucm2")):
+        raise FileNotFoundError("alsa-ucm-conf did not provide ucm2")
+    _record_component_manifest(target, "alsa-ucm-conf", target, before,
+                               pkg_version=ALSA_UCM_VER)
+
+
+def _build_speaker_test(target):
+    """Cross-build only alsa-utils' speaker-test for the sound acceptance probe."""
+    version = "1.2.14"
+    src = _fetch_extract(target, "alsa-utils", version,
+                         f"https://www.alsa-project.org/files/pub/utils/alsa-utils-{version}.tar.bz2")
+    env = _cross_deps_env(target)
+    before = _snapshot_tree(target)
+    before.discard(os.path.join("usr", "bin", "speaker-test"))
+    run(["./configure", f"--host={CROSS_TRIPLET}", "--prefix=/usr", "--libdir=/usr/lib",
+         "--disable-alsatest", "--disable-alsamixer", "--disable-alsaconf",
+         "--disable-alsaloop", "--disable-bat", "--disable-nhlt",
+         "--disable-xmlto", "--disable-rst2man", "--disable-nls"], cwd=src, env=env)
+    run(["make", "-C", "speaker-test", f"-j{os.cpu_count() or 2}"], cwd=src, env=env)
+    run(["make", "-C", "speaker-test", "install-exec", f"DESTDIR={target}"], cwd=src, env=env)
+    binary = os.path.join(target, "usr", "bin", "speaker-test")
+    if not os.path.isfile(binary):
+        raise FileNotFoundError(f"alsa-utils did not install {binary}")
+    _record_component_manifest(target, "alsa-utils-speaker-test", target, before,
+                               pkg_version=version, cross=True)
+
+
+def phase_sound(target):
+    """Cross-build WirePlumber after PipeWire and install ALSA UCM data."""
+    log_phase("sound", "Cross-build WirePlumber and install ALSA UCM configuration")
+    before = _snapshot_tree(target)
+    env = _cross_deps_env(target)
+    _cross_generic(target, env, "wireplumber", WIREPLUMBER_VER,
+                   WIREPLUMBER_URL, "meson", [
+                       "-Dsystem-lua=false", "-Dintrospection=disabled",
+                       "-Ddoc=disabled", "-Dtests=false", "-Dwrap_mode=nodownload", "-Dsystemd=enabled",
+                       "-Dsystemd-user-service=true",
+                       "-Dsystemd-user-unit-dir=/usr/lib/systemd/user",
+                   ], patch=lambda src: _stage_wireplumber_lua(src, target))
+    unit_dir = os.path.join(target, "usr", "lib", "systemd", "user")
+    unit = os.path.join(unit_dir, "wireplumber.service")
+    socket = os.path.join(unit_dir, "pipewire.socket")
+    pulse_socket = os.path.join(unit_dir, "pipewire-pulse.socket")
+    if not os.path.isfile(unit) or not os.path.isfile(os.path.join(target, "usr", "bin", "wpctl")):
+        raise FileNotFoundError("cross-built WirePlumber service or wpctl missing from target")
+    if not os.path.isfile(socket) or not os.path.isfile(pulse_socket) or not os.path.isfile(os.path.join(target, "usr", "bin", "pipewire-pulse")):
+        raise FileNotFoundError("cross-built PipeWire or PulseAudio compatibility socket missing from target")
+    # meson_install already recorded the WirePlumber files; its before/after
+    # snapshot misses paths replaced on a resumed target. Reclaim those paths
+    # and add the service activation link without overwriting the binary list.
+    manifest = os.path.join(sources(target), SPKG_MANIFEST_DIRNAME,
+                            "wireplumber.filelist")
+    if os.path.isfile(manifest):
+        with open(manifest) as f:
+            before.difference_update(f.read().splitlines()[1:])
+    wants = os.path.join(unit_dir, "pipewire.service.wants")
+    ensure(wants)
+    link = os.path.join(wants, "wireplumber.service")
+    if not os.path.lexists(link):
+        os.symlink("../wireplumber.service", link)
+    _record_component_manifest(target, "wireplumber", target, before,
+                               pkg_version=WIREPLUMBER_VER, cross=True)
+    before = _snapshot_tree(target)
+    manifest = os.path.join(sources(target), SPKG_MANIFEST_DIRNAME, "pipewire.filelist")
+    if os.path.isfile(manifest):
+        with open(manifest) as f:
+            before.difference_update(f.read().splitlines()[1:])
+    sockets_wants = os.path.join(unit_dir, "sockets.target.wants")
+    ensure(sockets_wants)
+    for name in ("pipewire.socket", "pipewire-pulse.socket"):
+        socket_link = os.path.join(sockets_wants, name)
+        if not os.path.lexists(socket_link):
+            os.symlink("../" + name, socket_link)
+    _record_component_manifest(target, "pipewire", target, before,
+                               pkg_version="1.2.7", cross=True)
+    _install_alsa_ucm_conf(target)
+    _build_speaker_test(target)
+
+
 ICU_VER = "74.2"
 ICU_URL = "https://github.com/unicode-org/icu/releases/download/release-74-2/icu4c-74_2-src.tgz"
 
@@ -14389,6 +14518,7 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     # libeis skipped: gitlab releases require auth; not in kwin's REQUIRED list (EIS feature optional)
     ("kwin-cross-deps",    phase_kwin_cross_deps,        "Cross-build lcms2, libxcvt, libXtst, libxkbfile, libgudev, libwacom"),
     ("extra-cross-deps",   phase_extra_cross_deps,       "Cross-build libxslt, XScrnSaver, qrencode, lmdb, libarchive, ModemManager, pipewire, opencv"),
+    ("sound",              phase_sound,                  "Cross-build WirePlumber and install ALSA UCM configuration"),
     ("rest-cross-deps",    phase_rest_cross_deps,        "Cross-build gcrypt, canberra, pulse, pcap, sensors, tesseract, plymouth, dmtx, yaml, stemmer, sqlite, curl"),
     ("flatpak-fwupd-cross-deps", phase_flatpak_fwupd_cross_deps, "Cross-build ostree, flatpak, fwupd (+ xz, fuse3, json-glib, gpgme, libxmlb, AppStream, libusb, libjcat)"),
     ("final-cross-deps",   phase_final_cross_deps,       "Cross-build libXt, libXmu, xrdb, libcups (libcups only), libparted"),
