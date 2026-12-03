@@ -1,472 +1,168 @@
-# spk-compile
+# SmechOS RC4 build system
 
-The build system for **SmechOS** — an independent Linux distribution built
-from scratch by Smech Labs.
+This repository is the public RC4 source snapshot for SmechOS, an independent Linux distribution from Smech Labs. For the published Founder Name Day Edition (FNDE) ISO and its known limitations, see the [RC4 release record][release]. Founder Patch Edition (FPE) validation can use newer phase registries; its results are not a claim about what shipped in FNDE.
 
-SmechOS is **not** a fork or derivative of ChromiumOS, Ubuntu, Fedora, Debian
-or any other distribution, and is not affiliated with, endorsed by or
-sponsored by any of those projects or their vendors. `spk-compile.py`
-downloads upstream sources and compiles them into a bootable image: a
-systemd/glibc base, a custom kernel, KDE Plasma as the desktop, and `spk` as
-the package manager.
+## Before building
 
-Bug reports live in **[smechos-issues](https://github.com/Smech-Labs/smechos-issues)**.
+Use the builder image for the source revision you are testing, the matching [SmechOS cross-toolchain][toolchain] (`x86_64-smechos-linux-gnu`), and enough persistent storage for source archives, separate host and target build trees, the rootfs, both package repositories, and ISO staging. Record the source revision or script digest, builder image ID, toolchain version, and selected KDE versions. RC4 is on Plasma 6.8.x; do not mix Frameworks or Plasma versions in a resumed rootfs. Use a fresh target and stamp directory when switching checkouts, profiles, or incompatible inputs.
 
-This README is split into two halves: **[RC3](#rc3--architecture-reference-stable)**,
-the current shipped release (stable — won't drift), and **[RC4](#rc4--founder-name-day-edition-living-document)**,
-the in-progress next release (a living section, updated as the work
-changes). General build-system usage (below) applies to both.
+The builder needs native tools such as Python, CMake, Ninja, Meson, and the Qt host generators. Firefox also needs a coherent host Rust/Cargo pair and native tools including Node.js, NASM, and cbindgen. These are build tools, not a source of runtime files. Build target dependencies from source and resolve them in the target staging tree; if a target library is already present, correct the discovery path instead of copying a library from the builder. The RC4 `container-fallback` phase audits or prunes existing copies; its name is not evidence that the final filesystem is free of them.
 
----
+## 1. Build the rootfs and packages
 
-## Contents
+From the source directory in the configured builder environment:
 
-| File | Purpose |
-|---|---|
-| `spk-compile.py` | The whole build system: phases, package lists, patches |
-| `build.sh` | Full build on **any Linux distro**, no container |
-| `build-one.sh` | Rebuild a **single** KDE package into an existing build root |
-| `HOST_AGNOSTIC.md` | How the build stays independent of the build machine |
-| `Dockerfile`, `Dockerfile.build` | Legacy Ubuntu 24.04 builder image; optional, `build.sh` no longer uses it |
-
----
-
-## Start here if you're picking up an issue
-
-Most open issues are of the form *"package X was never added to the component
-list"*. The code change is genuinely one line. The expensive part is
-**verifying** it, and you do not need a full distribution build for that.
-
-```bash
-./build-one.sh spectacle 6.8.0
-```
-
-That cross-compiles just the one package, exactly the way the full build's
-`kde` phase does, and installs it into your build root. Minutes, not hours.
-
-Requirements: any Linux distro, root via `sudo` or `doas`, the SmechOS cross
-toolchain (`SMECHOS_TOOLCHAIN_PREFIX`), and the build root plus temp tree of
-a previous full build (see below). No Docker or Podman.
-
-### KDE Gear vs Plasma — the trap
-
-KDE ships on independent release tracks with **different version
-numbers**, and guessing wrong gives a confusing 404:
-
-| Track | Examples | Version style | Flag |
-|---|---|---|---|
-| Plasma | `kwin`, `spectacle`, `kinfocenter` | `6.8.0` | *(default)* |
-| KDE Gear | `konsole`, `dolphin`, `ark` | `25.08.3` | `--gear` |
-| Frameworks | `kpty`, `kio`, `kcoreaddons` | `6.31.0` | `--kf6` |
-
-```bash
-./build-one.sh konsole 25.08.3 --gear
-```
-
----
-
-## Getting a build root
-
-`build-one.sh` builds into the root left behind by a full build
-(`/mnt/smechos_build_root` by default, or `$SMECHOS_TARGET`), and needs that
-build's temp tree (`/mnt/smechos_build_tmp`, or `$SMECHOS_BUILD_TMP`), which
-holds the host Qt tools. An extracted ISO will not do: the image ships no
-headers or `.pc` files, and a cross build needs both.
-
-Make one with a full build (long — several hours):
-
-```bash
-./build.sh
-```
-
----
-
-## Why there is no build container any more
-
-Through RC3 the image reused Ubuntu 24.04's glibc 2.39, so the build had to
-run inside an `ubuntu:24.04` container: only there did the image's own build
-tools (`qtpaths`, `moc`, `msgfmt`) run, and only there did headers and
-libraries agree.
-
-RC4 removed that dependency. Every file in the image is cross-built with the
-SmechOS cross toolchain (`x86_64-smechos-linux-gnu`, crosstool-ng, its own
-glibc 2.41) or taken from an upstream source release. The build machine only
-provides host tools, which `spk-compile.py --preflight` checks; Qt's
-build-time tools (`moc`, `uic`, `rcc`) come from a host Qt that the build
-compiles itself (`qt6-host-install`). Nothing is copied from the build
-machine into the image, so any distro works. `HOST_AGNOSTIC.md` has the
-details and the test status.
-
-If you hit a failure that looks like a glibc mismatch, you're more likely
-looking at a genuine cross-toolchain issue (wrong sysroot, missing `--host=`
-flag, a host path leaking into a `.pc` file), not a host-distro problem.
-
-### RUNPATH leaks
-
-CMake can bake the staging path into `RUNPATH`:
-
-```
-RUNPATH: [/usr/lib/x86_64-linux-gnu:/mnt/smechos_build_root/usr/lib/...]
-```
-
-Binaries still work (the real path is first, dead entries are skipped) but it
-ships a build-machine path inside the ISO. If you install packages by hand,
-check it:
-
-```bash
-readelf -d <binary> | grep -i runpath
-```
-
----
-
-## Repacking and testing
-
-```bash
-./build.sh smechos-plasma-live --iso live
-# or by hand, from any rootfs:
-sudo mksquashfs ./rootfs iso-build/live/filesystem.squashfs -comp xz -noappend
-grub2-mkrescue -o smechos.iso iso-build -- -volid SMECHOS_LIVE
-```
-
-Boot it. **The virtio flags matter:**
-
-```bash
-qemu-system-x86_64 -enable-kvm -m 4096 -smp 4 -machine q35 \
-    -cdrom smechos.iso \
-    -device virtio-vga-gl -display egl-headless,gl=on -vnc :1
-```
-
-- `virtio-vga-gl` (not `virtio-vga`) is required for virgl. Without it the
-  guest reports `[drm] features: -virgl` and falls back to llvmpipe, which
-  currently segfaults in a loop and gives you a black screen that looks like
-  a total failure but is not (see issue #2).
-- `-vnc :1` then `vncviewer localhost:5901` to interact. QEMU's own
-  `screendump` returns `Error: no surface` under virgl, because the scanout
-  is a host GL dmabuf with no CPU-side copy — capture over VNC instead.
-- Add `-serial file:boot.log -append "console=ttyS0,115200n8"` (with
-  `-kernel`/`-initrd`) to capture boot output as text.
-
-Check the result:
-
-```bash
-journalctl -b | grep -iE 'segfault|error|failed'
-```
-
----
-
-## Structure of `spk-compile.py`
-
-Phases run in order and are stamped, so completed work is skipped on re-run.
-Run one phase with `--phase <name>`, which bypasses the stamp check.
-
-```bash
-./build.sh smechos-plasma-live --phase mesa
+```sh
+python3 spk-compile.py --help
 python3 spk-compile.py --list smechos-plasma-live
+python3 spk-compile.py smechos-plasma-live --target /mnt/smechos_build_root
 ```
 
-Component lists live near the bottom: `kf6` (Frameworks), `plasma` (Plasma),
-and the phase list `SMECHOS_PLASMA_LIVE_PHASES`. **Most package-missing bugs
-are fixed by adding one string to one of these lists.**
+This public checkout supports `python3 spk-compile.py --preflight`; its `./build.sh` wrapper runs it automatically. Some RC4 validation checkouts do not expose the flag. In those checkouts invoke the normal build directly and follow that checkout’s `--help`. `--list PROFILE` only prints the registry; it does not build anything. To run one phase against an existing, compatible rootfs:
 
----
-
-## Building the full ISO
-
-`build-one.sh` (above) is for verifying a single package. The **whole**
-ISO — all phases, several hours end to end — is one command on any Linux
-distro:
-
-```bash
-./build.sh                                  # smechos-plasma-live, all phases
+```sh
+python3 spk-compile.py smechos-plasma-live --target /mnt/smechos_build_root --phase kde
 ```
 
-`build.sh` runs `spk-compile.py --preflight` first, then the build as root
-(through `sudo` or `doas` if you are not root), passing every `SMECHOS_*`
-variable through. Point `SMECHOS_TOOLCHAIN_PREFIX` at the unpacked cross
-toolchain if it is not in the default location.
+`--phase` does not build prerequisites; the full profile processes phases in registry order and skips completed stamps. Some checkouts also track individual KDE packages. Keep the stamp directory with the corresponding rootfs, source cache, and build workspace. Do not treat a stamp as proof that a package or installed binary still exists.
 
-Two persistent directories matter: `spk-compile-sources` (next to the build
-root) caches every downloaded tarball, so a re-run after a failure doesn't
-re-download anything already fetched, and the build root is the rootfs being
-assembled — it's what eventually gets squashed into the ISO. Losing either
-one means starting that phase over, not the whole build.
+| Default path | Purpose |
+| --- | --- |
+| `/mnt/smechos_build_root` | Target filesystem and staged files used by the ISO builder |
+| `/mnt/smechos_build_tmp` | Build and staging workspace, including native generators and target objects |
+| `/mnt/spk-compile-sources` | Source archive cache, phase stamps under `.stamps/`, and component filelists under `.spkg-manifests/` |
+| `/mnt/smechos-packages` | Legacy `.tar.xz` bundle output, not the `.spkg` repository |
+| `/mnt/smechos-packages-spkg` | Runtime `.spkg` files and package indexes |
+| `/mnt/smechos-packages-spkg-dev` | Separate `-dev` packages and indexes; not the runtime live package set |
 
-**This only builds the rootfs — it does not produce an ISO.** Packing is a
-separate `spk-compile.py` invocation (`cmd_iso()`, triggered by
-`--iso live`, runs *instead of* the phase list, not after it). Phase
-completion is stamp-file-persisted, so this second run doesn't redo any of
-the first one's work:
+Bind-mount the output directories as well as the workspace and rootfs when using an ephemeral container. Otherwise a command can pass and its output vanish when the container exits. In this checkout, `bundle-spkg` writes a plain outer tar containing `control.tar.xz` and `data.tar.xz`. Verify the container layout against the SPK reader for the exact checkout; do not infer it from the `.spkg` suffix alone.
 
-```bash
-./build.sh smechos-plasma-live --iso live
+## 2. Generate the ISO separately
+
+Only after the full rootfs build and `.spkg` bundle succeed, invoke the script again against the same target:
+
+```sh
+python3 spk-compile.py smechos-plasma-live --target /mnt/smechos_build_root --iso live
 ```
 
-The finished ISO lands in `smechos-iso-output/smechos-plasma-live.iso`, next
-to the build root.
+`--iso live` does not build missing rootfs phases. With the default target, the ISO is `/mnt/smechos-iso-output/smechos-plasma-live.iso`; bind-mount that output directory too. The builder derives it as `smechos-iso-output` alongside the target directory. `live-initramfs` is a rootfs phase and is not ISO generation.
 
-**The build runs as root, so the ISO output directory is root-owned.** If you
-hash/sign it as a regular user afterward, `chown` the directory first —
-otherwise `sha256sum ... | tee` and `gpg` fail to write their output files:
+## 3. Retrieve and test both outputs
 
-```bash
-sudo chown -R $(whoami):$(whoami) /mnt/smechos-iso-output
-cd /mnt/smechos-iso-output
-sha256sum smechos-plasma-live.iso > smechos-plasma-live.iso.sha256
-gpg --detach-sign --armor smechos-plasma-live.iso
-```
+1. Collect the runtime `.spkg` files and indexes, any separate development repository included in the test scope, and the ISO from the same run. Produce a SHA-256 manifest and verify it after transfer. Keep the build log and source/toolchain identifiers with the artifacts. Do not tear down the worker before retrieval and verification.
+2. Verify package index pins against package bytes, then test the packages using the matching SPK in a disposable root. Check ownership and file provenance separately from whether the build passed.
+3. Boot the ISO with UEFI/OVMF, verify the live desktop, and install to a disposable disk. Boot from that disk without the ISO. Check login, installed `sudo`, networking and IWD, package operations, locale, portals, power, and audio where claimed. A successful build or an ISO file on disk does not prove any of these checks passed.
+4. For a release, repeat relevant checks on physical hardware and verify the release signature separately from local checksums. Report what was built, what was retrieved, and what was boot-tested as separate results.
 
-### If a phase fails on a missing dependency
+## Complete phase registry
 
-Two different things can be missing:
+These tables follow the exact order of this public checkout. A listed phase is not proof that its output shipped or passed on a particular machine.
 
-1. **A host tool** (a compiler, `bison`, `xorriso`, a Perl or Python module).
-   `./build.sh --preflight` lists every host tool the build runs and what it
-   is for. Install the missing one with your distro's package manager and
-   re-run.
-2. **A library the target needs** (`Could NOT find X` /
-   `Dependency "y" not found` during a cross configure). The image never
-   takes libraries from the build machine, so this is never fixed by
-   installing a `-dev` package. Cross-build it in the matching
-   `*-cross-deps` phase instead — see `phase_rest_cross_deps()` and
-   `_cross_generic()` in `spk-compile.py` for the pattern to copy.
+### `smechos-plasma-live` (59 phases)
 
-Re-run afterward. Already-completed phases and packages are skipped via
-stamp files under `spk-compile-sources/.stamps/`, so you only pay for the
-phase that just failed.
+| # | Phase | Purpose |
+| ---: | --- | --- |
+| 1 | `userland-glibc` | Bootstrap GNU userland against glibc (cross) |
+| 2 | `etc` | Write /etc skeleton |
+| 3 | `cmake-bootstrap` | Bootstrap CMake 3.31.6 |
+| 4 | `cross-deps` | Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd/kmod/pam/xkbcommon from it too |
+| 5 | `base-libs` | Cross-build former container-harvest libraries (lz4, brotli, graphite2) |
+| 6 | `systemd` | Cross-build systemd (with libcap and util-linux) |
+| 7 | `dbus-systemd` | Rebuild dbus with systemd support |
+| 8 | `glib` | Cross-build glib 2.80.5 |
+| 9 | `glib-tools` | Cross-build glib 2.80.5 build tools (gdbus-codegen, glib-compile-*, ...) |
+| 10 | `netlibs` | Cross-build libnl3 and libndp |
+| 11 | `gnutls` | Cross-build the gnutls chain |
+| 12 | `iwd` | Cross-build ncurses, readline, ell, iwd and iw |
+| 13 | `tui` | Cross-build slang, popt and newt |
+| 14 | `networkmanager` | Cross-build NetworkManager with the IWD backend |
+| 15 | `polkit` | Cross-build duktape + polkit |
+| 16 | `rust` | Cross-build rustc + cargo + std for the SmechOS triple |
+| 17 | `libsolv` | Cross-build libsolv (dependency solver for spk) |
+| 18 | `spk` | Build spk from source for the SmechOS triple |
+| 19 | `alsa` | Cross-build alsa-lib |
+| 20 | `xsm` | Cross-build libICE and libSM |
+| 21 | `wayland` | Build wayland 1.26.0 |
+| 22 | `wayland-protocols` | Build wayland-protocols 1.49 |
+| 23 | `libglvnd` | Cross-build libglvnd (GL/EGL/GLX dispatch) |
+| 24 | `image-cross-deps` | Cross-build libjpeg-turbo, libpng, libtiff |
+| 25 | `gtk3` | Cross-build GTK3 stack (cairo, pango, gtk3) |
+| 26 | `systemd-config` | Configure baseline systemd state |
+| 27 | `locale` | Generate en_US.UTF-8 locale |
+| 28 | `grub` | Compile GRUB 2.12 EFI + BIOS |
+| 29 | `libinput` | Build libinput 1.28.0 |
+| 30 | `desktop-cross-deps` | Cross-build openssl, bzip2, hunspell, libical, libsecret, libva, zxing-cpp |
+| 31 | `media-cross-deps` | Cross-build libvpx, ffmpeg 6.1, FreeRDP 3 (server) |
+| 32 | `icu` | Cross-build ICU 74.2 |
+| 33 | `cross-llvm` | Cross-build LLVM/Clang 20.1.2 + SPIRV-LLVM-Translator (hours, one time; no-op when present) |
+| 34 | `mesa` | Compile Mesa stack |
+| 35 | `final-cross-deps` | Cross-build libXt, libXmu, xrdb, libcups (libcups only), libparted |
+| 36 | `qt-deps` | Compile Qt6 modules |
+| 37 | `kwin-cross-deps` | Cross-build lcms2, libxcvt, libXtst, libxkbfile, libgudev, libwacom |
+| 38 | `extra-cross-deps` | Cross-build libxslt, XScrnSaver, qrencode, lmdb, libarchive, ModemManager, pipewire, opencv |
+| 39 | `rest-cross-deps` | Cross-build gcrypt, canberra, pulse, pcap, sensors, tesseract, plymouth, dmtx, yaml, stemmer, sqlite, curl |
+| 40 | `flatpak-fwupd-cross-deps` | Cross-build ostree, flatpak, fwupd (+ xz, fuse3, json-glib, gpgme, libxmlb, AppStream, libusb, libjcat) |
+| 41 | `kde` | Compile KDE Frameworks + Plasma |
+| 42 | `plasma-configure` | Configure display manager (PLM, fallback SDDM) |
+| 43 | `plymouth-splash` | Install the SmechOS Plymouth boot splash |
+| 44 | `kwin-deps` | Check KWin runtime libs are cross-built |
+| 45 | `xwayland-deps` | Cross-build Xwayland + xkbcomp (+ xkb data) |
+| 46 | `qt6uitools` | Check Qt6UiTools is cross-built |
+| 47 | `kernel` | Compile Linux 6.12.16 |
+| 48 | `firmware` | Bundle full linux-firmware tree |
+| 49 | `patch-metadata` | Patch metadata for SmechOS branding |
+| 50 | `discover` | Compile Plasma Discover + PackageKit |
+| 51 | `python` | Cross-build CPython 3.12.12 (Calamares job modules) |
+| 52 | `calamares` | Build Calamares graphical installer |
+| 53 | `firefox` | Build Firefox from source (cross-compiled) |
+| 54 | `live-initramfs` | Build busybox live initramfs |
+| 55 | `container-fallback` | Audit/prune unused build-container library copies |
+| 56 | `replace-shadowed-libs` | Let cross-built libs replace same-SONAME container copies |
+| 57 | `debake` | Remove the build path baked into runtime files |
+| 58 | `bundle` | Bundle output into spk-installable .tar.xz packages |
+| 59 | `bundle-spkg` | Emit per-component .spkg packages from recorded manifests |
 
-### Current phase list (`smechos-plasma-live`, 27 phases)
+### `smechos-rc4-minimal` (11 phases)
 
-Reordered and extended for RC4 — notably `cmake-bootstrap` moved much
-earlier (RC4's cross-built packages need real `cmake` sooner than Plasma
-alone did), `cross-deps` is new, `wayland`/`wayland-protocols`/`libinput`
-now run *before* `mesa` (Mesa's cross-configure actually requires an
-already-installed `wayland-client`, confirmed directly — it can only
-self-provide `wayland-protocols` as a fallback, not `wayland-client`), and
-`bundle-spkg` is new at the end. Don't trust an older copy of this table —
-check `SMECHOS_PLASMA_LIVE_PHASES` in `spk-compile.py` itself if in doubt.
+Headless RC4 rootfs for boot tests; no ISO action is registered.
 
-| # | Phase | What it does |
-|---|---|---|
-| 1 | `userland-glibc` | Bootstrap GNU userland against host glibc |
-| 2 | `etc` | Write `/etc` skeleton |
-| 3 | `systemd` | Install systemd from Debian packages |
-| 4 | `systemd-config` | Configure baseline systemd state |
-| 5 | `locale` | Generate `en_US.UTF-8` locale |
+| # | Phase | Purpose |
+| ---: | --- | --- |
+| 1 | `userland-glibc` | Bootstrap GNU userland against glibc (cross) |
+| 2 | `etc` | Write /etc skeleton |
+| 3 | `cmake-bootstrap` | Bootstrap CMake 3.31.6 |
+| 4 | `cross-deps` | Cross-build Mesa/Qt6 dependency chain (zlib..dbus) -- systemd needs zstd from it |
+| 5 | `base-libs` | Cross-build former container-harvest libraries (lz4, brotli, graphite2) |
+| 6 | `systemd` | Cross-build systemd (with libcap and util-linux) |
+| 7 | `systemd-config` | Configure baseline systemd state |
+| 8 | `locale` | Generate en_US.UTF-8 locale |
+| 9 | `grub` | Compile GRUB 2.12 EFI + BIOS |
+| 10 | `kernel` | Compile Linux 6.12.16 |
+| 11 | `patch-metadata` | Patch metadata for SmechOS branding |
+
+### `smechvisor` (7 phases)
+
+Separate product. Its `--iso install` and `--iso shim` actions are not SmechOS RC4 phases.
+
+| # | Phase | Purpose |
+| ---: | --- | --- |
+| 1 | `userland-glibc` | Bootstrap GNU userland against glibc (cross) |
+| 2 | `etc` | Write /etc skeleton |
+| 3 | `openrc` | Deploy OpenRC |
+| 4 | `inittab` | Write inittab |
+| 5 | `kernel` | Compile Linux 6.12.16 |
 | 6 | `grub` | Compile GRUB 2.12 EFI + BIOS |
-| 7 | `cmake-bootstrap` | Bootstrap CMake |
-| 8 | `cross-deps` | Cross-build the Mesa/Qt6 dependency chain (zlib..dbus) |
-| 9 | `wayland` | Build Wayland |
-| 10 | `wayland-protocols` | Build wayland-protocols |
-| 11 | `libinput` | Build libinput |
-| 12 | `mesa` | Compile Mesa stack |
-| 13 | `qt-deps` | Compile Qt6 modules (host + cross pass per module) |
-| 14 | `kde` | Compile KDE Frameworks + Plasma |
-| 15 | `plasma-configure` | Configure display manager (PLM, fallback SDDM) |
-| 16 | `kwin-deps` | Copy KWin runtime dependencies |
-| 17 | `xwayland-deps` | Fetch Xwayland + xkbcomp + xkb-data |
-| 18 | `qt6uitools` | Check Qt6UiTools is cross-built (no host copy) |
-| 19 | `kernel` | Compile Linux 6.12.16 |
-| 20 | `firmware` | Bundle GPU firmware (amdgpu + i915 + radeon) |
-| 21 | `patch-metadata` | Patch metadata for SmechOS branding |
-| 22 | `discover` | Compile Plasma Discover + PackageKit |
-| 23 | `calamares` | Build the Calamares graphical installer |
-| 24 | `firefox` | Install Mozilla Firefox stable |
-| 25 | `live-initramfs` | Build the busybox live initramfs |
-| — | `bundle` | Bundle output into spk-installable `.tar.xz` packages |
-| — | `bundle-spkg` | Emit per-component `.spkg` packages from recorded manifests |
+| 7 | `smechvisord` | Install smechvisord + OpenRC service |
 
-Run one phase in isolation:
+## Rebuild one KDE component
 
-```bash
-./build.sh smechos-plasma-live --phase kde
-```
+[`build-one.sh`](build-one.sh) uses the matching build root and Qt host tools from a previous build; an extracted ISO is not a development sysroot. Pass the correct release for the component and its upstream track: the default is Plasma, `--kf6` selects Frameworks, and `--gear` selects KDE Gear. Confirm the checkout’s full CLI with `python3 spk-compile.py --help`.
 
----
----
+## Further reading
 
-# RC3 — architecture reference (stable)
-
-**This half of the README is stable, shipped, and won't drift** — unlike
-the RC4 half below. If something here looks wrong, it's a documentation
-bug, not normal staleness.
-
-## What shipped
-
-- **Desktop**: KDE Plasma 6.6.6 LTS, KDE Frameworks 6.24.0 (the
-  Bullet-Proof KDE Initiative LTS line — the only Plasma 6.x release with
-  real, whole-stack long-term support, not just a shell-only backport).
-- **Kernel**: Linux 6.12.16.
-- **Package manager**: `spk` 2.1.0, with [pkg.smech.xyz](https://pkg.smech.xyz)
-  support.
-- **Released**: 2026-09-30. A cosmetic-only patch, the **Founder
-  Anniversary Edition** (new wallpaper, GRUB theme, a couple of hidden
-  easter eggs — zero code changes, same binaries as RC3), shipped
-  2026-10-06.
-
-## RC3 build architecture
-
-RC3's entire pipeline runs via plain `subprocess.run` calls against the
-**build container's own toolchain** — there is no chroot, no `--sysroot`,
-no cross-compiler. The container's glibc (Ubuntu 24.04, glibc 2.39) is
-deliberately matched to the target rootfs's own glibc version, so the
-container's native `gcc`/`cmake`/`moc`/etc. can be pointed at the target
-tree via `-I`/`-L`/`LD_LIBRARY_PATH` and just work — see "Why builds happen
-in a container" above for the full reasoning and the exact failure mode
-(`GLIBC_PRIVATE` symbol versioning) that this works around.
-
-This was a real, deliberate architectural choice, not a shortcut — see the
-RC4 half below for why it's now being replaced for parts of the pipeline.
-
-## The RC3 boot-chain bug chain (why RC3 took as long as it did)
-
-RC2's ISO built successfully but never reached a working desktop. RC3's
-entire scope was root-causing and fixing every layer of that, confirmed via
-a real, visually-verified boot each time — not guessed at:
-
-1. **Mesa/GBM was silently broken system-wide** — missing the actual
-   `libLLVM.so.1` payload behind a symlink Mesa's DRI loader depends on.
-   `kwin_wayland` failed to create a GBM device and exited clean every
-   boot, with no crash, no journal entry, no core dump.
-2. **The dynamic linker cache was never regenerated** against the built
-   rootfs — the same class of dlopen-by-soname failure, independently.
-3. **The graphical session was invisible to systemd** —
-   `/usr/lib/systemd/user/dbus.{service,socket}` didn't exist in the
-   image, so `plasma-workspace-wayland.target` sat permanently inactive
-   even though `kwin_wayland` itself ran fine.
-4. **Independently-started session components crashed on launch**
-   (`kactivitymanagerd`, the PolicyKit agent, Powerdevil, the first-boot
-   wizard) with `Could not find the Qt platform plugin "wayland"` —
-   `QT_PLUGIN_PATH`/`QML2_IMPORT_PATH` were never propagated into the
-   systemd `--user` environment.
-5. **`xrdb` was missing entirely**, breaking `kcminit`'s X-resource-merge
-   step.
-6. **Xwayland couldn't start at all** — `error while loading shared
-   libraries: libdecor-0.so.0` — which is why `kcminit`/`ksmserver` each
-   blocked for a full 90-second systemd timeout waiting on an X11
-   handshake that could never arrive.
-7. **Fontconfig didn't exist in the image at all** — every piece of
-   desktop text rendered as a tofu box, even after everything above was
-   fixed.
-
-All seven are permanently fixed in `spk-compile.py` itself, not patched
-onto the ISO after the fact.
-
-## RC3 known issues (live, shipped, affects real downloads today)
-
-- **Black-screen session handoff** — on first boot, the setup wizard runs
-  as a separate system user (`plasma-setup`) with its own `kwin_wayland`.
-  When you click "Finish," the real user's (`smech`) desktop session is
-  meant to take over — instead the screen goes solid black and stays that
-  way. This is **not an RC4-only risk**: it's present in RC3's actual
-  shipped binaries (confirmed directly — found by testing the Founder
-  Anniversary Edition ISO, which is RC3's real, checksum-verified binaries
-  with only a cosmetic patch layered on, no code touched). Reproduced
-  identically on QEMU and real AMD Vega hardware via a real kexec boot —
-  two unrelated GPU backends hitting the same symptom points at a
-  session-handoff logic bug, not a driver issue. Root cause not yet found;
-  real diagnostic evidence gathered so far is in
-  [`BUG_BRIEF_black_screen_handoff.md`](BUG_BRIEF_black_screen_handoff.md).
-  Since RC4's KDE/Plasma isn't cross-compiled yet, this almost certainly
-  carries forward into RC4 too once it is — see the RC4 half below.
-
-## RC3 downloads & verification
-
-ISOs and checksums: [smechos-site downloads page](https://os.smech.xyz/downloads.html),
-release notes on [smechlabs-iso-files](https://github.com/Smech-Labs/smechlabs-iso-files/releases).
-
----
----
-
-# RC4 — "Founder Name Day Edition" (living document)
-
-**This half of the README describes a moving target, target date
-2026-11-30 — unlike the RC3 half above.** Where this conflicts with
-`spk-compile.py` itself, the code is correct and this is stale — check
-`SMECHOS_PLASMA_LIVE_PHASES` and the relevant `phase_*()` functions
-directly if anything here looks suspicious.
-
-## RC4 scope
-
-RC4 opens a new release family (Lesobinaska, following RC1–RC3 + the
-Anniversary Edition's Peritos family) built on SmechOS's **own**
-cross-toolchain and from-source glibc, instead of inheriting the build
-container's. Three real pieces of scope, not a version bump:
-
-1. A real cross-toolchain (crosstool-ng) targeting a new triplet,
-   `x86_64-smechos-linux-gnu`, with SmechOS's own from-source glibc.
-2. Formalized `SABI.md`/`SAPI.md` — a declared ABI/API contract (multiarch
-   path convention, `$ORIGIN`-relative RPATH policy, SONAME-transition
-   policy, the `spk` PackageKit backend contract) instead of tribal
-   knowledge scattered across code comments.
-3. Progress toward `spk`/APT feature parity (unscoped as of this writing —
-   needs its own investigation pass before it can be estimated).
-
-Deliberately **not** chasing the newest Plasma/KDE release — still pinned
-to the Plasma 6.6/Frameworks 6.24 LTS line for now; see the "Plasma 6.6 LTS
-pivot" reasoning if considering a version bump, which trades stability for
-a real integration cost each time it's reopened.
-
-## What's actually cross-compiling right now
-
-As of this writing, `CROSS_TRIPLET = "x86_64-smechos-linux-gnu"` and the
-following phases genuinely cross-compile (not just run in a
-glibc-matched container — see the cross-toolchain note earlier in this
-README):
-
-- **`cross-deps`** — the Mesa/Qt6 dependency chain (zlib..dbus), cross-built
-  so later phases stop silently falling back to the container's own copies
-  via `PKG_CONFIG_PATH`'s additive host fallback (a real, confirmed-silent
-  failure mode, not hypothetical).
-- **`qt-deps`** — all 10 Qt6 modules (qtbase, qtshadertools, qtdeclarative,
-  qtsvg, qttools, qtwayland, qtmultimedia, qt5compat, qtspeech,
-  qtpositioning) confirmed cross-compiling clean, host+cross two-pass per
-  module (`QT_HOST_PATH` for build-time tools like `moc`/`uic`/`rcc`, a
-  separate cross pass for the actual target libraries). Two real bugs
-  found and fixed to get here:
-  - `pcre2` needed `--enable-pcre2-16` — only the 8-bit codepoint variant
-    builds by default, but `QString`/`QRegularExpression` need the 16-bit
-    (UTF-16) API.
-  - CMake's `FindOpenGL` defaulted to GLVND mode and linked the
-    *container's* own split `libOpenGL.so`/`libGLX.so`, not the
-    cross-built target's single-library Mesa `libGL.so` — fixed with
-    `-DOpenGL_GL_PREFERENCE=LEGACY` on every cross-compiled module.
-- **`kernel`** — cross-compiles via the same toolchain. Also picked up
-  three real config fixes this cycle, found via an actual kexec test on
-  real hardware, not guessed: `CONFIG_BLK_DEV_NVME` was entirely absent
-  (not even a module) — meaning a from-this-kernel install would never
-  boot on the NVMe-based storage nearly every modern x86_64 machine ships
-  with. `CONFIG_DM_CRYPT` and `CONFIG_DM_THIN_PROVISIONING` were missing
-  too — the same class of bug for Calamares' encrypted-install and
-  LVM-thin-pool install paths specifically.
-
-**Not yet cross-compiling / status unclear as of this writing**: `kde`
-(KDE Frameworks + Plasma) — check the phase's own recent history before
-assuming either way.
-
-## RC4 known open issues
-
-- **Black-screen session handoff** — see the RC3 half's "RC3 known
-  issues" section above; this is an **RC3 bug inherited into RC4**, not an
-  RC4-originated one — it lives in session-handoff logic that predates
-  RC4's cross-toolchain work and RC4's own KDE/Plasma isn't even
-  cross-compiled yet, so it can't be the cause. Fixing it benefits both
-  releases. Full evidence: [`BUG_BRIEF_black_screen_handoff.md`](BUG_BRIEF_black_screen_handoff.md).
-
-## RC4 contributor entry points
-
-RC4 is deliberately meant to be the point where SmechOS opens to outside
-contributors — see the [co-maintainer call](https://github.com/Smech-Labs/spk-compile/issues/3)
-for current open areas (PLM build integration, `spk`/APT parity, real
-hardware boot-testing, and others).
-
-## RC4 checkpoint
-
-An honest status review against this scope is planned before 2026-11-30
-gets treated as fixed — if that hasn't happened yet by the time you're
-reading this, that's the thing to push on, not guessing at new scope.
-
----
----
+- [RC4 cross-compilation guide](RC4_CROSS_COMPILE_GUIDE.md), [host independence](HOST_AGNOSTIC.md), and [cross-compile inventory](CROSS_COMPILE_INVENTORY.md)
+- [SmechOS user documentation](https://github.com/Smech-Labs/smechos-docs)
+- [SmechOS issue tracker](https://github.com/Smech-Labs/smechos-issues)
 
 ## Contributing
 
@@ -487,3 +183,6 @@ MIT — see [LICENSE](LICENSE), except:
 - Images and artwork are MIT too, except the Breeze icons above and the Firefox logo. Origins are
   listed in [config/branding/PROVENANCE.md](config/branding/PROVENANCE.md)
   and [branding/PROVENANCE.md](branding/PROVENANCE.md).
+
+[release]: https://github.com/Smech-Labs/smechlabs-iso-files/releases/tag/smechos-1.0-rc4-fnde
+[toolchain]: https://github.com/Smech-Labs/smechos-toolchain
