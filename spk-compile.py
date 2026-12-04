@@ -13792,8 +13792,52 @@ def _latest_firefox_version(fallback="159.0"):
     return fallback
 
 
-def _apply_firefox_branding(ff_src):
-    """Create the Smech Browser branding directory from Mozilla's template."""
+_URL_RE = re.compile(r"https?://[^\s\"')]+")
+_ICON_SIZE_RE = re.compile(r"(?:default|mozicon)(\d+)\.png")
+
+
+def _smech_browser_logo_dir():
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "config", "branding", "smech-browser")
+
+
+def _smech_browser_logo_sizes(logo_dir=None):
+    """{pixel size: path} of the Smech Browser logo PNGs (smech-browser-<N>.png)."""
+    logo_dir = logo_dir or _smech_browser_logo_dir()
+    sizes = {}
+    if os.path.isdir(logo_dir):
+        for name in os.listdir(logo_dir):
+            m = re.fullmatch(r"smech-browser-(\d+)\.png", name)
+            if m:
+                sizes[int(m.group(1))] = os.path.join(logo_dir, name)
+    return sizes
+
+
+def _rebrand_text(text):
+    """Firefox -> Smech Browser in visible text. URLs are left alone, so links to
+    upstream pages are not rewritten into addresses that do not exist."""
+    out, last = [], 0
+    for m in _URL_RE.finditer(text):
+        out.append(_rebrand_segment(text[last:m.start()]))
+        out.append(m.group(0))
+        last = m.end()
+    out.append(_rebrand_segment(text[last:]))
+    return "".join(out)
+
+
+def _rebrand_segment(text):
+    text = text.replace("Mozilla Firefox", "Smech Browser")
+    text = text.replace("Firefox", "Smech Browser")
+    return text.replace("firefox", "smech-browser")
+
+
+def _apply_firefox_branding(ff_src, logo_dir=None):
+    """Create the Smech Browser branding directory from Mozilla's template.
+
+    Text files get the Smech Browser name; the icons are replaced by the Smech
+    Browser logo (config/branding/smech-browser/), at the pixel size each file
+    already has, so the Firefox logo is not shipped. Returns the number of icon
+    files replaced."""
     official = os.path.join(ff_src, "browser", "branding", "official")
     branded = os.path.join(ff_src, "browser", "branding", "smechos")
     if not os.path.isdir(official):
@@ -13808,24 +13852,32 @@ def _apply_firefox_branding(ff_src):
                     text = f.read()
             except (UnicodeDecodeError, OSError):
                 continue
-            text = text.replace("Firefox", "Smech Browser")
-            text = text.replace("firefox", "smech-browser")
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(text)
+            new_text = _rebrand_text(text)
+            if new_text != text:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(new_text)
 
-    logo = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                        "config", "branding", "smechos-logo.png")
-    if os.path.isfile(logo):
-        for name in ("about-logo.png", "default16.png", "default32.png",
-                     "default48.png", "default64.png", "default128.png",
-                     "mozicon50.png", "mozicon128.png"):
-            destination = os.path.join(branded, "content", name)
-            if os.path.exists(destination):
-                shutil.copy2(logo, destination)
-            else:
-                destination = os.path.join(branded, name)
-                if os.path.exists(destination):
-                    shutil.copy2(logo, destination)
+    replaced = 0
+    logos = _smech_browser_logo_sizes(logo_dir)
+    if logos:
+        def nearest(size):
+            return logos[min(logos, key=lambda have: abs(have - size))]
+        for root, _dirs, files in os.walk(branded):
+            for name in files:
+                m = _ICON_SIZE_RE.fullmatch(name)
+                if m:
+                    source = nearest(int(m.group(1)))
+                elif name == "about-logo.png":
+                    source = nearest(256)
+                elif name == "about-logo@2x.png":
+                    source = nearest(512)
+                else:
+                    continue
+                shutil.copy2(source, os.path.join(root, name))
+                replaced += 1
+    else:
+        log("Smech Browser logo set missing (config/branding/smech-browser); "
+            "the Firefox icons stay in the branding copy", color=YELLOW)
 
     distribution = os.path.join(ff_src, "browser", "distribution")
     ensure(distribution)
@@ -13833,6 +13885,7 @@ def _apply_firefox_branding(ff_src):
               encoding="utf-8") as f:
         f.write('[Global]\n\ndefault="smechos"\n\n[Preferences]\n'
                 'browser.startup.homepage="https://os.smech.xyz"\n')
+    return replaced
 
 
 def _firefox_build_from_source(target):
@@ -13993,27 +14046,35 @@ def phase_firefox(target):
 
     desktop_dir = os.path.join(target, "usr", "share", "applications")
     ensure(desktop_dir)
+    # Smech Browser is our own build of the Firefox source with its own name and
+    # logo. The SMECH_FIREFOX_BINARY=1 fallback is Mozilla's prebuilt Firefox,
+    # which must keep its own name and icons, so it is listed as Firefox.
+    smech_build = os.environ.get("SMECH_FIREFOX_BINARY") != "1"
+    logo_sizes = _smech_browser_logo_sizes() if smech_build else {}
+    app_name = "Smech Browser" if smech_build else "Firefox"
+    # With the Smech logo installed, use the icon theme name; otherwise point at
+    # the browser's own default icon (the pre-existing 256 px file was the SmechOS
+    # logo, which is not a browser logo).
+    icon_line = "smech-browser" if logo_sizes else "/opt/firefox/browser/chrome/icons/default/default128.png"
     with open(os.path.join(desktop_dir, "firefox.desktop"), "w") as f:
-        f.write(textwrap.dedent("""\
+        f.write(textwrap.dedent(f"""\
             [Desktop Entry]
             Type=Application
-            Name=Firefox
+            Name={app_name}
             GenericName=Web Browser
             Comment=Browse the World Wide Web
             Exec=/usr/bin/firefox %u
-            Icon=/usr/share/icons/hicolor/256x256/apps/smechos-browser.png
+            Icon={icon_line}
             Terminal=false
             MimeType=text/html;text/xml;application/xhtml+xml;application/xml;application/rss+xml;application/rdf+xml;image/gif;image/jpeg;image/png;x-scheme-handler/http;x-scheme-handler/https;
             StartupNotify=true
             Categories=Network;WebBrowser;
             """))
-    icon_src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "config", "branding", "smechos-logo.png")
-    icon_dir = os.path.join(target, "usr", "share", "icons", "hicolor",
-                            "256x256", "apps")
-    ensure(icon_dir)
-    if os.path.isfile(icon_src):
-        shutil.copy2(icon_src, os.path.join(icon_dir, "smechos-browser.png"))
+    for size, source in sorted(logo_sizes.items()):
+        icon_dir = os.path.join(target, "usr", "share", "icons", "hicolor",
+                                f"{size}x{size}", "apps")
+        ensure(icon_dir)
+        shutil.copy2(source, os.path.join(icon_dir, "smech-browser.png"))
 
     # Firefox ships its real version in application.ini's [App] section --
     # the download URL only ever says "latest", so this is the one place
