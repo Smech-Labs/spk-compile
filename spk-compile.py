@@ -12278,41 +12278,6 @@ def _install_calamares_live_fixes(target):
     _install_polkit_live_shim(target)
 
 
-def _install_unsquashfs_from_container(target):
-    """Copy unsquashfs (and any shared library the target lacks) from the build
-    container. Calamares' unpackfs module needs it to copy the live system onto
-    the new disk; without it the install fails right after partitioning with
-    "Failed to find unsquashfs". The Dockerfile installs squashfs-tools."""
-    exe = shutil.which("unsquashfs")
-    if not exe:
-        log("unsquashfs not found in the container (Dockerfile: squashfs-tools)", color=RED)
-        return
-    dst = os.path.join(target, "usr", "bin", "unsquashfs")
-    ensure(os.path.dirname(dst))
-    shutil.copy2(exe, dst)
-    os.chmod(dst, 0o755)
-    skip = ("libc.so", "libm.so", "ld-linux", "libdl.so", "libpthread.so", "linux-vdso", "libgcc_s", "librt.so")
-    out = subprocess.run(["ldd", exe], capture_output=True, text=True).stdout
-    libdir = os.path.join(target, "usr", "lib", "x86_64-linux-gnu")
-    ensure(libdir)
-    copied = []
-    for line in out.splitlines():
-        if "=>" not in line:
-            continue
-        name, _, rest = line.strip().partition("=>")
-        name = name.strip()
-        parts = rest.split()
-        path = parts[0] if parts else ""
-        if not path.startswith("/") or name.startswith(skip):
-            continue
-        have = any(os.path.exists(os.path.join(target, d, name))
-                   for d in ("usr/lib", "usr/lib/x86_64-linux-gnu"))
-        if not have:
-            shutil.copy2(os.path.realpath(path), os.path.join(libdir, name))
-            copied.append(name)
-    log(f"unsquashfs installed from the container (extra libs: {', '.join(copied) or 'none'})", color=GREEN)
-
-
 def _install_tzdata(target):
     """Install the IANA time zone database, compiled from source with zic.
 
@@ -12349,43 +12314,6 @@ def _install_tzdata(target):
     log(f"tzdata {TZDATA_VER} installed (default zone Etc/UTC)", color=GREEN)
 
 
-def _copy_tools_with_libs(target, tools, why):
-    """Copy host tools (and any shared library the target lacks) from the build
-    container into the target, then say so in the log. Interim: these are copies,
-    not cross-builds; every name here is on the cross-compile inventory."""
-    skip = ("libc.so", "libm.so", "ld-linux", "libdl.so", "libpthread.so", "linux-vdso", "libgcc_s", "librt.so")
-    libdir = os.path.join(target, "usr", "lib", "x86_64-linux-gnu")
-    ensure(libdir)
-    copied = []
-    for name in tools:
-        exe = shutil.which(name) or shutil.which(name, path="/usr/sbin:/sbin")
-        if not exe:
-            log(f"{name} not found in the container ({why})", color=RED)
-            continue
-        # fixed destinations (the build host may keep a tool in either directory)
-        sub = "sbin" if name in ("useradd", "groupadd", "groupmod", "groupdel", "usermod",
-                                 "userdel", "chpasswd") else "bin"
-        dst = os.path.join(target, "usr", sub, name)
-        ensure(os.path.dirname(dst))
-        shutil.copy2(exe, dst)
-        os.chmod(dst, 0o755)
-        out = subprocess.run(["ldd", exe], capture_output=True, text=True).stdout
-        for line in out.splitlines():
-            if "=>" not in line:
-                continue
-            lname, _, rest = line.strip().partition("=>")
-            lname = lname.strip()
-            parts = rest.split()
-            path = parts[0] if parts else ""
-            if not path.startswith("/") or lname.startswith(skip):
-                continue
-            if not any(os.path.exists(os.path.join(target, d, lname))
-                       for d in ("usr/lib", "usr/lib/x86_64-linux-gnu")):
-                shutil.copy2(os.path.realpath(path), os.path.join(libdir, lname))
-                copied.append(lname)
-    return copied
-
-
 def _install_installer_userland(target):
     """What Calamares needs inside the image, found 2026-11-30 by installing in QEMU.
 
@@ -12396,13 +12324,13 @@ def _install_installer_userland(target):
     - groups: users.conf has `users` as must_exist; lp/network/storage/plugdev/
       autologin are the other groups it adds the new user to.
     - /etc/default and /etc/X11/xorg.conf.d: the keyboard module writes there.
-    - ldconfig -r: the copied libraries are invisible to the loader until the
-      cache is rebuilt (useradd: 'libaudit.so.1: cannot open shared object')."""
-    copied = _copy_tools_with_libs(
-        target,
-        ["rsync", "useradd", "groupadd", "groupmod", "groupdel", "usermod", "userdel",
-         "chpasswd", "passwd", "gpasswd", "chage", "chsh", "chfn"],
-        "Dockerfile: rsync passwd")
+    Every tool listed above is cross-built by its own phase; nothing is copied
+    from the build container."""
+    _require_cross_built_tools(target, [
+        "usr/bin/rsync", "usr/bin/unsquashfs", "usr/sbin/mkfs.fat", "usr/sbin/fsck.fat",
+        "usr/sbin/useradd", "usr/sbin/groupadd", "usr/sbin/groupmod", "usr/sbin/groupdel",
+        "usr/sbin/usermod", "usr/sbin/userdel", "usr/sbin/chpasswd", "usr/bin/passwd",
+        "usr/bin/gpasswd", "usr/bin/chage", "usr/bin/chsh", "usr/bin/chfn"])
     for b in ("passwd", "chfn", "chsh", "gpasswd", "chage"):
         p = os.path.join(target, "usr", "bin", b)
         if os.path.isfile(p):
@@ -12460,10 +12388,236 @@ def _install_installer_userland(target):
         if not os.path.lexists(p):
             ensure(os.path.dirname(p))
             os.symlink(dest, p)
-    run(["ldconfig", "-r", target])
-    log(f"installer userland installed (rsync, shadow utilities; extra libs: {', '.join(sorted(set(copied))) or 'none'})",
+    log("installer userland installed (cross-built rsync, unsquashfs, dosfstools and shadow utilities; nothing copied)",
         color=GREEN)
 
+
+# --- FPE workstream A: cross-build what RC4 copied from the build container ----
+# Every source below is checksum-pinned. Nothing here is copied from the build
+# container; each tool is compiled by the SmechOS cross toolchain against the
+# target's own libraries (zlib, xz, zstd, attr, acl, libkmod, PAM, libxcrypt).
+RSYNC_VER = "3.4.1"
+RSYNC_SHA256 = "2924bcb3a1ed8b551fc101f740b9f0fe0a202b115027647cf69850d65fd88c52"
+SQUASHFS_TOOLS_VER = "4.6.1"
+SQUASHFS_TOOLS_SHA256 = "9c4974e07c61547dae14af4ed1f358b7d04618ae194e54d6be72ee126f0d2f53"
+DOSFSTOOLS_VER = "4.2"
+DOSFSTOOLS_SHA256 = "64926eebf90092dca21b14259a5301b7b98e7b1943e8a201c7d726084809b527"
+SHADOW_VER = "4.16.0"
+SHADOW_SHA256 = "b78e3921a95d53282a38e90628880624736bf6235e36eea50c50835f59a3530b"
+PCIUTILS_VER = "3.15.0"
+PCIUTILS_SHA256 = "985cf8afa04e097fe47981feb134ecf4ec2ce8167e65b09e194a16880ebe7271"
+HWDATA_VER = "0.390"
+HWDATA_SHA256 = "f10684093d2a7780de8a96d3dd8a2dd544ed6136dd359197750c42bb08ce526f"
+LIBUSB_VER = "1.0.27"
+LIBUSB_SHA256 = "ffaa41d741a8a3bee244ac8e54a72ea05bf2879663c098c82fc5757853441575"
+USBUTILS_VER = "020"
+USBUTILS_SHA256 = "20287d68fcd9ebb50a05ba0645a4af7583bd8dfc7307215ba121e4bc6d057aa1"
+WIRELESS_REGDB_VER = "2026.09.03"
+WIRELESS_REGDB_SHA256 = "b22e0901227b820cd1c280abe681a15b773a5103a5e10dc442e94ebb34cbf58d"
+
+
+def _fpe_env(target):
+    """Cross environment for the FPE phases: the target's headers and libs."""
+    env = _cross_deps_env(target)
+    env["CPPFLAGS"] = f"-I{target}/usr/include"
+    env["LDFLAGS"] = f"-L{target}/usr/lib -Wl,-rpath-link={target}/usr/lib"
+    return env
+
+
+def _fpe_tool(env, var):
+    """The cross tool for a make variable (CC, AR, RANLIB, ...)."""
+    return env.get(var) or f"{CROSS_TRIPLET}-{var.lower()}"
+
+
+def _fpe_source(target, name, url, sha256, tarname=None):
+    """Download, verify against the pinned SHA-256, and unpack one source tree."""
+    tar = os.path.join(sources(target), tarname or os.path.basename(url))
+    download(url, tar)
+    _require_sha256(tar, sha256)
+    sdir = os.path.join(BUILD_TMP, f"{name}-src")
+    shutil.rmtree(sdir, ignore_errors=True)
+    extract(tar, sdir)
+    return sdir
+
+
+def _fpe_finish(target, name, ver, before):
+    for la in glob.glob(os.path.join(target, "usr", "lib", "*.la")):
+        os.remove(la)
+    _record_component_manifest(target, name, target, before, pkg_version=ver)
+    log(f"{name} {ver} installed (cross-built from checksum-pinned source)", color=GREEN)
+
+
+def phase_rsync(target):
+    """Cross-build rsync. Calamares' unpackfs copies the unsquashed tree with
+    `rsync -aHAXr`, so ACL and xattr support are required (the target's own
+    libacl/libattr). Bundled popt and zlib keep the dependency list short."""
+    log_phase("rsync", f"Cross-build rsync {RSYNC_VER}")
+    before = _snapshot_tree(target)
+    env = _fpe_env(target)
+    sdir = _fpe_source(target, "rsync",
+                       f"https://download.samba.org/pub/rsync/src/rsync-{RSYNC_VER}.tar.gz",
+                       RSYNC_SHA256)
+    run(["./configure", f"--host={CROSS_TRIPLET}", "--prefix=/usr", "--sysconfdir=/etc",
+         "--localstatedir=/var", "--disable-md2man", "--disable-xxhash", "--disable-lz4",
+         "--disable-zstd", "--disable-openssl", "--disable-locale",
+         "--with-included-popt", "--with-included-zlib"], cwd=sdir, env=env)
+    run(["make", f"-j{nproc()}"], cwd=sdir, env=env)
+    run(["make", "install", f"DESTDIR={target}"], cwd=sdir, env=env)
+    _fpe_finish(target, "rsync", RSYNC_VER, before)
+
+
+def phase_squashfs_tools(target):
+    """Cross-build squashfs-tools (unsquashfs, mksquashfs). Calamares' unpackfs
+    needs unsquashfs; the live image is compressed with xz, so xz is mandatory.
+    gzip and zstd are enabled because their libraries are already cross-built;
+    lzo and lz4 are not, so they stay off."""
+    log_phase("squashfs-tools", f"Cross-build squashfs-tools {SQUASHFS_TOOLS_VER}")
+    before = _snapshot_tree(target)
+    env = _fpe_env(target)
+    sdir = _fpe_source(target, "squashfs-tools",
+                       f"https://github.com/plougher/squashfs-tools/archive/refs/tags/{SQUASHFS_TOOLS_VER}.tar.gz",
+                       SQUASHFS_TOOLS_SHA256, tarname=f"squashfs-tools-{SQUASHFS_TOOLS_VER}.tar.gz")
+    mk = ["make", f"-j{nproc()}", "-C", os.path.join(sdir, "squashfs-tools"),
+          f"CC={_fpe_tool(env, 'CC')}",
+          "GZIP_SUPPORT=1", "XZ_SUPPORT=1", "ZSTD_SUPPORT=1", "LZO_SUPPORT=0", "LZ4_SUPPORT=0",
+          "XATTR_SUPPORT=1", "COMP_DEFAULT=xz",
+          f"EXTRA_CFLAGS=-I{target}/usr/include",
+          f"EXTRA_LDFLAGS=-L{target}/usr/lib -Wl,-rpath-link={target}/usr/lib"]
+    run(mk, cwd=sdir, env=env)
+    run(mk + ["install", f"INSTALL_PREFIX={target}/usr"], cwd=sdir, env=env)
+    _fpe_finish(target, "squashfs-tools", SQUASHFS_TOOLS_VER, before)
+
+
+def phase_dosfstools(target):
+    """Cross-build dosfstools (mkfs.fat, fsck.fat, fatlabel). The installer
+    formats the EFI system partition with mkfs.fat."""
+    log_phase("dosfstools", f"Cross-build dosfstools {DOSFSTOOLS_VER}")
+    before = _snapshot_tree(target)
+    env = _fpe_env(target)
+    sdir = _fpe_source(target, "dosfstools",
+                       f"https://github.com/dosfstools/dosfstools/releases/download/v{DOSFSTOOLS_VER}/dosfstools-{DOSFSTOOLS_VER}.tar.gz",
+                       DOSFSTOOLS_SHA256)
+    run(["./configure", f"--host={CROSS_TRIPLET}", "--prefix=/usr", "--sbindir=/usr/sbin",
+         "--enable-compat-symlinks", "--without-udev"], cwd=sdir, env=env)
+    run(["make", f"-j{nproc()}"], cwd=sdir, env=env)
+    run(["make", "install", f"DESTDIR={target}"], cwd=sdir, env=env)
+    _fpe_finish(target, "dosfstools", DOSFSTOOLS_VER, before)
+
+
+def phase_shadow(target):
+    """Cross-build the shadow utilities (useradd, groupadd, usermod, chpasswd,
+    passwd, ...). Built WITHOUT SELinux and audit (SmechOS uses neither), which
+    removes four libraries RC4 used to copy (libaudit, libselinux, libsemanage,
+    libsepol); libbsd and libmd drop out too. PAM and libxcrypt are the
+    target's own cross-built copies."""
+    log_phase("shadow", f"Cross-build shadow {SHADOW_VER}")
+    before = _snapshot_tree(target)
+    env = _fpe_env(target)
+    sdir = _fpe_source(target, "shadow",
+                       f"https://github.com/shadow-maint/shadow/releases/download/{SHADOW_VER}/shadow-{SHADOW_VER}.tar.xz",
+                       SHADOW_SHA256)
+    run(["./configure", f"--host={CROSS_TRIPLET}", "--prefix=/usr", "--bindir=/usr/bin",
+         "--sbindir=/usr/sbin", "--sysconfdir=/etc", "--disable-static", "--disable-man",
+         "--with-libpam", "--without-selinux", "--without-audit", "--without-libbsd",
+         "--without-acl", "--without-attr", "--without-tcb", "--without-su",
+         "--without-nscd", "--without-sssd"], cwd=sdir, env=env)
+    run(["make", f"-j{nproc()}"], cwd=sdir, env=env)
+    run(["make", "install", f"DESTDIR={target}"], cwd=sdir, env=env)
+    for b in ("passwd", "chfn", "chsh", "gpasswd", "chage", "newgrp"):
+        p = os.path.join(target, "usr", "bin", b)
+        if os.path.isfile(p):
+            os.chmod(p, 0o4755)
+    _fpe_finish(target, "shadow", SHADOW_VER, before)
+
+
+def phase_hwdata(target):
+    """Install hwdata's pci.ids, usb.ids and pnp.ids (data only, from the
+    pinned upstream release). lspci and lsusb read them from /usr/share/hwdata."""
+    log_phase("hwdata", f"Install hwdata {HWDATA_VER} (PCI/USB/PNP ID databases)")
+    before = _snapshot_tree(target)
+    sdir = _fpe_source(target, "hwdata",
+                       f"https://github.com/vcrhonek/hwdata/archive/refs/tags/v{HWDATA_VER}.tar.gz",
+                       HWDATA_SHA256, tarname=f"hwdata-{HWDATA_VER}.tar.gz")
+    dst = os.path.join(target, "usr", "share", "hwdata")
+    ensure(dst)
+    for f in ("pci.ids", "usb.ids", "pnp.ids"):
+        shutil.copy2(os.path.join(sdir, f), os.path.join(dst, f))
+    _record_component_manifest(target, "hwdata", target, before, pkg_version=HWDATA_VER)
+    log(f"hwdata {HWDATA_VER} installed", color=GREEN)
+
+
+def phase_pciutils(target):
+    """Cross-build pciutils (lspci, setpci). libkmod is the target's own, so
+    `lspci -k` can show kernel modules; IDs come from hwdata."""
+    log_phase("pciutils", f"Cross-build pciutils {PCIUTILS_VER}")
+    before = _snapshot_tree(target)
+    env = _fpe_env(target)
+    sdir = _fpe_source(target, "pciutils",
+                       f"https://mirrors.edge.kernel.org/pub/software/utils/pciutils/pciutils-{PCIUTILS_VER}.tar.gz",
+                       PCIUTILS_SHA256)
+    have_kmod = os.path.exists(os.path.join(target, "usr", "lib", "pkgconfig", "libkmod.pc")) or \
+        os.path.exists(os.path.join(target, "usr", "lib", "libkmod.so"))
+    args = [f"CC={_fpe_tool(env, 'CC')}", f"AR={CROSS_TRIPLET}-ar", f"RANLIB={CROSS_TRIPLET}-ranlib",
+            "HOST=x86_64-linux", "PREFIX=/usr", "SBINDIR=/usr/bin", "SHARED=yes",
+            "ZLIB=no", "DNS=no", f"LIBKMOD={'yes' if have_kmod else 'no'}", "HWDB=no",
+            "IDSDIR=/usr/share/hwdata", "STRIP="]
+    run(["make", f"-j{nproc()}"] + args, cwd=sdir, env=env)
+    run(["make", "install", "install-lib", f"DESTDIR={target}"] + args, cwd=sdir, env=env)
+    # the ID database comes from hwdata; drop pciutils' own pci.ids copy if it installed one
+    for stale in glob.glob(os.path.join(target, "usr", "share", "hwdata", "pci.ids.gz")):
+        os.remove(stale)
+    _fpe_finish(target, "pciutils", PCIUTILS_VER, before)
+
+
+def phase_libusb(target):
+    """Cross-build libusb (needed by usbutils/lsusb)."""
+    log_phase("libusb", f"Cross-build libusb {LIBUSB_VER}")
+    before = _snapshot_tree(target)
+    env = _fpe_env(target)
+    sdir = _fpe_source(target, "libusb",
+                       f"https://github.com/libusb/libusb/releases/download/v{LIBUSB_VER}/libusb-{LIBUSB_VER}.tar.bz2",
+                       LIBUSB_SHA256)
+    run(["./configure", f"--host={CROSS_TRIPLET}", "--prefix=/usr", "--libdir=/usr/lib",
+         "--disable-static", "--disable-udev"], cwd=sdir, env=env)
+    run(["make", f"-j{nproc()}"], cwd=sdir, env=env)
+    run(["make", "install", f"DESTDIR={target}"], cwd=sdir, env=env)
+    _fpe_finish(target, "libusb", LIBUSB_VER, before)
+
+
+def phase_usbutils(target):
+    """Cross-build usbutils (lsusb). IDs come from hwdata."""
+    log_phase("usbutils", f"Cross-build usbutils {USBUTILS_VER}")
+    _meson_cross_pkg(
+        target, "usbutils", USBUTILS_VER,
+        f"https://mirrors.edge.kernel.org/pub/linux/utils/usb/usbutils/usbutils-{USBUTILS_VER}.tar.xz",
+        [])  # usbutils 020 has no meson options; it reads usb.ids from /usr/share/hwdata
+
+
+def phase_wireless_regdb(target):
+    """Install the wireless regulatory database (regulatory.db and its
+    signature, as signed and published by the wireless-regdb maintainers).
+    The kernel loads them from /usr/lib/firmware; without them cfg80211 falls
+    back to the restrictive world domain and some channels stay unusable."""
+    log_phase("wireless-regdb", f"Install wireless-regdb {WIRELESS_REGDB_VER}")
+    before = _snapshot_tree(target)
+    sdir = _fpe_source(target, "wireless-regdb",
+                       f"https://mirrors.edge.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-{WIRELESS_REGDB_VER}.tar.xz",
+                       WIRELESS_REGDB_SHA256)
+    dst = os.path.join(target, "usr", "lib", "firmware")
+    ensure(dst)
+    for f in ("regulatory.db", "regulatory.db.p7s"):
+        shutil.copy2(os.path.join(sdir, f), os.path.join(dst, f))
+    _record_component_manifest(target, "wireless-regdb", target, before, pkg_version=WIRELESS_REGDB_VER)
+    log(f"wireless-regdb {WIRELESS_REGDB_VER} installed", color=GREEN)
+
+
+def _require_cross_built_tools(target, rels):
+    """The installer userland must be cross-built. If a tool is missing, say
+    which phase produces it and stop; there is no fallback copy."""
+    missing = [r for r in rels if not os.path.exists(os.path.join(target, r))]
+    if missing:
+        err("installer userland is missing cross-built tools: " + ", ".join(missing) +
+            " (run the rsync, squashfs-tools, dosfstools and shadow phases first)")
 
 SUDO_VER = "1.9.16p2"
 GUDEV_VER = "238"
@@ -12991,7 +13145,6 @@ echo "smechos-install-bootloader: done"
     # (f) live-session installer launch + KPMcore helper polkit shim
     _install_calamares_live_fixes(target)
     # (g) unsquashfs for the unpackfs step; the time zone database for the Location page
-    _install_unsquashfs_from_container(target)
     _install_tzdata(target)
     # (h) rsync + shadow utilities + groups for the unpack and users steps
     _install_installer_userland(target)
@@ -14614,6 +14767,15 @@ SMECHOS_PLASMA_LIVE_PHASES = [
     ("python",          phase_python,                    f"Cross-build CPython {PYTHON_VER} (Calamares job modules)"),
     ("sudo",            phase_sudo,                      "Cross-build sudo (PAM)"),
     ("upower",          phase_upower,                    "Cross-build libgudev + UPower"),
+    ("rsync",           phase_rsync,                     f"Cross-build rsync {RSYNC_VER}"),
+    ("squashfs-tools",  phase_squashfs_tools,            f"Cross-build squashfs-tools {SQUASHFS_TOOLS_VER}"),
+    ("dosfstools",      phase_dosfstools,                f"Cross-build dosfstools {DOSFSTOOLS_VER}"),
+    ("shadow",          phase_shadow,                    f"Cross-build shadow {SHADOW_VER} (no SELinux/audit)"),
+    ("hwdata",          phase_hwdata,                    f"Install hwdata {HWDATA_VER} (PCI/USB IDs)"),
+    ("pciutils",        phase_pciutils,                  f"Cross-build pciutils {PCIUTILS_VER} (lspci)"),
+    ("libusb",          phase_libusb,                    f"Cross-build libusb {LIBUSB_VER}"),
+    ("usbutils",        phase_usbutils,                  f"Cross-build usbutils {USBUTILS_VER} (lsusb)"),
+    ("wireless-regdb",  phase_wireless_regdb,            f"Install wireless-regdb {WIRELESS_REGDB_VER}"),
     ("calamares",       phase_calamares,                 "Build Calamares graphical installer"),
     ("firefox",         phase_firefox,                   "Build Firefox from source (cross-compiled)"),
     ("live-initramfs",  phase_live_initramfs,            "Build busybox live initramfs"),
