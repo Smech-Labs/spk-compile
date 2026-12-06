@@ -13118,7 +13118,7 @@ echo "smechos-install-bootloader: done"
         ("Desktop", "KDE Plasma, Dolphin, Konsole and Discover -- all built for SmechOS from source."),
         ("Open Standards", "No black boxes. Open standards, start to finish -- hardware and software."),
         ("Smech Browser", "Smech Browser is compiled from source here too."),
-        ("Almost There", "Thanks for installing SmechOS! os.smech.xyz"),
+        ("Almost There", "Thanks for installing SmechOS! os.smechlabs.org"),
     ]
     _slide_tpl = textwrap.dedent("""\
                 Slide {

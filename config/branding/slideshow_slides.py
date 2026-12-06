@@ -14,7 +14,7 @@ SLIDES = [
      ["plasma", "dolphin", "konsole", "discover"]),
     ("Open Standards", "No black boxes. Open standards, start to finish -- hardware and software."),
     ("Smech Browser", "Smech Browser is compiled from source here too.", ["smech-browser"]),
-    ("Almost There", "Thanks for installing SmechOS! os.smech.xyz"),
+    ("Almost There", "Thanks for installing SmechOS! os.smechlabs.org"),
 ]
 
 FOOTER = "SmechOS -- Founder Patch Edition"
