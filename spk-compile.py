@@ -5808,8 +5808,114 @@ def _docbook_cmake_args():
     log(f"kdoctools: DocBook DTD {dtd}, XSL {xsl}", color=GREEN)
     return [f"-DDocBookXML4_DTD_DIR={dtd}", f"-DDocBookXSL_DIR={xsl}"]
 
+def _patch_kauth_no_glib(bd):
+    """Keep the real Polkit decision when Qt has no GLib event dispatcher."""
+    path = os.path.join(bd, "src", "backends", "polkit-1", "Polkit1Backend.cpp")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    old = """    PolkitQt1::Authority::Result result;
+    QEventLoop e;
+    connect(authority, &PolkitQt1::Authority::checkAuthorizationFinished, &e, [&result, &e](PolkitQt1::Authority::Result _result) {
+        result = _result;
+        e.quit();
+    });
+
+#if POLKITQT1_IS_VERSION(0, 113, 0)
+    authority->checkAuthorizationWithDetails(action, subject, PolkitQt1::Authority::AllowUserInteraction, polkit1Details);
+#else
+    authority->checkAuthorization(action, subject, PolkitQt1::Authority::AllowUserInteraction);
+#endif
+    e.exec();
+"""
+    new = """    PolkitQt1::Authority::Result result = PolkitQt1::Authority::Unknown;
+#if !QT_CONFIG(glib)
+    // PolkitQt's asynchronous callback needs a GLib-enabled Qt event loop.
+    // The synchronous API still performs the same PolicyKit authorization.
+    result = authority->checkAuthorizationSyncWithDetails(action, subject,
+                                                         PolkitQt1::Authority::AllowUserInteraction, polkit1Details);
+#else
+    QEventLoop e;
+    connect(authority, &PolkitQt1::Authority::checkAuthorizationFinished, &e, [&result, &e](PolkitQt1::Authority::Result _result) {
+        result = _result;
+        e.quit();
+    });
+
+#if POLKITQT1_IS_VERSION(0, 113, 0)
+    authority->checkAuthorizationWithDetails(action, subject, PolkitQt1::Authority::AllowUserInteraction, polkit1Details);
+#else
+    authority->checkAuthorization(action, subject, PolkitQt1::Authority::AllowUserInteraction);
+#endif
+    e.exec();
+#endif
+"""
+    old_error = """        authority->clearError();
+    }
+
+    switch (result)"""
+    new_error = """        authority->clearError();
+        return false;
+    }
+
+    switch (result)"""
+    if text.count(new) == 1 and text.count(new_error) == 1:
+        return False
+    if text.count(old) != 1 or text.count(old_error) != 1:
+        raise RuntimeError("KAuth backend changed; review the no-GLib patch before building")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace(old, new).replace(old_error, new_error))
+    return True
+
+
+# Issue #17: KAuth needs the real Qt6 Polkit backend before KF6 is built.
+# New stamps deliberately invalidate the pre-checksum package and old KAuth.
+_POLKIT_QT1_VERSION = "0.201.1"
+_POLKIT_QT1_SHA256 = "95d8e2cae530c546d9437459deb8a1bea38d572f0f9772cc2860dc143637f256"
+_POLKIT_QT1_STAMP = f"polkit-qt-1-{_POLKIT_QT1_VERSION}-sha256-v1"
+_KAUTH_ISSUE17_STAMP = "kde-pkg-kauth-issue17-polkit-sync-v1"
+_ISSUE17_RC4_REFRESH_PHASES = (
+    "kde", "container-fallback", "replace-shadowed-libs", "debake",
+    "bundle", "bundle-spkg",
+)
+
+
+def _issue17_phase_stamp(profile, name):
+    if profile == "smechos-plasma-live" and name in _ISSUE17_RC4_REFRESH_PHASES:
+        return name + "-issue17-rc4-v2"
+    return name
+
+
+def _kde_pkg_stamp(name):
+    return _KAUTH_ISSUE17_STAMP if name == "kauth" else f"kde-pkg-{name}"
+
+
+def _build_polkit_qt_for_kde(target, env, profile):
+    """Build the pinned Qt6 Polkit dependency before KAuth (also --one)."""
+    if _phase_done(profile, _POLKIT_QT1_STAMP):
+        log("polkit-qt-1 already built -- skipping", color=YELLOW)
+        return
+    version = _POLKIT_QT1_VERSION
+    filename = f"polkit-qt-1-{version}.tar.xz"
+    url = f"https://download.kde.org/stable/polkit-qt-1/{filename}"
+    tarball = os.path.join(sources(target), filename)
+    download(url, tarball)
+    # Check every archive actually used for a build, including cache hits.
+    _require_sha256(tarball, _POLKIT_QT1_SHA256)
+    bd = os.path.join(BUILD_TMP, "polkit-qt-1")
+    shutil.rmtree(bd, ignore_errors=True)
+    extract(tarball, bd)
+    cmake_install(bd, f"{target}/usr",
+        extra_args=[f"-DCMAKE_PREFIX_PATH={target}/usr",
+                    "-DQT_MAJOR_VERSION=6",
+                    "-DBUILD_EXAMPLES=OFF", "-DBUILD_TEST=OFF"],
+        env=env, pkg_name="polkit-qt-1", pkg_version=version, cross=True)
+    _mark_done(profile, _POLKIT_QT1_STAMP)
+    log(f"polkit-qt-1 {version} done.", color=GREEN)
+
+
 def _kde_pkg(name, version, base_url, target, env, profile="smechos-plasma-live"):
-    stamp = f"kde-pkg-{name}"
+    if name == "kauth":
+        _build_polkit_qt_for_kde(target, env, profile)
+    stamp = _kde_pkg_stamp(name)
     if _phase_done(profile, stamp):
         log(f"kde/{name} already built — skipping", color=YELLOW)
         return
@@ -5822,6 +5928,8 @@ def _kde_pkg(name, version, base_url, target, env, profile="smechos-plasma-live"
     shutil.rmtree(bd,       ignore_errors=True)
     shutil.rmtree(bd_build, ignore_errors=True)
     extract(tarball, bd)
+    if name == "kauth":
+        _patch_kauth_no_glib(bd)
     # GCC 14 + Vulkan-HPP NO_EXCEPTIONS patches: std::expected structured bindings not supported
     _native_kateindexer_bin = None
     _native_qtwaylandscanner_bin = None
@@ -5845,6 +5953,7 @@ def _kde_pkg(name, version, base_url, target, env, profile="smechos-plasma-live"
         _patch_plasma_login_manager(bd)
     # Per-package extra cmake args for packages with optional/missing system deps
     pkg_extra = {
+        "kauth":             ["-DCMAKE_REQUIRE_FIND_PACKAGE_PolkitQt6-1=ON"],
         # WITH_ZXING flipped ON: spectacle's main binary unconditionally
         # target_link_libraries(KF6::PrisonScanner) -- not gateable, no
         # feature flag on spectacle's side -- so prison must provide it.
@@ -7937,30 +8046,6 @@ def phase_kde(target):
     else:
         log("QCoro already built — skipping", color=YELLOW)
 
-    # polkit-qt-1 (PolkitQt6-1) -- plasma-workspace's region/language KCM
-    # talks to its localegen helper over this. KDE project, own release
-    # schedule (download.kde.org/stable/polkit-qt-1/), defaults to Qt5
-    # unless QT_MAJOR_VERSION=6 is passed explicitly -- Ubuntu only
-    # packages the Qt5 build (libpolkit-qt5-1-dev), no Qt6 apt package
-    # exists at all.
-    _pqt_stamp = "polkit-qt-1-0.201.1"
-    if not _phase_done(_profile, _pqt_stamp):
-        _pqt_ver = "0.201.1"
-        _pqt_url = f"https://download.kde.org/stable/polkit-qt-1/polkit-qt-1-{_pqt_ver}.tar.xz"
-        _pqt_tb  = os.path.join(sources(target), f"polkit-qt-1-{_pqt_ver}.tar.xz")
-        download(_pqt_url, _pqt_tb)
-        _pqt_bd  = os.path.join(BUILD_TMP, "polkit-qt-1")
-        shutil.rmtree(_pqt_bd, ignore_errors=True)
-        extract(_pqt_tb, _pqt_bd)
-        cmake_install(_pqt_bd, f"{target}/usr",
-            extra_args=[f"-DCMAKE_PREFIX_PATH={target}/usr",
-                        "-DQT_MAJOR_VERSION=6",
-                        "-DBUILD_EXAMPLES=OFF", "-DBUILD_TEST=OFF"],
-            env=env, pkg_name="polkit-qt-1", pkg_version=_pqt_ver, cross=True)
-        _mark_done(_profile, _pqt_stamp)
-        log(f"polkit-qt-1 {_pqt_ver} done.", color=GREEN)
-    else:
-        log("polkit-qt-1 already built — skipping", color=YELLOW)
 
     plasma = [
         # plasma-activities must precede libplasma
@@ -14481,12 +14566,26 @@ def cmd_build(profile, target, only_phase=None):
     print(f"{MAGENTA}{BOLD}{'='*64}{R}\n")
 
     for name, fn, desc in phases:
-        if not only_phase and _phase_done(profile, name):
-            log(f"'{name}' already built — skipping (delete {STAMP_DIR}/{profile}-{name}.done to rebuild)", color=YELLOW)
+        stamp = _issue17_phase_stamp(profile, name)
+        # A completed older KDE phase must not hide either updated package.
+        refresh_kauth = (profile == "smechos-plasma-live" and name == "kde" and
+            not all(_phase_done(profile, package_stamp) for package_stamp in
+                    (_POLKIT_QT1_STAMP, _KAUTH_ISSUE17_STAMP)))
+        if not only_phase and not refresh_kauth and _phase_done(profile, stamp):
+            log(f"'{name}' already built — skipping (delete {STAMP_DIR}/{profile}-{stamp}.done to rebuild)", color=YELLOW)
             continue
+        if profile == "smechos-plasma-live" and name == "kde":
+            # A refreshed KDE build changes the input of the later cleanup
+            # and packaging phases. Invalidate these stamps BEFORE rebuilding
+            # so an interrupted run (or --phase kde) cannot skip them later.
+            for dependent in _ISSUE17_RC4_REFRESH_PHASES:
+                try:
+                    os.remove(_stamp_path(profile, _issue17_phase_stamp(profile, dependent)))
+                except FileNotFoundError:
+                    pass
         t0 = time.time()
         fn(target)
-        _mark_done(profile, name)
+        _mark_done(profile, stamp)
         log(f"'{name}' done in {time.time()-t0:.1f}s", color=GREEN)
 
     log(f"BUILD COMPLETE: {profile} in {time.time()-start:.0f}s", color=GREEN)
@@ -14545,7 +14644,7 @@ def cmd_one(target, name, version, track):
     _symlink_arch_libs(target)
     _kde_qmldir_link(target)
     one_profile = "build-one"
-    stamp = _stamp_path(one_profile, f"kde-pkg-{name}")
+    stamp = _stamp_path(one_profile, _kde_pkg_stamp(name))
     if os.path.exists(stamp):
         os.remove(stamp)
     base_url = _kde_one_base_url(track, version)
