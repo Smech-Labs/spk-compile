@@ -13117,7 +13117,7 @@ echo "smechos-install-bootloader: done"
         ("spk", "spk handles it all: installs, upgrades, and compiling straight from source."),
         ("Desktop", "KDE Plasma, Dolphin, Konsole and Discover -- all built for SmechOS from source."),
         ("Open Standards", "No black boxes. Open standards, start to finish -- hardware and software."),
-        ("Smech Browser", "Smech Browser is compiled from source here too -- no prebuilt Mozilla binary."),
+        ("Smech Browser", "Smech Browser is compiled from source here too."),
         ("Almost There", "Thanks for installing SmechOS! os.smech.xyz"),
     ]
     _slide_tpl = textwrap.dedent("""\
@@ -13187,7 +13187,7 @@ echo "smechos-install-bootloader: done"
                     }
 
                     Text {
-                        text: "SmechOS -- Founder Name Day Edition"
+                        text: "SmechOS -- Founder Patch Edition"
                         color: "#c8c8d2"
                         font.pixelSize: 11
                         x: 40

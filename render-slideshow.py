@@ -50,11 +50,11 @@ def draw_logos(img, names):
     """Logos in a row, centred on the moon (about 61% across, 34% down)."""
     if not names:
         return
-    # Cover the background's moon, so logos do not sit half on it: paint over
-    # it with the halo's own colour (sampled just above the moon).
-    cx, cy, r = int(W * 0.6125), int(H * 0.337), 116
-    ImageDraw.Draw(img).ellipse([cx - r, cy - r, cx + r, cy + r],
-                                fill=img.getpixel((cx, cy - 170)))
+    # Soft halo behind the logos (the old background had a moon here).
+    cx, cy, r = int(W * 0.6125), int(H * 0.337), 300
+    halo = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    ImageDraw.Draw(halo).ellipse([cx - r, cy - r, cx + r, cy + r], fill=(10, 8, 30, 120))
+    img.alpha_composite(halo.filter(ImageFilter.GaussianBlur(24 * S)))
     size = 340 if len(names) == 1 else 200
     gap = 40
     total = len(names) * size + (len(names) - 1) * gap

@@ -12,5 +12,5 @@ repository is MIT, like the code (see LICENSE).
 | `logos/smech-browser.png` | Smech Browser logo supplied by Smech: the mascot on a blue globe, white background removed (smech-browser-512.png from the smech-browser-branding branch). Used by the install slideshow in place of the Firefox logo | MIT |
 | `smechos-logo.png`, `smechos-logo.txt` | SmechOS logo supplied by the maintainer; background removed and converted to a 256x256 PNG and to ASCII art | MIT |
 | `smechos-mascot.png` | SmechOS mascot | MIT |
-| `smechos-slideshow-bg.png` | Created with Claude (Anthropic) for the maintainer; added in commit 9608fe7c (2026-10-09) | MIT |
+| `smechos-slideshow-bg.png` | A text-free 924x600 crop (scaled to 1600x1040) of the SmechOS Founder Patch Edition artwork (SmechOS-FPE-Shell-Palette-3840x2160.png, Smech Labs); the artwork's logo, text and mascot are not in the crop. Replaces the earlier background created with Claude (Anthropic), commit 9608fe7c (2026-10-09) | License of the FPE artwork to be confirmed |
 | `slides/slide-*.png` | Rendered by `render-slideshow.py` from `slideshow_slides.py`, the background, the mascot and the logos above | MIT (the Breeze icons shown in them stay LGPL-3.0-or-later) |
