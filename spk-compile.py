@@ -2538,17 +2538,20 @@ def phase_qt_deps(target):
         # with no BUILD_EXAMPLES/BUILD_TESTING gate at all -- forcing it OFF
         # here just means Qt6TestConfig.cmake never exists anywhere, breaking
         # every KF6 package structured that way.
-        # FEATURE_glib=OFF: qtbase's own glib detection misses
-        # glibconfig.h (a separate multiarch-subdir header from glib.h
-        # itself) even though `pkg-config --cflags glib-2.0` resolves it
-        # correctly on this exact container -- confirmed directly, so
-        # this is a real gap in Qt's own CMake glib-finding logic, not a
-        # missing package. Never surfaced before because qtbase was never
-        # rebuilt from a cleared stamp until this session's atomization
-        # pass. Not a real loss: this only affects Qt's optional GLib
-        # main-loop integration (GTK-interop event dispatching), which
-        # nothing in the Plasma/Wayland stack this profile builds
-        # actually needs.
+        # FEATURE_glib=ON: Qt's GLib main-loop integration is NOT optional for
+        # this stack. KDE's pulseaudio-qt (and so plasma-pa, the volume
+        # applet, and kded6's audio module) refuses to start unless the
+        # application's event dispatcher is the GLib one, and logs
+        # "org.kde.pulseaudio: Disabling PulseAudio integration for lack of
+        # GLib event loop". With FEATURE_glib=OFF, PipeWire, WirePlumber and
+        # the ALSA sink all work (a test tone reaches the sound card) but the
+        # Plasma volume control is dead and the tray shows a muted speaker.
+        # (This used to be OFF because qtbase's FindGLIB2 missed glibconfig.h
+        # while the glib .pc files were hand-copied from the container. The
+        # glib phase now cross-builds glib into {target}/usr long before this
+        # phase, so the include dirs and the library are passed explicitly
+        # instead of relying on detection: the configure then fails loudly
+        # if glib is missing, rather than silently building without it.)
         # Bug #1 of phase_qt_deps's first real test: "unicode/ucol.h: No
         # such file or directory" building qcollator.cpp. CMakeCache.txt
         # showed exactly the same container-auto-detect pattern as every
@@ -2591,7 +2594,9 @@ def phase_qt_deps(target):
         # {target}. INPUT_libjpeg=qt forces Qt's own bundled 3rdparty copy,
         # same fix shape as INPUT_libpng/FEATURE_system_png already used.
         ("qtbase",        ["-DFEATURE_testlib=ON", "-DFEATURE_fontconfig=ON",
-                            "-DFEATURE_xcb=ON", "-DFEATURE_glib=OFF",
+                            "-DFEATURE_xcb=ON", "-DFEATURE_glib=ON",
+                            f"-DGLIB2_INCLUDE_DIRS={prefix}/include/glib-2.0;{prefix}/lib/glib-2.0/include",
+                            f"-DGLIB2_LIBRARIES={prefix}/lib/libglib-2.0.so",
                             "-DFEATURE_icu=OFF", "-DFEATURE_system_png=OFF",
                             "-DINPUT_libjpeg=qt",
                             "-DFEATURE_ssl=ON", "-DFEATURE_openssl_linked=ON"]),
