@@ -9,6 +9,7 @@ repository is MIT, like the code (see LICENSE).
 | `logos/plasma.png`, `konsole.png`, `discover.png` | KDE Breeze icons, rendered to 256x256 with rsvg-convert (see `logos/README`) | LGPL-3.0-or-later |
 | `logos/firefox.png` | Firefox logo from the Firefox 159.0 source (`browser/branding/official`) | Mozilla trademark, not MIT; used to name the application. Status under Mozilla's trademark policy is unconfirmed |
 | `logos/spk.svg`, `logos/spk.png` | Smech Labs; gear-tooth ring from smechlabs-site/logo.svg | MIT |
+| `logos/smech-browser.png` | Smech Browser logo supplied by Smech: the mascot on a blue globe, white background removed (smech-browser-512.png from the smech-browser-branding branch). Used by the install slideshow in place of the Firefox logo | MIT |
 | `smechos-logo.png`, `smechos-logo.txt` | SmechOS logo supplied by the maintainer; background removed and converted to a 256x256 PNG and to ASCII art | MIT |
 | `smechos-mascot.png` | SmechOS mascot | MIT |
 | `smechos-slideshow-bg.png` | Created with Claude (Anthropic) for the maintainer; added in commit 9608fe7c (2026-10-09) | MIT |

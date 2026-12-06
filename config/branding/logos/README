@@ -3,6 +3,11 @@ Logos used by the install slideshow (render-slideshow.py).
 firefox.png   Firefox logo, browser/branding/official/default256.png from the
               Firefox 159.0 source. Mozilla trademark; shown only to name the
               application, and subject to Mozilla's trademark policy.
+smech-browser.png
+              The Smech Browser logo supplied by Smech (the mascot on a blue
+              globe, MIT): smech-browser-512.png from the smech-browser-branding
+              branch, which regenerates it from the transparent master. The
+              install slideshow uses it in place of the Firefox logo.
 plasma.png, dolphin.png, konsole.png, discover.png
               Breeze icons (KDE, LGPL-3.0-or-later), rendered to 256x256 with
               rsvg-convert from breeze-dark start-here-kde-plasma,

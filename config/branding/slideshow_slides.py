@@ -13,7 +13,7 @@ SLIDES = [
     ("Desktop", "KDE Plasma, Dolphin, Konsole and Discover -- all built for SmechOS from source.",
      ["plasma", "dolphin", "konsole", "discover"]),
     ("Open Standards", "No black boxes. Open standards, start to finish -- hardware and software."),
-    ("Firefox", "Firefox is compiled from source here too -- no prebuilt Mozilla binary.", ["firefox"]),
+    ("Smech Browser", "Smech Browser is compiled from source here too -- no prebuilt Mozilla binary.", ["smech-browser"]),
     ("Almost There", "Thanks for installing SmechOS! os.smech.xyz"),
 ]
 
