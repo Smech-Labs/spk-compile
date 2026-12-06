@@ -17,4 +17,4 @@ SLIDES = [
     ("Almost There", "Thanks for installing SmechOS! os.smechlabs.org"),
 ]
 
-FOOTER = "SmechOS -- Founder Patch Edition"
+FOOTER = "SmechOS 1.0 RC4.5"

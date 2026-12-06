@@ -1826,8 +1826,8 @@ def phase_write_etc(target):
         "shadow":      "root:!:19900:0:99999:7:::\nsmech:!:19900:0:99999:7:::\n",
         "os-release":  (
             'NAME="SmechOS"\n'
-            'PRETTY_NAME="SmechOS 1.0 RC4 (Founder Patch Edition)"\n'
-            'ID=smechos\nVERSION_ID="1.0"\n'
+            'PRETTY_NAME="SmechOS 1.0 RC4.5"\n'
+            'ID=smechos\nVERSION="1.0 RC4.5"\nVERSION_ID="1.0"\n'
             'HOME_URL="https://os.smechlabs.org"\n'
             'ANSI_COLOR="1;31"\n'
         ),
@@ -8785,7 +8785,8 @@ def phase_patch_metadata(target):
     if os.path.exists(release_file):
         overrides = {
             "NAME":         "SmechOS",
-            "PRETTY_NAME":  "SmechOS 1.0 RC4 (Founder Patch Edition)",
+            "PRETTY_NAME":  "SmechOS 1.0 RC4.5",
+            "VERSION":      "1.0 RC4.5",
             "HOME_URL":     "https://os.smechlabs.org",
             "LOGO":         "smechos-logo",
         }
@@ -13005,9 +13006,9 @@ echo "smechos-install-bootloader: done"
             strings:
               productName: SmechOS
               shortProductName: SmechOS
-              version: "1.0 RC4"
-              shortVersion: "RC4"
-              versionedName: SmechOS 1.0 RC4
+              version: "1.0 RC4.5"
+              shortVersion: "RC4.5"
+              versionedName: SmechOS 1.0 RC4.5
               bootloaderEntryName: SmechOS
               productUrl: https://os.smechlabs.org
               supportUrl: https://github.com/Smech-Labs
@@ -13187,7 +13188,7 @@ echo "smechos-install-bootloader: done"
                     }
 
                     Text {
-                        text: "SmechOS -- Founder Patch Edition"
+                        text: "SmechOS 1.0 RC4.5"
                         color: "#c8c8d2"
                         font.pixelSize: 11
                         x: 40
