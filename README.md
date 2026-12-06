@@ -420,7 +420,7 @@ onto the ISO after the fact.
 
 ## RC3 downloads & verification
 
-ISOs and checksums: [smechos-site downloads page](https://os.smech.xyz/downloads.html),
+ISOs and checksums: [smechos-site downloads page](https://os.smechlabs.org/downloads.html),
 release notes on [smechlabs-iso-files](https://github.com/Smech-Labs/smechlabs-iso-files/releases).
 
 ---

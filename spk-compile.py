@@ -1828,7 +1828,7 @@ def phase_write_etc(target):
             'NAME="SmechOS"\n'
             'PRETTY_NAME="SmechOS 1.0 RC4 (Founder Patch Edition)"\n'
             'ID=smechos\nVERSION_ID="1.0"\n'
-            'HOME_URL="https://os.smech.xyz"\n'
+            'HOME_URL="https://os.smechlabs.org"\n'
             'ANSI_COLOR="1;31"\n'
         ),
         "locale.conf":  "LANG=en_US.UTF-8\n",
@@ -8786,7 +8786,7 @@ def phase_patch_metadata(target):
         overrides = {
             "NAME":         "SmechOS",
             "PRETTY_NAME":  "SmechOS 1.0 RC4 (Founder Patch Edition)",
-            "HOME_URL":     "https://os.smech.xyz",
+            "HOME_URL":     "https://os.smechlabs.org",
             "LOGO":         "smechos-logo",
         }
         with open(release_file) as f:
@@ -13009,10 +13009,10 @@ echo "smechos-install-bootloader: done"
               shortVersion: "RC4"
               versionedName: SmechOS 1.0 RC4
               bootloaderEntryName: SmechOS
-              productUrl: https://os.smech.xyz
+              productUrl: https://os.smechlabs.org
               supportUrl: https://github.com/Smech-Labs
               knownIssuesUrl: https://github.com/Smech-Labs/smechos-site/issues
-              releaseNotesUrl: https://os.smech.xyz
+              releaseNotesUrl: https://os.smechlabs.org
             images:
               productLogo: smechos.png
               productIcon: smechos.png
@@ -13832,7 +13832,7 @@ def _apply_firefox_branding(ff_src):
     with open(os.path.join(distribution, "distribution.ini"), "w",
               encoding="utf-8") as f:
         f.write('[Global]\n\ndefault="smechos"\n\n[Preferences]\n'
-                'browser.startup.homepage="https://os.smech.xyz"\n')
+                'browser.startup.homepage="https://os.smechlabs.org"\n')
 
 
 def _firefox_build_from_source(target):
