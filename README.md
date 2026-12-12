@@ -1,21 +1,9 @@
-# ⚠️ ARCHIVED ⚠️
+# ARCHIVED
 
-# THIS PROJECT IS ARCHIVED AND NO LONGER MAINTAINED
+spk-compile is archived. I don't maintain it anymore and I don't want anyone using it.
 
-**`spk-compile` is outdated. Do not use it for anything new.**
+It's outdated. No updates, no security fixes, no support, and I don't read issues or pull requests here. The design and the recipes are old and shouldn't be trusted.
 
-- It receives **no updates, no security fixes and no support**.
-- Its design and the recipes in it are out of date and are **not safe to rely on**.
-- Issues and pull requests are not read.
-- Nothing in this repository is a supported way to build or package software.
+The code stays up as a snapshot. You can read it or fork it under its license, but a fork is on you.
 
-If you depend on it, treat the code as a historical snapshot, and move off it.
-You are free to read it and to fork it under its license, but a fork is
-entirely your own responsibility.
-
-The repository is kept online as an archive only. For current Smech Labs
-projects, see the other repositories in this organization.
-
----
-
-*Archived 2026-12-12 by the maintainer.*
+Newer Smech Labs stuff lives in the other repos of this org.
